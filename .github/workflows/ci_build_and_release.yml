@@ -443,6 +443,10 @@ jobs:
             $shaLine,
             '```'
           ) -join "`n"
+          $issueLines = gh issue list --state all --limit 25 --json number,title,state --jq '.[] | "- #\(.number) [\(.state)] \(.title)"' 2>$null
+          if ($issueLines) {
+            $notes = $notes + "`n`n### Tracked GitHub Issues`n" + ($issueLines -join "`n")
+          }
           gh release view $env:TAG 2>$null | Out-Null
           $relExists = ($LASTEXITCODE -eq 0)
           $global:LASTEXITCODE = 0
