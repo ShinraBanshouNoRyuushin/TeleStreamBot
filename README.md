@@ -4,12 +4,12 @@
 
 <br/>
 
-[![Latest Release](https://img.shields.io/github/v/release/EienNoRyu/TeleStreamBot?style=for-the-badge&color=f43f5e&label=Release)](https://github.com/EienNoRyu/TeleStreamBot/releases/latest)
-[![Native Windows CI](https://img.shields.io/github/actions/workflow/status/EienNoRyu/TeleStreamBot/ci_build_and_release.yml?branch=Master&style=for-the-badge&logo=githubactions&logoColor=white&label=Windows%20CI%20%2B%20LBBDSA)](https://github.com/EienNoRyu/TeleStreamBot/actions/workflows/ci_build_and_release.yml)
+[![Latest Release](https://img.shields.io/github/v/release/ShinraBanshouNoRyuushin/TeleStreamBot?style=for-the-badge&color=f43f5e&label=Release)](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/releases/latest)
+[![Native Windows CI](https://img.shields.io/github/actions/workflow/status/ShinraBanshouNoRyuushin/TeleStreamBot/ci_build_and_release.yml?branch=Master&style=for-the-badge&logo=githubactions&logoColor=white&label=Windows%20CI%20%2B%20LBBDSA)](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/actions/workflows/ci_build_and_release.yml)
 [![C++23](https://img.shields.io/badge/C%2B%2B-23-00599C?style=for-the-badge&logo=cplusplus&logoColor=white)](https://isocpp.org/)
 [![TDLib 1.8.71](https://img.shields.io/badge/TDLib-1.8.71%20Fair--Share%2032MiB-26A5E4?style=for-the-badge&logo=telegram&logoColor=white)](tdlib_patch/tdlib_fairshare_32mb_upload.patch)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20Native-0078D6?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/EienNoRyu/TeleStreamBot/releases/latest)
-[![License](https://img.shields.io/github/license/EienNoRyu/TeleStreamBot?style=for-the-badge&color=10b981)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20Native-0078D6?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/releases/latest)
+[![License](https://img.shields.io/github/license/ShinraBanshouNoRyuushin/TeleStreamBot?style=for-the-badge&color=10b981)](LICENSE)
 
 <p align="center">
   <strong>Zero-compromise native C++23 Telegram Media Streamer, High-Speed Fair-Share Uploader &amp; Desktop Workspace for Windows.</strong><br/>
@@ -45,7 +45,7 @@ Standard Telegram clients and stock TDLib builds (`tdjson.dll`) hardcode a **4 M
 Paste this **perpetual** command into **Windows PowerShell** — it automatically queries the GitHub Releases API, downloads the latest native Windows x64 build, and extracts it cleanly into an unarchived `TeleStreamBot_Latest` folder **without ever needing version edits**:
 
 ```powershell
-$r = Invoke-RestMethod 'https://api.github.com/repos/EienNoRyu/TeleStreamBot/releases/latest'; $a = $r.assets | Where-Object { $_.name -like 'TeleStreamBot_*_Win64.zip' } | Select-Object -First 1; $z = Join-Path $env:TEMP $a.name; Invoke-WebRequest -Uri $a.browser_download_url -OutFile $z; Expand-Archive -Path $z -DestinationPath "$PWD\TeleStreamBot_Latest" -Force; Remove-Item $z -Force; Write-Host "Ready ($($r.tag_name)): $PWD\TeleStreamBot_Latest\TeleStreamBot-Cpp23-TDLib\tsb-cpp-.exe" -ForegroundColor Green
+$r = Invoke-RestMethod 'https://api.github.com/repos/ShinraBanshouNoRyuushin/TeleStreamBot/releases/latest'; $a = $r.assets | Where-Object { $_.name -like 'TeleStreamBot_*_Win64.zip' } | Select-Object -First 1; $z = Join-Path $env:TEMP $a.name; Invoke-WebRequest -Uri $a.browser_download_url -OutFile $z; Expand-Archive -Path $z -DestinationPath "$PWD\TeleStreamBot_Latest" -Force; Remove-Item $z -Force; Write-Host "Ready ($($r.tag_name)): $PWD\TeleStreamBot_Latest\TeleStreamBot-Cpp23-TDLib\tsb-cpp-.exe" -ForegroundColor Green
 ```
 
 > **Quick Launch:** Double-click `tsb-cpp-.exe` (or run `.\TeleStreamBot_Latest\TeleStreamBot-Cpp23-TDLib\tsb-cpp-.exe`) and complete the built-in visual Telegram Auth Wizard on first boot. No Python, Node.js, or external runtime required.
@@ -134,5 +134,5 @@ Every commit to `Master` runs **100% natively on `windows-latest`** (zero Linux 
 ---
 
 <div align="center">
-  <sub>Built with ❤️ in C++23 &amp; TDLib 1.8.71 • 100% Native Windows CI/CD • <a href="https://github.com/EienNoRyu/TeleStreamBot/releases/latest">Download Latest Release</a></sub>
+  <sub>Built with ❤️ in C++23 &amp; TDLib 1.8.71 • 100% Native Windows CI/CD • <a href="https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/releases/latest">Download Latest Release</a></sub>
 </div>
