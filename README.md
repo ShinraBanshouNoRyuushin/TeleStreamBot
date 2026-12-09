@@ -1,52 +1,60 @@
-# TeleStreamBot — Archived Older Versions (`old-versions`)
-Discrete source-code snapshots of previous versions (binaries and secrets stripped). The latest active source code lives on the default branch.
+# `TeleStreamBot` — Archived Versions & Live Interactive Diff Index
 
-| Version Folder | Source Files |
-|---|---|
-| `v3.2.0/` | 80 |
-| `v4.0.0/` | 11 |
-| `v4.1.0/` | 15 |
-| `v4.10.0/` | 20 |
-| `v4.11.0/` | 20 |
-| `v4.12.0/` | 20 |
-| `v4.13.0/` | 21 |
-| `v4.14.0/` | 20 |
-| `v4.15.0/` | 20 |
-| `v4.16.0/` | 20 |
-| `v4.17.0/` | 20 |
-| `v4.18.0/` | 20 |
-| `v4.19.0/` | 20 |
-| `v4.2.0/` | 16 |
-| `v4.20.0/` | 20 |
-| `v4.21.0/` | 20 |
-| `v4.21.1/` | 20 |
-| `v4.22.0/` | 20 |
-| `v4.23.0/` | 19 |
-| `v4.24.0/` | 19 |
-| `v4.25.0/` | 19 |
-| `v4.26.0/` | 19 |
-| `v4.27.0/` | 19 |
-| `v4.28.0/` | 19 |
-| `v4.29.0/` | 20 |
-| `v4.3.0/` | 16 |
-| `v4.30.0/` | 20 |
-| `v4.31.0/` | 20 |
-| `v4.32.0/` | 20 |
-| `v4.33.0/` | 20 |
-| `v4.34.0/` | 20 |
-| `v4.35.0/` | 20 |
-| `v4.36.0/` | 20 |
-| `v4.37.0/` | 20 |
-| `v4.38.0/` | 20 |
-| `v4.39.0/` | 20 |
-| `v4.4.0/` | 17 |
-| `v4.40.0/` | 20 |
-| `v4.41.0/` | 20 |
-| `v4.42.0/` | 20 |
-| `v4.44.0/` | 36 |
-| `v4.45.0/` | 37 |
-| `v4.46.0/` | 41 |
-| `v4.5.0/` | 17 |
-| `v4.7.0/` | 18 |
-| `v4.8.0/` | 18 |
-| `v4.9.0/` | 20 |
+This orphan branch (`old-versions`) stores clean, source-only snapshots of every prior version in discrete `<version>/` folders, while [`Master`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/Master) projects **only the latest version** (`v4.47.0`).
+
+Every archived version is also anchored chronologically on [`version-timeline`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/version-timeline) via `history/<version>` tags (ending at `history/latest`), enabling **1-click native GitHub side-by-side diffs** both step-by-step and against the latest release.
+
+## Version Comparison Matrix (`47` Archived Versions -> `v4.47.0`)
+
+| Version | Browse Source | Diff vs. Previous | Diff vs. Latest | Delta vs. Latest |
+| :--- | :--- | :--- | :--- | :--- |
+| `v3.2.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v3.2.0) | — *(baseline)* | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v3.2.0..history/latest) | `125` files (`+40815` / `-25130`) |
+| `v4.0.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.0.0) | [vs `v3.2.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v3.2.0..history/v4.0.0) (`91`f, `+48834`/`-25130`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.0.0..history/latest) | `44` files (`+115977` / `-20308`) |
+| `v4.1.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.1.0) | [vs `v4.0.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.0.0..history/v4.1.0) (`10`f, `+1531`/`-68`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.1.0..history/latest) | `43` files (`+114527` / `-20321`) |
+| `v4.2.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.2.0) | [vs `v4.1.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.1.0..history/v4.2.0) (`5`f, `+1070`/`-15`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.2.0..history/latest) | `42` files (`+113497` / `-20346`) |
+| `v4.3.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.3.0) | [vs `v4.2.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.2.0..history/v4.3.0) (`4`f, `+310`/`-86`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.3.0..history/latest) | `42` files (`+113266` / `-20339`) |
+| `v4.4.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.4.0) | [vs `v4.3.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.3.0..history/v4.4.0) (`8`f, `+1136`/`-13`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.4.0..history/latest) | `42` files (`+112738` / `-20934`) |
+| `v4.5.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.5.0) | [vs `v4.4.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.4.0..history/v4.5.0) (`4`f, `+487`/`-79`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.5.0..history/latest) | `42` files (`+112710` / `-21314`) |
+| `v4.7.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.7.0) | [vs `v4.5.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.5.0..history/v4.7.0) (`8`f, `+2184`/`-407`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.7.0..history/latest) | `42` files (`+110538` / `-20919`) |
+| `v4.8.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.8.0) | [vs `v4.7.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.7.0..history/v4.8.0) (`6`f, `+366`/`-47`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.8.0..history/latest) | `42` files (`+110220` / `-20920`) |
+| `v4.9.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.9.0) | [vs `v4.8.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.8.0..history/v4.9.0) (`8`f, `+787`/`-85`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.9.0..history/latest) | `43` files (`+109403` / `-20805`) |
+| `v4.10.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.10.0) | [vs `v4.9.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.9.0..history/v4.10.0) (`7`f, `+214`/`-61`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.10.0..history/latest) | `43` files (`+109219` / `-20774`) |
+| `v4.11.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.11.0) | [vs `v4.10.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.10.0..history/v4.11.0) (`5`f, `+49`/`-8`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.11.0..history/latest) | `43` files (`+109207` / `-20803`) |
+| `v4.12.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.12.0) | [vs `v4.11.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.11.0..history/v4.12.0) (`7`f, `+844`/`-29`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.12.0..history/latest) | `43` files (`+108538` / `-20949`) |
+| `v4.13.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.13.0) | [vs `v4.12.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.12.0..history/v4.13.0) (`6`f, `+776`/`-222`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.13.0..history/latest) | `44` files (`+107947` / `-20912`) |
+| `v4.14.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.14.0) | [vs `v4.13.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.13.0..history/v4.14.0) (`7`f, `+373`/`-104`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.14.0..history/latest) | `43` files (`+107779` / `-21013`) |
+| `v4.15.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.15.0) | [vs `v4.14.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.14.0..history/v4.15.0) (`9`f, `+1398`/`-242`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.15.0..history/latest) | `43` files (`+106529` / `-20919`) |
+| `v4.16.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.16.0) | [vs `v4.15.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.15.0..history/v4.16.0) (`4`f, `+520`/`-40`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.16.0..history/latest) | `43` files (`+105998` / `-20868`) |
+| `v4.17.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.17.0) | [vs `v4.16.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.16.0..history/v4.17.0) (`5`f, `+210`/`-131`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.17.0..history/latest) | `43` files (`+105912` / `-20861`) |
+| `v4.18.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.18.0) | [vs `v4.17.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.17.0..history/v4.18.0) (`3`f, `+78`/`-22`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.18.0..history/latest) | `43` files (`+105924` / `-20929`) |
+| `v4.19.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.19.0) | [vs `v4.18.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.18.0..history/v4.19.0) (`7`f, `+1003`/`-69`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.19.0..history/latest) | `43` files (`+104837` / `-20776`) |
+| `v4.20.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.20.0) | [vs `v4.19.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.19.0..history/v4.20.0) (`5`f, `+778`/`-121`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.20.0..history/latest) | `43` files (`+104085` / `-20681`) |
+| `v4.21.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.21.0) | [vs `v4.20.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.20.0..history/v4.21.0) (`7`f, `+1275`/`-35`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.21.0..history/latest) | `42` files (`+102999` / `-20835`) |
+| `v4.21.1` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.21.1) | [vs `v4.21.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.21.0..history/v4.21.1) (`2`f, `+124`/`-17`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.21.1..history/latest) | `42` files (`+102880` / `-20823`) |
+| `v4.22.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.22.0) | [vs `v4.21.1`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.21.1..history/v4.22.0) (`5`f, `+804`/`-61`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.22.0..history/latest) | `42` files (`+102112` / `-20798`) |
+| `v4.23.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.23.0) | [vs `v4.22.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.22.0..history/v4.23.0) (`5`f, `+242`/`-112`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.23.0..history/latest) | `41` files (`+101872` / `-20688`) |
+| `v4.24.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.24.0) | [vs `v4.23.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.23.0..history/v4.24.0) (`5`f, `+580`/`-99`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.24.0..history/latest) | `41` files (`+101360` / `-20657`) |
+| `v4.25.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.25.0) | [vs `v4.24.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.24.0..history/v4.25.0) (`3`f, `+660`/`-76`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.25.0..history/latest) | `41` files (`+100720` / `-20601`) |
+| `v4.26.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.26.0) | [vs `v4.25.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.25.0..history/v4.26.0) (`2`f, `+214`/`-26`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.26.0..history/latest) | `41` files (`+100507` / `-20576`) |
+| `v4.27.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.27.0) | [vs `v4.26.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.26.0..history/v4.27.0) (`4`f, `+862`/`-218`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.27.0..history/latest) | `41` files (`+99736` / `-20449`) |
+| `v4.28.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.28.0) | [vs `v4.27.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.27.0..history/v4.28.0) (`4`f, `+38`/`-25`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.28.0..history/latest) | `41` files (`+99707` / `-20433`) |
+| `v4.29.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.29.0) | [vs `v4.28.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.28.0..history/v4.29.0) (`8`f, `+442`/`-19`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.29.0..history/latest) | `38` files (`+99271` / `-20420`) |
+| `v4.30.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.30.0) | [vs `v4.29.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.29.0..history/v4.30.0) (`7`f, `+800`/`-21405`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.30.0..history/latest) | `39` files (`+99928` / `-472`) |
+| `v4.31.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.31.0) | [vs `v4.30.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.30.0..history/v4.31.0) (`6`f, `+294`/`-125`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.31.0..history/latest) | `39` files (`+99686` / `-399`) |
+| `v4.32.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.32.0) | [vs `v4.31.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.31.0..history/v4.32.0) (`6`f, `+461`/`-178`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.32.0..history/latest) | `39` files (`+99312` / `-308`) |
+| `v4.33.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.33.0) | [vs `v4.32.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.32.0..history/v4.33.0) (`7`f, `+222`/`-26`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.33.0..history/latest) | `39` files (`+99106` / `-298`) |
+| `v4.34.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.34.0) | [vs `v4.33.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.33.0..history/v4.34.0) (`4`f, `+150`/`-84`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.34.0..history/latest) | `39` files (`+98975` / `-233`) |
+| `v4.35.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.35.0) | [vs `v4.34.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.34.0..history/v4.35.0) (`4`f, `+160`/`-20`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.35.0..history/latest) | `39` files (`+98867` / `-265`) |
+| `v4.36.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.36.0) | [vs `v4.35.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.35.0..history/v4.36.0) (`3`f, `+69`/`-34`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.36.0..history/latest) | `38` files (`+98859` / `-292`) |
+| `v4.37.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.37.0) | [vs `v4.36.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.36.0..history/v4.37.0) (`6`f, `+298`/`-65`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.37.0..history/latest) | `36` files (`+98605` / `-271`) |
+| `v4.38.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.38.0) | [vs `v4.37.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.37.0..history/v4.38.0) (`3`f, `+129`/`-19`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.38.0..history/latest) | `36` files (`+98500` / `-276`) |
+| `v4.39.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.39.0) | [vs `v4.38.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.38.0..history/v4.39.0) (`3`f, `+77`/`-8`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.39.0..history/latest) | `36` files (`+98431` / `-276`) |
+| `v4.40.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.40.0) | [vs `v4.39.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.39.0..history/v4.40.0) (`2`f, `+21`/`-8`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.40.0..history/latest) | `36` files (`+98419` / `-277`) |
+| `v4.41.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.41.0) | [vs `v4.40.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.40.0..history/v4.41.0) (`3`f, `+108`/`-28`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.41.0..history/latest) | `36` files (`+98319` / `-257`) |
+| `v4.42.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.42.0) | [vs `v4.41.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.41.0..history/v4.42.0) (`7`f, `+350`/`-160`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.42.0..history/latest) | `33` files (`+98034` / `-162`) |
+| `v4.44.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.44.0) | [vs `v4.42.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.42.0..history/v4.44.0) (`21`f, `+2199`/`-21`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.44.0..history/latest) | `22` files (`+96188` / `-494`) |
+| `v4.45.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.45.0) | [vs `v4.44.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.44.0..history/v4.45.0) (`8`f, `+1455`/`-341`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.45.0..history/latest) | `22` files (`+94950` / `-370`) |
+| `v4.46.0` | [Browse](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/tree/old-versions/v4.46.0) | [vs `v4.45.0`](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.45.0..history/v4.46.0) (`9`f, `+440`/`-313`) | [Diff vs Latest](https://github.com/ShinraBanshouNoRyuushin/TeleStreamBot/compare/history/v4.46.0..history/latest) | `25` files (`+94679` / `-226`) |
+
+---
+*Managed automatically under the Control Division Hybrid Version-Timeline Standard (`old-versions` + `version-timeline` + `history/<ver>` tags).*
