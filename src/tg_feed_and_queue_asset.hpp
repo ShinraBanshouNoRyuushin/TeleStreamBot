@@ -638,6 +638,127 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
     .tsb-ctag-x:hover { background: rgba(255,255,255,0.38); transform: scale(1.08); }
 
     /* v4.9.0 Livestream Playlist URL Modal Popup */
+    
+    /* v4.12.0 Adapter Details Button & Telemetry Modal */
+    .tsb-net-details-btn {
+      background: rgba(56, 189, 248, 0.16) !important; color: #7dd3fc !important;
+      border-color: rgba(56, 189, 248, 0.42) !important;
+    }
+    .tsb-net-details-btn:hover { background: rgba(56, 189, 248, 0.3) !important; color: #fff !important; }
+    #tsb-net-details-modal-bg, #tsb-comments-modal-bg {
+      position: fixed; inset: 0; z-index: 10020; background: rgba(5, 10, 24, 0.76);
+      backdrop-filter: blur(6px); display: none; align-items: center; justify-content: center;
+    }
+    #tsb-net-details-modal-bg.open, #tsb-comments-modal-bg.open { display: flex; }
+    .tsb-nd-modal {
+      width: 640px; max-width: 94vw; max-height: 88vh; overflow-y: auto;
+      background: #11192c; color: #eef4ff; border: 1px solid rgba(100, 165, 240, 0.36);
+      border-radius: 14px; box-shadow: 0 24px 64px rgba(0,0,0,0.75); padding: 20px 22px;
+    }
+    .tsb-nd-grid {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 12px;
+    }
+    .tsb-nd-cell {
+      background: rgba(15, 30, 58, 0.85); border: 1px solid rgba(99, 145, 214, 0.22);
+      border-radius: 10px; padding: 9px 12px;
+    }
+    .tsb-nd-k { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.05em; color: #8ab4f8; margin-bottom: 3px; }
+    .tsb-nd-v { font-size: 13px; font-weight: 600; color: #f1f5f9; overflow-wrap: break-word; word-break: normal; }
+    .tsb-nd-targets {
+      margin-top: 12px; background: #0a1428; border: 1px solid rgba(99, 145, 214, 0.2);
+      border-radius: 10px; padding: 10px 12px; font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; color: #93c5fd;
+      max-height: 120px; overflow-y: auto;
+    }
+
+    /* v4.12.0 Authentic Telegram Comments Thread View */
+    .tsb-tg-comments-win {
+      width: 660px; max-width: 95vw; height: 82vh; max-height: 760px;
+      background: #0e1621; color: #f5f5f5; border: 1px solid rgba(100, 165, 240, 0.28);
+      border-radius: 14px; box-shadow: 0 26px 70px rgba(0,0,0,0.8);
+      display: flex; flex-direction: column; overflow: hidden;
+    }
+    .tsb-tgc-hdr {
+      display: flex; align-items: center; gap: 12px; padding: 12px 16px;
+      background: #17212b; border-bottom: 1px solid rgba(255,255,255,0.08);
+    }
+    .tsb-tgc-back {
+      width: 34px; height: 34px; border-radius: 50%; border: none; background: transparent;
+      color: #8ea1b8; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+    }
+    .tsb-tgc-back:hover { background: rgba(255,255,255,0.08); color: #fff; }
+    .tsb-tgc-title { font-size: 15px; font-weight: 700; color: #fff; line-height: 1.2; }
+    .tsb-tgc-sub { font-size: 12px; color: #7f91a4; }
+    .tsb-tgc-post {
+      margin: 12px 16px 6px 16px; padding: 11px 14px; border-radius: 12px;
+      background: #182533; border-left: 3px solid #5288c1;
+    }
+    .tsb-tgc-post-sender { font-size: 12.5px; font-weight: 700; color: #64b5f6; margin-bottom: 4px; }
+    .tsb-tgc-post-body { font-size: 13px; color: #e2ecf7; white-space: pre-wrap; word-break: break-word; }
+    .tsb-tgc-list {
+      flex: 1; overflow-y: auto; padding: 10px 16px 16px 16px; display: flex; flex-direction: column; gap: 8px;
+    }
+    .tsb-tgc-bubble {
+      align-self: flex-start; max-width: 86%; padding: 8px 12px 7px 12px;
+      background: #182533; border-radius: 12px 12px 12px 4px; border: 1px solid rgba(255,255,255,0.05);
+    }
+    .tsb-tgc-bubble.me {
+      align-self: flex-end; background: #2b5278; border-radius: 12px 12px 4px 12px;
+    }
+    .tsb-tgc-b-author { font-size: 12px; font-weight: 700; color: #71b7ff; margin-bottom: 2px; }
+    .tsb-tgc-b-text { font-size: 13.5px; color: #f1f5f9; white-space: pre-wrap; word-break: break-word; line-height: 1.4; }
+    .tsb-tgc-b-time { font-size: 10.5px; color: rgba(255,255,255,0.52); text-align: right; margin-top: 3px; }
+    .tsb-tgc-empty { text-align: center; color: #7f91a4; font-size: 13px; padding: 34px 12px; }
+    .tsb-tgc-composer {
+      display: flex; align-items: center; gap: 10px; padding: 10px 14px;
+      background: #17212b; border-top: 1px solid rgba(255,255,255,0.08);
+    }
+    .tsb-tgc-input {
+      flex: 1; background: #0e1621; color: #fff; border: 1px solid rgba(255,255,255,0.1);
+      border-radius: 20px; padding: 9px 15px; font-size: 13.5px; outline: none;
+    }
+    .tsb-tgc-input:focus { border-color: #5288c1; }
+    .tsb-tgc-send {
+      width: 38px; height: 38px; border-radius: 50%; border: none; background: #5288c1;
+      color: #fff; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+    }
+    .tsb-tgc-send:hover { background: #649bd4; }
+
+    /* v4.12.0 Authentic Telegram Desktop Right-Click Context Menu (matches image_bb9d1b.png) */
+    #tsb-tg-ctx-wrap {
+      position: fixed; z-index: 10050; display: none; flex-direction: column; gap: 6px;
+      user-select: none; pointer-events: auto;
+    }
+    #tsb-tg-ctx-wrap.open { display: flex; }
+    .tsb-ctx-react-bar {
+      display: inline-flex; align-items: center; gap: 4px; padding: 5px 9px;
+      background: #10121e; border: 1px solid rgba(255,255,255,0.09);
+      border-radius: 999px; box-shadow: 0 10px 30px rgba(0,0,0,0.68);
+    }
+    .tsb-ctx-react-btn {
+      width: 32px; height: 32px; border-radius: 50%; border: none; background: transparent;
+      font-size: 19px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+      transition: transform 0.12s ease, background 0.12s ease;
+    }
+    .tsb-ctx-react-btn:hover { transform: scale(1.22); background: rgba(255,255,255,0.09); }
+    .tsb-ctx-menu {
+      min-width: 224px; background: #10121e; border: 1px solid rgba(255,255,255,0.09);
+      border-radius: 12px; padding: 6px 0; box-shadow: 0 16px 46px rgba(0,0,0,0.78);
+      color: #eef2ff; font-size: 13.5px;
+    }
+    .tsb-ctx-item {
+      display: flex; align-items: center; gap: 14px; padding: 8px 16px; cursor: pointer;
+      color: #eef2ff; background: transparent; border: none; width: 100%; text-align: left;
+      font-size: 13.5px; font-weight: 500; transition: background 0.1s ease;
+    }
+    .tsb-ctx-item:hover { background: #1e2336; }
+    .tsb-ctx-item.danger { color: #ff6b81; }
+    .tsb-ctx-item svg { width: 17px; height: 17px; flex-shrink: 0; opacity: 0.9; }
+    .tsb-ctx-sep { height: 1px; background: rgba(255,255,255,0.08); margin: 4px 0; }
+    .tsb-ctx-footer {
+      padding: 7px 16px 4px 16px; font-size: 11.5px; color: #8c95b0;
+      border-top: 1px solid rgba(255,255,255,0.08); margin-top: 4px;
+    }
+
     #tsb-live-modal-bg {
       position: fixed; inset: 0; z-index: 9999; background: rgba(5, 10, 24, 0.72);
       backdrop-filter: blur(5px); display: none; align-items: center; justify-content: center;
@@ -1198,13 +1319,7 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
       return;
     }
     if (act === 'comment') {
-      const txt = window.prompt(`Comment on message #${it.message_id}:`);
-      if (txt && txt.trim()) {
-        await _origFetch('/api/channel-browser/comment', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ chat_id: it.chat_id, message_id: it.message_id, text: txt.trim() })
-        });
-      }
+      openTelegramCommentsView(it);
       return;
     }
     if (act === 'edit') {
@@ -1433,7 +1548,6 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
               <span class="tg-mid">#${it.message_id}</span>
               ${pills.length ? `<span class="tg-media-pills">${pills.map(p => `<span class="tg-pill">${escHtml(p)}</span>`).join('')}</span>` : ''}
             </div>
-            ${it.reply_to_message_id ? `<div class="tg-reply-quote">↩ Reply to message #${it.reply_to_message_id}</div>` : ''}
             <div class="tg-caption">${formatTelegramText(captionText)}</div>
           `;
           row.appendChild(body);
@@ -2129,6 +2243,7 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
           <button type="button" class="tsb-role-chip ${isUpRole ? 'active-up' : ''}" data-role="upload">${isUpRole ? '✓ Uploads Only' : 'Uploads Only'}</button>
           <button type="button" class="tsb-role-chip ${isDlRole ? 'active-dl' : ''}" data-role="download">${isDlRole ? '✓ Downloads Only' : 'Downloads Only'}</button>
           <button type="button" class="tsb-role-chip ${isGnRole ? 'active-gn' : ''}" data-role="general">${isGnRole ? '✓ General' : 'General'}</button>
+          <button type="button" class="tsb-role-chip tsb-net-details-btn" data-role="details">Details</button>
         </div>
       `;
 
@@ -2143,6 +2258,10 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
       row.querySelector('[data-role="general"]').addEventListener('click', () => {
         netState.general_interface = (netState.general_interface === iface.id) ? 'auto' : iface.id;
         renderNetworkInterfacesUI();
+      });
+      row.querySelector('[data-role="details"]').addEventListener('click', (e) => {
+        e.stopPropagation();
+        openAdapterDetailsModal(iface.id);
       });
 
       row.addEventListener('dragstart', (e) => {
@@ -2676,18 +2795,30 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
         : Array.from(document.querySelectorAll('.tg-msg-row.selected')).map(r => Number(r.dataset.messageId)).filter(Boolean);
       if (!chatId || !ids.length) return;
       try {
+        const entries = ids.map(mid => {
+          const it = tgItemCache.get(Number(mid)) || {};
+          const title = it.file_name || it.caption || it.text || ('Message #' + mid);
+          const rawUrl = it.stream_url || `/api/channel-browser/stream/${chatId}/${mid}/${encodeURIComponent(it.file_name || ('media_' + mid))}`;
+          const absUrl = rawUrl.startsWith('http') ? rawUrl : (window.location.origin + rawUrl);
+          return { title, url: absUrl };
+        });
         const resp = await fetch('/api/channel-browser/playlist', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ chat_id: chatId, message_ids: ids })
+          body: JSON.stringify({ chat_id: chatId, message_ids: ids, entries })
         });
         const d = await resp.json();
-        const rel = d.playlist_url || d.url || '';
-        const fullUrl = rel.startsWith('http') ? rel : (window.location.origin + rel);
+        const rel = (d.url && d.url.startsWith('/')) ? (window.location.origin + d.url) : (d.playlist_url || d.url || '');
         const inp = document.getElementById('tsb-live-url-input');
         const st = document.getElementById('tsb-live-status');
-        if (inp) inp.value = fullUrl;
-        if (st) st.textContent = `${ids.length} item(s) added to playlist in selected order.`;
+        if (!resp.ok || !rel) {
+          if (inp) inp.value = '';
+          if (st) st.textContent = 'Error: ' + (d.error || 'Failed to generate playlist URL');
+        } else {
+          const fullUrl = rel.startsWith('http') ? rel : (window.location.origin + rel);
+          if (inp) inp.value = fullUrl;
+          if (st) st.textContent = `${ids.length} item(s) added to playlist in selected order.`;
+        }
         document.getElementById('tsb-live-modal-bg').classList.add('open');
       } catch (err) {
         const st = document.getElementById('tsb-live-status');
@@ -2696,6 +2827,424 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
       }
     }, true);
   }
+
+
+  // =========================================================================
+  // 15. v4.12.0 Per-Adapter Details Telemetry Modal (Live Speed/Bytes/Endpoints)
+  // =========================================================================
+  let __tsbNetDetailsIfaceId = null;
+  let __tsbNetDetailsTimer = null;
+  let __tsbLastBytesSample = { ts: 0, tx: 0, rx: 0, txBps: 0, rxBps: 0 };
+
+  function ensureAdapterDetailsModal() {
+    if (document.getElementById('tsb-net-details-modal-bg')) return;
+    const bg = document.createElement('div');
+    bg.id = 'tsb-net-details-modal-bg';
+    bg.innerHTML = `
+      <div class="tsb-nd-modal" role="dialog" aria-modal="true">
+        <div class="tsb-live-hdr">
+          <h3 id="tsb-nd-title">Adapter Details</h3>
+          <button type="button" class="tsb-live-close" id="tsb-nd-close" title="Close">✕</button>
+        </div>
+        <div id="tsb-nd-body"></div>
+      </div>
+    `;
+    document.body.appendChild(bg);
+    const closeFn = () => {
+      bg.classList.remove('open');
+      __tsbNetDetailsIfaceId = null;
+      if (__tsbNetDetailsTimer) { clearInterval(__tsbNetDetailsTimer); __tsbNetDetailsTimer = null; }
+    };
+    bg.querySelector('#tsb-nd-close').addEventListener('click', closeFn);
+    bg.addEventListener('click', (e) => { if (e.target === bg) closeFn(); });
+  }
+
+  function fmtRate(bps) {
+    if (bps >= 1024 * 1024) return (bps / (1024 * 1024)).toFixed(2) + ' MB/s';
+    if (bps >= 1024) return (bps / 1024).toFixed(1) + ' KB/s';
+    return Math.round(bps) + ' B/s';
+  }
+
+  async function refreshAdapterDetailsContent() {
+    if (!__tsbNetDetailsIfaceId) return;
+    try {
+      const r = await fetch('/api/network/interfaces');
+      const d = await r.json();
+      if (d && Array.isArray(d.interfaces)) {
+        netState.interfaces = d.interfaces;
+        netState.proxy = d.proxy || null;
+      }
+    } catch (_) {}
+    const iface = (netState.interfaces || []).find(x => x.id === __tsbNetDetailsIfaceId);
+    const titleEl = document.getElementById('tsb-nd-title');
+    const bodyEl = document.getElementById('tsb-nd-body');
+    if (!iface || !bodyEl) return;
+    if (titleEl) titleEl.textContent = `${iface.name} — Adapter & Routing Details`;
+
+    const p = netState.proxy || {};
+    const isBoundAdapter = !!(p.active && (p.adapter_id === iface.id || p.adapter_name === iface.name || (iface.ipv4 && p.adapter_ipv4 === iface.ipv4)));
+    const now = Date.now();
+    const tx = Number(p.bytes_tx || 0), rx = Number(p.bytes_rx || 0);
+    if (isBoundAdapter && __tsbLastBytesSample.ts > 0 && now > __tsbLastBytesSample.ts) {
+      const dt = (now - __tsbLastBytesSample.ts) / 1000;
+      __tsbLastBytesSample.txBps = Math.max(0, (tx - __tsbLastBytesSample.tx) / dt);
+      __tsbLastBytesSample.rxBps = Math.max(0, (rx - __tsbLastBytesSample.rx) / dt);
+    }
+    if (isBoundAdapter) {
+      __tsbLastBytesSample.ts = now; __tsbLastBytesSample.tx = tx; __tsbLastBytesSample.rx = rx;
+    }
+
+    const roles = [];
+    if (netState.upload_interface === iface.id) roles.push('Uploads Only');
+    if (netState.download_interface === iface.id) roles.push('Downloads / Stream Only');
+    if (netState.general_interface === iface.id) roles.push('General / Control');
+
+    const targets = isBoundAdapter && Array.isArray(p.recent_targets) && p.recent_targets.length
+      ? p.recent_targets.slice().reverse().map(t => `<div>→ ${escHtml(t)}</div>`).join('')
+      : '<div style="color:#64748b;">No routed connections recorded yet for this adapter.</div>';
+
+    bodyEl.innerHTML = `
+      <div class="tsb-nd-grid">
+        <div class="tsb-nd-cell"><div class="tsb-nd-k">Adapter Name &amp; Type</div><div class="tsb-nd-v">${escHtml(iface.name)} (${escHtml(iface.type || 'Adapter')})</div></div>
+        <div class="tsb-nd-cell"><div class="tsb-nd-k">Status &amp; Link Speed</div><div class="tsb-nd-v">${iface.is_up ? '● Connected (UP)' : '○ Disconnected'} · ${iface.speed_mbps > 0 ? iface.speed_mbps + ' Mbps' : 'N/A'}</div></div>
+        <div class="tsb-nd-cell"><div class="tsb-nd-k">IPv4 Address</div><div class="tsb-nd-v">${escHtml(iface.ipv4 || 'None')}</div></div>
+        <div class="tsb-nd-cell"><div class="tsb-nd-k">MAC Address &amp; IF Index</div><div class="tsb-nd-v">${escHtml(iface.mac || 'N/A')} (idx #${iface.if_index || 0})</div></div>
+        <div class="tsb-nd-cell"><div class="tsb-nd-k">OS Description</div><div class="tsb-nd-v">${escHtml(iface.description || 'N/A')}</div></div>
+        <div class="tsb-nd-cell"><div class="tsb-nd-k">Assigned TSB Roles</div><div class="tsb-nd-v">${roles.length ? escHtml(roles.join(', ')) : 'Standby (Priority Queue)'}</div></div>
+        <div class="tsb-nd-cell"><div class="tsb-nd-k">Local SOCKS5 Relay Server</div><div class="tsb-nd-v">${isBoundAdapter ? `127.0.0.1:${p.port} (Active)` : 'Not Bound'}</div></div>
+        <div class="tsb-nd-cell"><div class="tsb-nd-k">TDLib Proxy Binding</div><div class="tsb-nd-v">${isBoundAdapter ? (p.proxy_id > 0 ? `Bound (proxy_id=${p.proxy_id})` : (p.td_result || 'Active')) : 'Idle'}</div></div>
+        <div class="tsb-nd-cell"><div class="tsb-nd-k">Routed / Active Connections</div><div class="tsb-nd-v">${isBoundAdapter ? `${Number(p.routed_connections || 0)} total · ${Number(p.active_connections || 0)} active` : '0'}</div></div>
+        <div class="tsb-nd-cell"><div class="tsb-nd-k">Live Throughput (↓ RX / ↑ TX)</div><div class="tsb-nd-v">${isBoundAdapter ? `↓ ${fmtRate(__tsbLastBytesSample.rxBps)} · ↑ ${fmtRate(__tsbLastBytesSample.txBps)}` : '0 B/s'}</div></div>
+        <div class="tsb-nd-cell"><div class="tsb-nd-k">Total Transferred (↓ RX / ↑ TX)</div><div class="tsb-nd-v">${isBoundAdapter ? `↓ ${fmtBytes(rx)} · ↑ ${fmtBytes(tx)}` : '0 B'}</div></div>
+        <div class="tsb-nd-cell"><div class="tsb-nd-k">Adapter GUID / ID</div><div class="tsb-nd-v" style="font-size:11.5px;font-family:monospace;">${escHtml(iface.id)}</div></div>
+      </div>
+      <div style="margin-top:12px;font-size:11.5px;font-weight:700;color:#93c5fd;text-transform:uppercase;letter-spacing:0.04em;">Recent Routed Server Endpoints</div>
+      <div class="tsb-nd-targets">${targets}</div>
+    `;
+  }
+
+  function openAdapterDetailsModal(ifaceId) {
+    ensureAdapterDetailsModal();
+    __tsbNetDetailsIfaceId = ifaceId;
+    __tsbLastBytesSample = { ts: 0, tx: 0, rx: 0, txBps: 0, rxBps: 0 };
+    document.getElementById('tsb-net-details-modal-bg').classList.add('open');
+    refreshAdapterDetailsContent();
+    if (__tsbNetDetailsTimer) clearInterval(__tsbNetDetailsTimer);
+    __tsbNetDetailsTimer = setInterval(refreshAdapterDetailsContent, 1500);
+  }
+
+  // =========================================================================
+  // 16. v4.12.0 Authentic Telegram Comments Thread View (No window.prompt!)
+  // =========================================================================
+  let __tsbActiveCommentItem = null;
+
+  function ensureTelegramCommentsModal() {
+    if (document.getElementById('tsb-comments-modal-bg')) return;
+    const bg = document.createElement('div');
+    bg.id = 'tsb-comments-modal-bg';
+    bg.innerHTML = `
+      <div class="tsb-tg-comments-win" role="dialog" aria-modal="true">
+        <div class="tsb-tgc-hdr">
+          <button type="button" class="tsb-tgc-back" id="tsb-tgc-close" title="Back">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+          </button>
+          <div>
+            <div class="tsb-tgc-title">Comments</div>
+            <div class="tsb-tgc-sub" id="tsb-tgc-count">Loading comments...</div>
+          </div>
+        </div>
+        <div class="tsb-tgc-post" id="tsb-tgc-post"></div>
+        <div class="tsb-tgc-list" id="tsb-tgc-list"><div class="tsb-tgc-empty">Loading discussion thread...</div></div>
+        <div class="tsb-tgc-composer">
+          <input type="text" class="tsb-tgc-input" id="tsb-tgc-input" placeholder="Leave a comment..." autocomplete="off">
+          <button type="button" class="tsb-tgc-send" id="tsb-tgc-send" title="Send comment">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>
+          </button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(bg);
+    const closeFn = () => { bg.classList.remove('open'); __tsbActiveCommentItem = null; };
+    bg.querySelector('#tsb-tgc-close').addEventListener('click', closeFn);
+    bg.addEventListener('click', (e) => { if (e.target === bg) closeFn(); });
+
+    const sendFn = async () => {
+      const inp = document.getElementById('tsb-tgc-input');
+      const txt = inp ? inp.value.trim() : '';
+      if (!txt || !__tsbActiveCommentItem) return;
+      inp.value = '';
+      // Optimistically render comment immediately just like Telegram!
+      const list = document.getElementById('tsb-tgc-list');
+      if (list) {
+        const empty = list.querySelector('.tsb-tgc-empty');
+        if (empty) empty.remove();
+        const b = document.createElement('div');
+        b.className = 'tsb-tgc-bubble me';
+        const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+        b.innerHTML = `<div class="tsb-tgc-b-author">You</div><div class="tsb-tgc-b-text">${escHtml(txt)}</div><div class="tsb-tgc-b-time">${nowStr}</div>`;
+        list.appendChild(b);
+        list.scrollTop = list.scrollHeight;
+      }
+      try {
+        await _origFetch('/api/channel-browser/comment', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ chat_id: __tsbActiveCommentItem.chat_id, message_id: __tsbActiveCommentItem.message_id, text: txt })
+        });
+        await loadTelegramComments(__tsbActiveCommentItem);
+      } catch (_) {}
+    };
+    bg.querySelector('#tsb-tgc-send').addEventListener('click', sendFn);
+    bg.querySelector('#tsb-tgc-input').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); sendFn(); }
+    });
+  }
+
+  async function loadTelegramComments(it) {
+    const list = document.getElementById('tsb-tgc-list');
+    const cntEl = document.getElementById('tsb-tgc-count');
+    if (!list) return;
+    try {
+      const r = await _origFetch(`/api/channel-browser/comments?chat_id=${encodeURIComponent(it.chat_id)}&message_id=${encodeURIComponent(it.message_id)}`);
+      const d = await r.json();
+      const arr = (d && Array.isArray(d.comments)) ? d.comments : [];
+      if (cntEl) cntEl.textContent = `${arr.length} comment${arr.length === 1 ? '' : 's'}`;
+      if (!arr.length) {
+        list.innerHTML = '<div class="tsb-tgc-empty">No comments yet. Be the first to leave a comment below.</div>';
+        return;
+      }
+      list.innerHTML = '';
+      for (const c of arr) {
+        const b = document.createElement('div');
+        b.className = 'tsb-tgc-bubble';
+        const tStr = c.date ? new Date(c.date * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : '';
+        b.innerHTML = `
+          <div class="tsb-tgc-b-author">${escHtml(c.sender_name || 'Member')}</div>
+          <div class="tsb-tgc-b-text">${escHtml(c.text || c.file_name || '(Media)')}</div>
+          <div class="tsb-tgc-b-time">${escHtml(tStr)}</div>
+        `;
+        list.appendChild(b);
+      }
+      list.scrollTop = list.scrollHeight;
+    } catch (_) {
+      if (cntEl) cntEl.textContent = '0 comments';
+      list.innerHTML = '<div class="tsb-tgc-empty">No linked discussion comments found for this post.</div>';
+    }
+  }
+
+  function openTelegramCommentsView(it) {
+    ensureTelegramCommentsModal();
+    __tsbActiveCommentItem = it;
+    const postEl = document.getElementById('tsb-tgc-post');
+    const sel = document.getElementById('channel-select');
+    const chName = (sel && sel.selectedOptions && sel.selectedOptions[0]) ? sel.selectedOptions[0].textContent.trim() : 'Channel Post';
+    if (postEl) {
+      postEl.innerHTML = `
+        <div class="tsb-tgc-post-sender">${escHtml(it.sender_name || chName)} · #${it.message_id}</div>
+        <div class="tsb-tgc-post-body">${escHtml(it.caption || it.text || it.file_name || '(Media post)')}</div>
+      `;
+    }
+    const list = document.getElementById('tsb-tgc-list');
+    if (list) list.innerHTML = '<div class="tsb-tgc-empty">Loading comments...</div>';
+    document.getElementById('tsb-comments-modal-bg').classList.add('open');
+    loadTelegramComments(it);
+    setTimeout(() => { const inp = document.getElementById('tsb-tgc-input'); if (inp) inp.focus(); }, 60);
+  }
+
+  // =========================================================================
+  // 17. v4.12.0 Click Outside Item List Immediately Terminates Selection
+  // =========================================================================
+  function clearAllItemSelection() {
+    if (!selState.orderedIds.length && !document.querySelector('.tg-msg-row.selected')) return;
+    selState.orderedIds = [];
+    selState.anchorId = null;
+    selState.focusId = null;
+    document.querySelectorAll('.tg-msg-row.selected, .tg-msg-row.focused').forEach(el => {
+      el.classList.remove('selected', 'focused', 'multi');
+    });
+    if (typeof syncSelectionUI === 'function') syncSelectionUI();
+    const props = document.getElementById('channel-props-panel') || document.querySelector('.channel-props-panel');
+    if (props && props.querySelector('.props-body')) {
+      props.querySelector('.props-body').innerHTML = '<div style="color:#7f91a4;font-size:13px;">Select a message to view its properties.</div>';
+    }
+  }
+
+  document.addEventListener('mousedown', (e) => {
+    const t = e.target;
+    if (!t || !t.closest) return;
+    // Keep selection when interacting inside the item list, selection action buttons, or context menu/modals
+    if (t.closest('#channel-items') ||
+        t.closest('#tsb-tg-ctx-wrap') ||
+        t.closest('#tsb-live-modal-bg') ||
+        t.closest('#tsb-comments-modal-bg') ||
+        t.closest('#channel-btn-livestream') ||
+        t.closest('#channel-btn-playlist') ||
+        t.closest('#channel-btn-play') ||
+        t.closest('#channel-btn-select-all')) {
+      return;
+    }
+    clearAllItemSelection();
+  }, true);
+
+  // =========================================================================
+  // 18. v4.12.0 Authentic Telegram Desktop Context-Aware Right-Click Menu
+  // =========================================================================
+  function ensureTelegramContextMenu() {
+    if (document.getElementById('tsb-tg-ctx-wrap')) return;
+    const wrap = document.createElement('div');
+    wrap.id = 'tsb-tg-ctx-wrap';
+    wrap.innerHTML = `<div class="tsb-ctx-react-bar" id="tsb-ctx-react-bar"></div><div class="tsb-ctx-menu" id="tsb-ctx-menu"></div>`;
+    document.body.appendChild(wrap);
+    document.addEventListener('click', () => wrap.classList.remove('open'));
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') wrap.classList.remove('open'); });
+    window.addEventListener('scroll', () => wrap.classList.remove('open'), true);
+  }
+
+  function fmtTgSentFooter(unixSec, editDate) {
+    if (!unixSec) return '';
+    const d = new Date(unixSec * 1000);
+    const m = d.getMonth() + 1, day = d.getDate(), y = d.getFullYear();
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    return `sent on ${m}/${day}/${y} at ${hh}:${mm}${editDate ? ' (edited)' : ''}`;
+  }
+
+  const TG_ICONS = {
+    play: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>',
+    reply: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>',
+    comment: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>',
+    edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>',
+    pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>',
+    save: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
+    link: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>',
+    copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+    forward: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 14 20 9 15 4"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/></svg>',
+    del: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>',
+    select: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="9 12 11 14 15 10"/></svg>'
+  };
+
+  function openTelegramContextMenu(e, it) {
+    e.preventDefault();
+    e.stopPropagation();
+    ensureTelegramContextMenu();
+    const wrap = document.getElementById('tsb-tg-ctx-wrap');
+    const rbar = document.getElementById('tsb-ctx-react-bar');
+    const menu = document.getElementById('tsb-ctx-menu');
+    if (!wrap || !rbar || !menu) return;
+
+    const multi = selState.orderedIds.length > 1 && selState.orderedIds.includes(Number(it.message_id));
+    rbar.style.display = multi ? 'none' : 'inline-flex';
+    rbar.innerHTML = '';
+    if (!multi) {
+      ['❤️', '👍', '👎', '🔥', '🥰', '👏'].forEach(em => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'tsb-ctx-react-btn';
+        b.textContent = em;
+        b.title = 'React ' + em;
+        b.addEventListener('click', async (ev) => {
+          ev.stopPropagation();
+          wrap.classList.remove('open');
+          try {
+            await _origFetch('/api/channel-browser/react', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ chat_id: it.chat_id, message_id: it.message_id, emoji: em })
+            });
+          } catch (_) {}
+        });
+        rbar.appendChild(b);
+      });
+    }
+
+    const items = [];
+    if (multi) {
+      const n = selState.orderedIds.length;
+      items.push({ icon: TG_ICONS.play, label: `Create Livestream Playlist (${n})`, fn: () => { const b = document.getElementById('channel-btn-livestream'); if (b) b.click(); } });
+      items.push({ icon: TG_ICONS.link, label: `Copy Stream Links (${n})`, fn: () => {
+        const urls = selState.orderedIds.map(id => {
+          const x = tgItemCache.get(Number(id));
+          return x && x.stream_url ? (window.location.origin + x.stream_url) : `https://t.me/c/${it.chat_id}/${id}`;
+        }).join('\n');
+        navigator.clipboard.writeText(urls).catch(() => {});
+      }});
+      items.push({ icon: TG_ICONS.select, label: 'Clear Selection', fn: () => clearAllItemSelection() });
+    } else {
+      const hasMedia = !!it.has_media;
+      const isStreamable = hasMedia && /video|audio|image/i.test(String(it.media_kind || it.mime_type || ''));
+      if (isStreamable) {
+        items.push({ icon: TG_ICONS.play, label: 'Open / Play', fn: () => triggerItemAction('open', it) });
+      }
+      items.push({ icon: TG_ICONS.reply, label: 'Reply', fn: () => triggerItemAction('reply', it) });
+      items.push({ icon: TG_ICONS.comment, label: 'Comments', fn: () => openTelegramCommentsView(it) });
+      if (!hasMedia && (it.text || it.caption)) {
+        items.push({ icon: TG_ICONS.copy, label: 'Copy Text', fn: () => navigator.clipboard.writeText(it.text || it.caption || '').catch(() => {}) });
+      }
+      items.push({ icon: TG_ICONS.edit, label: 'Edit', fn: () => triggerItemAction('edit', it) });
+      items.push({ icon: TG_ICONS.pin, label: 'Pin', fn: async () => {
+        try {
+          await _origFetch('/api/channel-browser/pin', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ chat_id: it.chat_id, message_id: it.message_id })
+          });
+        } catch (_) {}
+      }});
+      if (hasMedia) {
+        items.push({ icon: TG_ICONS.save, label: 'Save As...', fn: () => triggerItemAction('download', it) });
+      }
+      items.push({ icon: TG_ICONS.link, label: 'Copy Post Link', fn: () => {
+        const link = `https://t.me/c/${String(it.chat_id).replace(/^-100/, '')}/${it.message_id}`;
+        navigator.clipboard.writeText(link).catch(() => {});
+      }});
+      items.push({ icon: TG_ICONS.forward, label: 'Forward', fn: () => {
+        const link = it.stream_url ? (window.location.origin + it.stream_url) : `https://t.me/c/${String(it.chat_id).replace(/^-100/, '')}/${it.message_id}`;
+        navigator.clipboard.writeText(link).catch(() => {});
+      }});
+      items.push({ icon: TG_ICONS.del, label: 'Delete', danger: true, fn: () => triggerItemAction('delete', it) });
+      items.push({ icon: TG_ICONS.select, label: selState.orderedIds.includes(Number(it.message_id)) ? 'Unselect' : 'Select', fn: () => {
+        const row = document.querySelector(`.tg-msg-row[data-message-id="${it.message_id}"]`);
+        if (row) row.click();
+      }});
+    }
+
+    menu.innerHTML = '';
+    items.forEach(entry => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'tsb-ctx-item' + (entry.danger ? ' danger' : '');
+      btn.innerHTML = `${entry.icon}<span>${escHtml(entry.label)}</span>`;
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        wrap.classList.remove('open');
+        entry.fn();
+      });
+      menu.appendChild(btn);
+    });
+
+    const footerTxt = fmtTgSentFooter(it.date, it.edit_date);
+    if (footerTxt && !multi) {
+      const ft = document.createElement('div');
+      ft.className = 'tsb-ctx-footer';
+      ft.textContent = footerTxt;
+      menu.appendChild(ft);
+    }
+
+    wrap.classList.add('open');
+    const vw = window.innerWidth, vh = window.innerHeight;
+    const rect = wrap.getBoundingClientRect();
+    let x = e.clientX, y = e.clientY;
+    if (x + rect.width > vw - 12) x = Math.max(12, vw - rect.width - 12);
+    if (y + rect.height > vh - 12) y = Math.max(12, vh - rect.height - 12);
+    wrap.style.left = x + 'px';
+    wrap.style.top = y + 'px';
+  }
+
+  document.addEventListener('contextmenu', (e) => {
+    const row = e.target && e.target.closest ? e.target.closest('.tg-msg-row') : null;
+    if (!row) return;
+    const mid = Number(row.dataset.messageId || 0);
+    const it = tgItemCache.get(mid);
+    if (!it) return;
+    openTelegramContextMenu(e, it);
+  }, true);
 
   setInterval(() => {
     renameChannelBrowserToItemsList();

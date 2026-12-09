@@ -1159,7 +1159,31 @@ private:
         if (req.path == "/api/channel-browser/playlist" && req.method == "POST") {
             try {
                 json body = json::parse(req.body);
-                if (!body.contains("entries") || !body["entries"].is_array() || body["entries"].empty()) {
+                json entries = json::array();
+                std::string base_host = cfg_.host;
+                while (!base_host.empty() && base_host.back() == '/') base_host.pop_back();
+                if (base_host.rfind("http://", 0) != 0 && base_host.rfind("https://", 0) != 0) {
+                    base_host = "http://" + base_host + ":" + std::to_string(cfg_.port);
+                }
+                if (body.contains("entries") && body["entries"].is_array() && !body["entries"].empty()) {
+                    entries = body["entries"];
+                } else if (body.contains("chat_id") && body.contains("message_ids") && body["message_ids"].is_array()) {
+                    int64_t ch_id = body.value("chat_id", int64_t{0});
+                    for (const auto& mid_v : body["message_ids"]) {
+                        int64_t mid = mid_v.is_number_integer() ? mid_v.get<int64_t>() : 0;
+                        if (ch_id != 0 && mid > 0) {
+                            std::string ferr;
+                            std::string fname = "media_" + std::to_string(mid);
+                            auto fi = td_.get_chat_message_file_info(ch_id, mid, ferr);
+                            if (fi && !fi->file_name.empty()) fname = fi->file_name;
+                            entries.push_back({
+                                {"title", fname},
+                                {"url", base_host + "/api/channel-browser/stream/" + std::to_string(ch_id) + "/" + std::to_string(mid) + "/" + fname}
+                            });
+                        }
+                    }
+                }
+                if (entries.empty()) {
                     send_json(fd, 400, {{"error", "entries array is empty"}});
                     close_socket(fd);
                     return;
@@ -1175,10 +1199,11 @@ private:
                 std::string fname = "playlist_" + std::to_string(max_n + 1) + ".m3u8";
                 std::ofstream ofs(std::filesystem::path("playlist") / fname, std::ios::out | std::ios::trunc);
                 ofs << "#EXTM3U\n";
-                for (const auto& e : body["entries"]) {
+                for (const auto& e : entries) {
                     std::string title = e.value("title", "Stream");
                     std::string url = e.value("url", "");
                     if (!url.empty()) {
+                        if (url.rfind("/", 0) == 0) url = base_host + url;
                         ofs << "#EXTINF:-1," << title << "\n" << url << "\n";
                     }
                 }
@@ -1186,8 +1211,62 @@ private:
                 send_json(fd, 200, {
                     {"ok", true},
                     {"filename", fname},
-                    {"url", "/playlist/" + fname}
+                    {"url", "/playlist/" + fname},
+                    {"playlist_url", base_host + "/playlist/" + fname}
                 });
+            } catch (const std::exception& e) {
+                send_json(fd, 400, {{"error", e.what()}});
+            }
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/channel-browser/comments" && req.method == "GET") {
+            int64_t ch_id = 0, m_id = 0;
+            try { if (req.query.count("chat_id")) ch_id = std::stoll(req.query["chat_id"]); } catch (...) {}
+            try { if (req.query.count("message_id")) m_id = std::stoll(req.query["message_id"]); } catch (...) {}
+            json res_j; std::string err;
+            if (ch_id == 0 || m_id <= 0) {
+                send_json(fd, 400, {{"error", "invalid chat_id or message_id"}});
+            } else if (!td_.userbot_get_comments(ch_id, m_id, res_j, err)) {
+                send_json(fd, 500, {{"error", err}});
+            } else {
+                send_json(fd, 200, res_j);
+            }
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/channel-browser/react" && req.method == "POST") {
+            try {
+                json body = json::parse(req.body);
+                int64_t ch_id = body.value("chat_id", int64_t{0});
+                int64_t m_id  = body.value("message_id", int64_t{0});
+                std::string emoji = body.value("emoji", "");
+                std::string err;
+                if (!td_.userbot_react_message(ch_id, m_id, emoji, err)) {
+                    send_json(fd, 500, {{"error", err}});
+                } else {
+                    send_json(fd, 200, {{"ok", true}});
+                }
+            } catch (const std::exception& e) {
+                send_json(fd, 400, {{"error", e.what()}});
+            }
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/channel-browser/pin" && req.method == "POST") {
+            try {
+                json body = json::parse(req.body);
+                int64_t ch_id = body.value("chat_id", int64_t{0});
+                int64_t m_id  = body.value("message_id", int64_t{0});
+                std::string err;
+                if (!td_.userbot_pin_message(ch_id, m_id, err)) {
+                    send_json(fd, 500, {{"error", err}});
+                } else {
+                    send_json(fd, 200, {{"ok", true}});
+                }
             } catch (const std::exception& e) {
                 send_json(fd, 400, {{"error", e.what()}});
             }
@@ -1202,7 +1281,10 @@ private:
                 std::string text = body.value("text", "");
                 int64_t reply_to = body.value("reply_to", body.value("message_id", int64_t{0}));
                 std::string err;
-                if (!td_.userbot_send_message(chat_id, text, reply_to, err)) {
+                bool sent_ok = (req.path == "/api/channel-browser/comment" && reply_to > 0)
+                ? td_.userbot_post_comment(chat_id, reply_to, text, err)
+                : td_.userbot_send_message(chat_id, text, reply_to, err);
+            if (!sent_ok) {
                     send_json(fd, 400, {{"error", err}});
                 } else {
                     send_json(fd, 200, {{"ok", true}});

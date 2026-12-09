@@ -99,6 +99,13 @@ public:
     bool is_running() const { return running_.load() && port_.load() > 0; }
     uint16_t port() const { return port_.load(); }
     uint64_t routed_connections() const { return routed_conns_.load(); }
+    uint64_t active_connections() const { return active_conns_.load(); }
+    uint64_t bytes_tx() const { return bytes_tx_.load(); }
+    uint64_t bytes_rx() const { return bytes_rx_.load(); }
+    std::vector<std::string> recent_targets() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return recent_targets_;
+    }
 
     NetworkInterfaceInfo bound_interface() const {
         std::lock_guard<std::mutex> lk(mu_);
@@ -126,12 +133,13 @@ private:
         return true;
     }
 
-    static void pipe_one_way(sock_t src, sock_t dst) {
+    static void pipe_one_way(sock_t src, sock_t dst, std::atomic<uint64_t>* counter) {
         std::vector<uint8_t> buf(32768);
         while (true) {
             int r = ::recv(src, reinterpret_cast<char*>(buf.data()), static_cast<int>(buf.size()), 0);
             if (r <= 0) break;
             if (!send_all(dst, buf.data(), static_cast<size_t>(r))) break;
+            if (counter) counter->fetch_add(static_cast<uint64_t>(r), std::memory_order_relaxed);
         }
 #ifdef _WIN32
         ::shutdown(dst, SD_SEND);
@@ -253,6 +261,12 @@ private:
         }
 
         ++routed_conns_;
+        ++active_conns_;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            recent_targets_.push_back(target_host + ":" + std::to_string(target_port));
+            if (recent_targets_.size() > 12) recent_targets_.erase(recent_targets_.begin());
+        }
         if (log_cb) {
             log_cb("TRACE", "[adapter_proxy] Routed TCP -> " + target_host + ":" + std::to_string(target_port) +
                             " via adapter '" + iface_copy.name + "' (" + iface_copy.ipv4 + ", bound=" + (bound ? "true" : "false") + ")");
@@ -265,9 +279,10 @@ private:
             return;
         }
 
-        std::thread t1(pipe_one_way, cfd, rfd);
-        pipe_one_way(rfd, cfd);
+        std::thread t1(pipe_one_way, cfd, rfd, &bytes_tx_);
+        pipe_one_way(rfd, cfd, &bytes_rx_);
         if (t1.joinable()) t1.join();
+        --active_conns_;
         close_sock(rfd);
         close_sock(cfd);
     }
@@ -279,6 +294,10 @@ private:
     std::atomic<uint16_t> port_{0};
     std::atomic<bool> running_{false};
     std::atomic<uint64_t> routed_conns_{0};
+    std::atomic<uint64_t> active_conns_{0};
+    std::atomic<uint64_t> bytes_tx_{0};
+    std::atomic<uint64_t> bytes_rx_{0};
+    std::vector<std::string> recent_targets_;
     std::thread accept_thread_;
 };
 

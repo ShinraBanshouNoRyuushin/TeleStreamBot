@@ -1507,6 +1507,167 @@ public:
         return true;
     }
 
+
+    bool userbot_get_comments(int64_t chat_id, int64_t message_id, json& out_res, std::string& err) {
+        int cid = browser_client_id();
+        if (cid < 0) { err = "TDLib client not connected"; return false; }
+        int64_t td_chat_id = resolve_td_chat_id(chat_id);
+        int64_t td_msg_id = message_id << 20;
+
+        json comments = json::array();
+        int64_t thread_chat_id = td_chat_id;
+        int64_t thread_root_id = td_msg_id;
+        int total_count = 0;
+
+        auto thr = send_sync(cid, {
+            {"@type", "getMessageThread"},
+            {"chat_id", td_chat_id},
+            {"message_id", td_msg_id}
+        }, 8000);
+        if (thr && thr->value("@type", "") == "messageThreadInfo") {
+            thread_chat_id = thr->value("chat_id", td_chat_id);
+            thread_root_id = thr->value("message_thread_id", td_msg_id);
+            if (thr->contains("reply_info") && (*thr)["reply_info"].is_object()) {
+                total_count = (*thr)["reply_info"].value("reply_count", 0);
+            }
+            auto hist = send_sync(cid, {
+                {"@type", "getMessageThreadHistory"},
+                {"chat_id", td_chat_id},
+                {"message_id", td_msg_id},
+                {"from_message_id", 0},
+                {"offset", 0},
+                {"limit", 50}
+            }, 8000);
+            if (hist && hist->contains("messages") && (*hist)["messages"].is_array()) {
+                for (const auto& m : (*hist)["messages"]) {
+                    if (!m.is_object()) continue;
+                    int64_t mid = m.value("id", int64_t{0}) >> 20;
+                    std::string text;
+                    std::string file_name;
+                    if (m.contains("content") && m["content"].is_object()) {
+                        const auto& c = m["content"];
+                        if (c.contains("text") && c["text"].is_object()) text = c["text"].value("text", "");
+                        else if (c.contains("caption") && c["caption"].is_object()) text = c["caption"].value("text", "");
+                        if (c.contains("document") && c["document"].is_object()) file_name = c["document"].value("file_name", "");
+                        else if (c.contains("video") && c["video"].is_object()) file_name = c["video"].value("file_name", "");
+                    }
+                    std::string sender_name = "Member";
+                    if (m.contains("sender_id") && m["sender_id"].is_object()) {
+                        std::string st = m["sender_id"].value("@type", "");
+                        if (st == "messageSenderUser") {
+                            int64_t uid = m["sender_id"].value("user_id", int64_t{0});
+                            if (uid > 0) {
+                                auto u = send_sync(cid, {{"@type", "getUser"}, {"user_id", uid}}, 2500);
+                                if (u && u->value("@type", "") == "user") {
+                                    std::string fn = u->value("first_name", "");
+                                    std::string ln = u->value("last_name", "");
+                                    sender_name = trim_copy(fn + (ln.empty() ? "" : (" " + ln)));
+                                    if (sender_name.empty()) sender_name = "User #" + std::to_string(uid);
+                                }
+                            }
+                        } else if (st == "messageSenderChat") {
+                            int64_t scid = m["sender_id"].value("chat_id", int64_t{0});
+                            auto ch = send_sync(cid, {{"@type", "getChat"}, {"chat_id", scid}}, 2500);
+                            if (ch && ch->value("@type", "") == "chat") sender_name = ch->value("title", "Channel");
+                        }
+                    }
+                    comments.push_back({
+                        {"message_id", mid},
+                        {"sender_name", sender_name},
+                        {"date", m.value("date", 0)},
+                        {"text", text},
+                        {"file_name", file_name}
+                    });
+                }
+            }
+        }
+        std::reverse(comments.begin(), comments.end());
+        out_res = {
+            {"ok", true},
+            {"chat_id", to_positive_chat_id(td_chat_id)},
+            {"message_id", message_id},
+            {"thread_chat_id", thread_chat_id},
+            {"thread_root_id", thread_root_id >> 20},
+            {"total_count", std::max(total_count, static_cast<int>(comments.size()))},
+            {"comments", comments}
+        };
+        return true;
+    }
+
+    bool userbot_post_comment(int64_t chat_id, int64_t message_id, const std::string& text, std::string& err) {
+        if (!cfg_.userbot_mutate) { err = "mutations disabled (set USERBOT_ENABLE_MUTATIONS=true)"; return false; }
+        int cid = browser_client_id();
+        if (cid < 0) { err = "TDLib client not connected"; return false; }
+        int64_t td_chat_id = resolve_td_chat_id(chat_id);
+        int64_t td_msg_id = message_id << 20;
+
+        int64_t target_chat = td_chat_id;
+        int64_t reply_td_id = td_msg_id;
+        auto thr = send_sync(cid, {
+            {"@type", "getMessageThread"},
+            {"chat_id", td_chat_id},
+            {"message_id", td_msg_id}
+        }, 6000);
+        if (thr && thr->value("@type", "") == "messageThreadInfo") {
+            target_chat = thr->value("chat_id", td_chat_id);
+            int64_t root_id = thr->value("message_thread_id", int64_t{0});
+            if (root_id > 0) reply_td_id = root_id;
+        }
+        json req = {
+            {"@type", "sendMessage"},
+            {"chat_id", target_chat},
+            {"reply_to", {{"@type", "inputMessageReplyToMessage"}, {"message_id", reply_td_id}}},
+            {"input_message_content", {
+                {"@type", "inputMessageText"},
+                {"text", {{"@type", "formattedText"}, {"text", text}}}
+            }}
+        };
+        auto res = send_sync(cid, req, 10000);
+        if (!res || res->value("@type", "") == "error") {
+            err = res ? res->value("message", "sendMessage comment failed") : "comment timed out";
+            return false;
+        }
+        return true;
+    }
+
+    bool userbot_react_message(int64_t chat_id, int64_t message_id, const std::string& emoji, std::string& err) {
+        int cid = browser_client_id();
+        if (cid < 0) { err = "TDLib client not connected"; return false; }
+        int64_t td_chat_id = resolve_td_chat_id(chat_id);
+        auto res = send_sync(cid, {
+            {"@type", "addMessageReaction"},
+            {"chat_id", td_chat_id},
+            {"message_id", message_id << 20},
+            {"reaction_type", {{"@type", "reactionTypeEmoji"}, {"emoji", emoji}}},
+            {"is_big", false},
+            {"update_recent_reactions", true}
+        }, 6000);
+        if (!res || res->value("@type", "") == "error") {
+            err = res ? res->value("message", "addMessageReaction failed") : "reaction timed out";
+            return false;
+        }
+        return true;
+    }
+
+    bool userbot_pin_message(int64_t chat_id, int64_t message_id, std::string& err) {
+        if (!cfg_.userbot_mutate) { err = "mutations disabled (set USERBOT_ENABLE_MUTATIONS=true)"; return false; }
+        int cid = browser_client_id();
+        if (cid < 0) { err = "TDLib client not connected"; return false; }
+        int64_t td_chat_id = resolve_td_chat_id(chat_id);
+        auto res = send_sync(cid, {
+            {"@type", "pinChatMessage"},
+            {"chat_id", td_chat_id},
+            {"message_id", message_id << 20},
+            {"disable_notification", true},
+            {"only_for_self", false}
+        }, 6000);
+        if (!res || res->value("@type", "") == "error") {
+            err = res ? res->value("message", "pinChatMessage failed") : "pin timed out";
+            return false;
+        }
+        return true;
+    }
+
     bool userbot_delete_message(int64_t chat_id, int64_t msg_id, std::string& err) {
         if (!cfg_.userbot_mutate) { err = "mutations disabled (set USERBOT_ENABLE_MUTATIONS=true)"; return false; }
         int cid = browser_client_id();
@@ -1697,7 +1858,11 @@ public:
             {"adapter_id", bi.id},
             {"adapter_name", bi.name},
             {"adapter_ipv4", bi.ipv4},
-            {"routed_connections", download_proxy_.routed_connections()}
+            {"routed_connections", download_proxy_.routed_connections()},
+            {"active_connections", download_proxy_.active_connections()},
+            {"bytes_tx", download_proxy_.bytes_tx()},
+            {"bytes_rx", download_proxy_.bytes_rx()},
+            {"recent_targets", download_proxy_.recent_targets()}
         };
     }
 
