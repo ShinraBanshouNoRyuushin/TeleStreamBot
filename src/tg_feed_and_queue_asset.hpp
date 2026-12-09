@@ -2946,11 +2946,20 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
   });
   document.getElementById('tsb-uq-clear-all').addEventListener('click', async () => {
     try {
+      if (typeof __tsbActiveXhr !== 'undefined' && __tsbActiveXhr) {
+        try { __tsbActiveXhr.abort(); } catch (_) {}
+      }
       window.__tsbLocalUploadQueue = [];
+      const emptySnap = { active_count: 0, queued_count: 0, completed_count: 0, failed_count: 0, remaining_count: 0, current: null, jobs: [] };
+      if (typeof __tsbLastBackendSnap !== 'undefined') __tsbLastBackendSnap = emptySnap;
+      lastQueueSnap = emptySnap;
+      if (typeof refreshUnifiedUploadUI === 'function') refreshUnifiedUploadUI();
+      else renderUploadQueue(emptySnap);
       const r = await fetch('/api/channel-browser/uploads/clear-all', { method: 'POST' });
       if (r.ok) {
         const d = await r.json();
-        if (d && d.queue) renderUploadQueue(d.queue);
+        if (d && d.queue && typeof handleBackendUploadSync === 'function') handleBackendUploadSync(d.queue);
+        else if (d && d.queue) renderUploadQueue(d.queue);
         else await pollUploadQueue();
       } else {
         await pollUploadQueue();
@@ -6087,7 +6096,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
   function cancelLocalOrServerUpload(id) {
     const sid = String(id || '');
     if (!sid) return;
-    // 1. Instant optimistic cancel in local FIFO queue (<1ms)
+    // 1. Instant optimistic cancel AND removal from local FIFO queue (<1ms)
     const loc = (window.__tsbLocalUploadQueue || []).find(x => x.clientId === sid || (x.serverJobId && String(x.serverJobId) === sid));
     let serverIdToCancel = sid;
     if (loc) {
@@ -6097,8 +6106,9 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         try { __tsbActiveXhr.abort(); } catch (_) {}
       }
       serverIdToCancel = loc.serverJobId ? String(loc.serverJobId) : '';
+      window.__tsbLocalUploadQueue = (window.__tsbLocalUploadQueue || []).filter(x => x !== loc);
     }
-    // 2. Fire async backend cancel IMMEDIATELY so it can never be blocked by UI repaint
+    // 2. Fire async backend cancel+remove IMMEDIATELY so it can never be blocked by UI repaint
     if (serverIdToCancel) {
       _origFetch('/api/channel-browser/uploads/cancel', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -6107,27 +6117,23 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         if (d && d.queue && typeof handleBackendUploadSync === 'function') handleBackendUploadSync(d.queue);
       }).catch(() => {});
     }
-    // 3. Instant optimistic cancel in BOTH cached backend snapshots (<1ms)
-    const markCancelled = (snap) => {
+    // 3. Instant optimistic REMOVAL from BOTH cached backend snapshots (<1ms)
+    const removeJobFromSnap = (snap) => {
       if (snap && Array.isArray(snap.jobs)) {
-        snap.jobs.forEach(j => {
-          if (sid === 'all' || String(j.id) === sid || (serverIdToCancel && String(j.id) === serverIdToCancel)) {
-            j.status = 'cancelled';
-            j.error = 'Cancelled by user';
-          }
-        });
+        snap.jobs = snap.jobs.filter(j => !(sid === 'all' || String(j.id) === sid || (serverIdToCancel && String(j.id) === serverIdToCancel)));
+        snap.active_count = snap.jobs.filter(j => j.status === 'uploading').length;
+        snap.queued_count = snap.jobs.filter(j => j.status === 'queued' || j.status === 'retrying').length;
+        snap.completed_count = snap.jobs.filter(j => j.status === 'completed').length;
+        snap.failed_count = snap.jobs.filter(j => j.status === 'failed' || j.status === 'cancelled').length;
+        snap.remaining_count = snap.active_count + snap.queued_count;
       }
     };
-    markCancelled(__tsbLastBackendSnap);
-    markCancelled(lastQueueSnap);
-    // 4. Instant synchronous DOM patch on the clicked row (<1ms)
+    removeJobFromSnap(__tsbLastBackendSnap);
+    removeJobFromSnap(lastQueueSnap);
+    // 4. Instant synchronous DOM removal of the clicked row (<1ms)
     try {
       const row = Array.from(document.querySelectorAll("#tsb-uq-list .tsb-uq-item")).find(el => el.getAttribute("data-job-id") === sid);
-      if (row) {
-        const badge = row.querySelector('.tsb-uq-badge');
-        if (badge) { badge.className = 'tsb-uq-badge cancelled'; badge.textContent = 'cancelled'; }
-        row.querySelector('.tsb-uq-cancel')?.remove();
-      }
+      if (row) row.remove();
     } catch (_) {}
     // 5. Synchronous UI repaint + advance queue
     try { refreshUnifiedUploadUI(); } catch (_) {}
@@ -6158,6 +6164,10 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     if (!snap || typeof snap !== 'object') return;
     __tsbLastBackendSnap = snap;
     const jobs = Array.isArray(snap.jobs) ? snap.jobs : [];
+    const backendIds = new Set(jobs.map(j => String(j.id)));
+    if (Array.isArray(window.__tsbLocalUploadQueue)) {
+      window.__tsbLocalUploadQueue = window.__tsbLocalUploadQueue.filter(loc => !loc.serverJobId || backendIds.has(String(loc.serverJobId)));
+    }
     let anyJustCompleted = false;
     (window.__tsbLocalUploadQueue || []).forEach(loc => {
       if (!loc.serverJobId) return;

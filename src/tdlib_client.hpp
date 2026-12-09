@@ -3640,25 +3640,31 @@ public:
     bool cancel_upload(const std::string& job_id) {
         int cid = browser_client_id();
         bool found = false;
+        size_t removed_count = 0;
         std::vector<int> files_to_cancel;
         std::vector<std::pair<int64_t, int64_t>> msgs_to_delete;
         std::vector<std::string> temp_files;
         {
             std::lock_guard<std::mutex> lk(uploads_mu_);
-            for (auto& j : upload_jobs_) {
+            auto it = std::remove_if(upload_jobs_.begin(), upload_jobs_.end(), [&](const UploadJob& j) {
                 if (job_id == "all" || j.id == job_id) {
-                    if (j.status == "queued" || j.status == "uploading" || j.status == "retrying" || j.status == "failed") {
-                        j.status = "cancelled";
-                        j.error = "Cancelled by user";
-                        if (j.td_file_id > 0) files_to_cancel.push_back(j.td_file_id);
-                        if (j.td_message_id > 0) msgs_to_delete.emplace_back(j.td_chat_id, j.td_message_id);
-                        if (j.is_staged_temp && !j.local_path.empty()) temp_files.push_back(j.local_path);
-                        found = true;
-                    }
+                    if (j.td_file_id > 0) files_to_cancel.push_back(j.td_file_id);
+                    if (j.td_message_id > 0 && j.td_chat_id != 0) msgs_to_delete.emplace_back(j.td_chat_id, j.td_message_id);
+                    if (j.is_staged_temp && !j.local_path.empty()) temp_files.push_back(j.local_path);
+                    found = true;
+                    ++removed_count;
+                    return true;
                 }
-            }
+                return false;
+            });
+            if (it != upload_jobs_.end()) upload_jobs_.erase(it, upload_jobs_.end());
         }
-        if (found) broadcast_upload_sync(true);
+        if (found) {
+            hub_.io_trace("UPLOAD", "upload_cancelled_removed", job_id, static_cast<int64_t>(removed_count),
+                          {{"cancelled_files", files_to_cancel.size()}, {"deleted_msgs", msgs_to_delete.size()}});
+            hub_.log("INFO", "Cancelled and removed upload job (" + job_id + ", count=" + std::to_string(removed_count) + ").");
+            broadcast_upload_sync(true);
+        }
         if (!files_to_cancel.empty() || !msgs_to_delete.empty() || !temp_files.empty()) {
             std::thread([this, cid, files_to_cancel = std::move(files_to_cancel),
                          msgs_to_delete = std::move(msgs_to_delete), temp_files = std::move(temp_files)]() {
@@ -3666,12 +3672,13 @@ public:
                     for (int fid : files_to_cancel) {
                         lib_.send(cid, json{{"@type", "cancelPreliminaryUploadFile"}, {"file_id", fid}}.dump());
                         lib_.send(cid, json{{"@type", "cancelDownloadFile"}, {"file_id", fid}, {"only_if_pending", false}}.dump());
+                        lib_.send(cid, json{{"@type", "deleteFile"}, {"file_id", fid}}.dump());
                     }
                     for (auto [tcid, tmid] : msgs_to_delete) {
                         lib_.send(cid, json{{"@type", "deleteMessages"}, {"chat_id", tcid}, {"message_ids", json::array({tmid})}, {"revoke", true}}.dump());
                     }
                 }
-                for (const auto& pth : temp_files) remove_file_with_retry(pth);
+                for (const auto& pth : temp_files) remove_file_with_retry(utf8_to_fs_path(pth));
             }).detach();
         }
         return found;
@@ -3743,16 +3750,22 @@ public:
             }
             upload_jobs_.clear();
         }
-        if (cid >= 0 && lib_.is_loaded()) {
-            for (int fid : files_to_cancel) {
-                lib_.send(cid, json{{"@type", "cancelPreliminaryUploadFile"}, {"file_id", fid}}.dump());
-                lib_.send(cid, json{{"@type", "deleteFile"}, {"file_id", fid}}.dump());
-            }
-            for (const auto& cm : msgs_to_delete) {
-                lib_.send(cid, json{{"@type", "deleteMessages"}, {"chat_id", cm.first}, {"message_ids", json::array({cm.second})}, {"revoke", true}}.dump());
-            }
+        if (!files_to_cancel.empty() || !msgs_to_delete.empty() || !temp_files.empty()) {
+            std::thread([this, cid, files_to_cancel = std::move(files_to_cancel),
+                         msgs_to_delete = std::move(msgs_to_delete), temp_files = std::move(temp_files)]() {
+                if (cid >= 0 && lib_.is_loaded()) {
+                    for (int fid : files_to_cancel) {
+                        lib_.send(cid, json{{"@type", "cancelPreliminaryUploadFile"}, {"file_id", fid}}.dump());
+                        lib_.send(cid, json{{"@type", "cancelDownloadFile"}, {"file_id", fid}, {"only_if_pending", false}}.dump());
+                        lib_.send(cid, json{{"@type", "deleteFile"}, {"file_id", fid}}.dump());
+                    }
+                    for (const auto& cm : msgs_to_delete) {
+                        lib_.send(cid, json{{"@type", "deleteMessages"}, {"chat_id", cm.first}, {"message_ids", json::array({cm.second})}, {"revoke", true}}.dump());
+                    }
+                }
+                for (const auto& tf : temp_files) remove_file_with_retry(utf8_to_fs_path(tf));
+            }).detach();
         }
-        for (const auto& tf : temp_files) remove_file_with_retry(utf8_to_fs_path(tf));
         hub_.io_trace("UPLOAD", "uploads_force_cleared", "all", static_cast<int64_t>(cleared_count),
                       {{"cancelled_files", files_to_cancel.size()}, {"deleted_msgs", msgs_to_delete.size()}});
         hub_.log("INFO", "Force-cancelled and cleared entire upload queue (" + std::to_string(cleared_count) + " item(s)).");
@@ -4127,22 +4140,24 @@ public:
             auto rs = cfg_.get_runtime();
             int retry_iv = std::clamp(rs.upload_retry_interval_sec, 3, 600);
             int max_ret = std::clamp(rs.upload_max_retries, 0, 100);
-            std::lock_guard<std::mutex> lk(uploads_mu_);
-            for (auto& j : upload_jobs_) {
-                if (j.id == cur_id && j.status == "uploading") {
-                    j.retry_count += 1;
-                    j.retry_interval_sec = retry_iv;
-                    j.error = err_msg;
-                    if (max_ret > 0 && j.retry_count >= max_ret) {
-                        j.status = "failed";
-                        j.next_retry_at = 0;
-                        hub_.log("ERROR", "Upload #" + std::to_string(j.seq) + " (" + j.file_name + ") failed after " + std::to_string(j.retry_count) + " attempts: " + err_msg);
-                    } else {
-                        j.status = "retrying";
-                        j.next_retry_at = now_sec() + retry_iv;
-                        hub_.log("WARN", "Upload #" + std::to_string(j.seq) + " (" + j.file_name + ") failed (" + err_msg + "); retrying in " + std::to_string(retry_iv) + "s");
+            {
+                std::lock_guard<std::mutex> lk(uploads_mu_);
+                for (auto& j : upload_jobs_) {
+                    if (j.id == cur_id && j.status == "uploading") {
+                        j.retry_count += 1;
+                        j.retry_interval_sec = retry_iv;
+                        j.error = err_msg;
+                        if (max_ret > 0 && j.retry_count >= max_ret) {
+                            j.status = "failed";
+                            j.next_retry_at = 0;
+                            hub_.log("ERROR", "Upload #" + std::to_string(j.seq) + " (" + j.file_name + ") failed after " + std::to_string(j.retry_count) + " attempts: " + err_msg);
+                        } else {
+                            j.status = "retrying";
+                            j.next_retry_at = now_sec() + retry_iv;
+                            hub_.log("WARN", "Upload #" + std::to_string(j.seq) + " (" + j.file_name + ") failed (" + err_msg + "); retrying in " + std::to_string(retry_iv) + "s");
+                        }
+                        break;
                     }
-                    break;
                 }
             }
             broadcast_upload_sync(true);
@@ -4271,21 +4286,23 @@ public:
             auto rs = cfg_.get_runtime();
             int retry_iv = std::clamp(rs.upload_retry_interval_sec, 3, 600);
             int max_ret = std::clamp(rs.upload_max_retries, 0, 100);
-            std::lock_guard<std::mutex> lk(uploads_mu_);
-            for (const auto& id : ids) {
-                for (auto& j : upload_jobs_) {
-                    if (j.id == id && (j.status == "uploading" || j.status == "failed_once")) {
-                        j.retry_count += 1;
-                        j.retry_interval_sec = retry_iv;
-                        j.error = err_msg;
-                        if (max_ret > 0 && j.retry_count >= max_ret) {
-                            j.status = "failed";
-                            j.next_retry_at = 0;
-                        } else {
-                            j.status = "retrying";
-                            j.next_retry_at = now_sec() + retry_iv;
+            {
+                std::lock_guard<std::mutex> lk(uploads_mu_);
+                for (const auto& id : ids) {
+                    for (auto& j : upload_jobs_) {
+                        if (j.id == id && (j.status == "uploading" || j.status == "failed_once")) {
+                            j.retry_count += 1;
+                            j.retry_interval_sec = retry_iv;
+                            j.error = err_msg;
+                            if (max_ret > 0 && j.retry_count >= max_ret) {
+                                j.status = "failed";
+                                j.next_retry_at = 0;
+                            } else {
+                                j.status = "retrying";
+                                j.next_retry_at = now_sec() + retry_iv;
+                            }
+                            break;
                         }
-                        break;
                     }
                 }
             }
@@ -4384,48 +4401,87 @@ public:
                                 break;
                             }
                         }
-                        if (already_up) broadcast_upload_sync(true);
                     }
+                    // v4.34.0 Deadlock Fix: ALWAYS call broadcast_upload_sync strictly OUTSIDE uploads_mu_!
+                    if (already_up) broadcast_upload_sync(true);
                     if (!already_up) active_indices.push_back(idx);
                     return true;
                 };
 
                 while (!pre_aborted && !pre_failed && (next_idx < group_snaps.size() || !active_indices.empty())) {
                     if (upload_cancel_gen_.load() != my_cancel_gen) { pre_aborted = true; break; }
-                    // Fill up to grp_conc active slots in STRICT FIFO order (0, 1, 2, ...)
+                    // Fill up to grp_conc active slots in STRICT FIFO order (0, 1, 2, ...), skipping individually cancelled items
                     while (static_cast<int>(active_indices.size()) < grp_conc && next_idx < group_snaps.size()) {
                         if (upload_cancel_gen_.load() != my_cancel_gen) { pre_aborted = true; break; }
+                        bool still_queued = false;
+                        {
+                            std::lock_guard<std::mutex> lk(uploads_mu_);
+                            for (const auto& j : upload_jobs_) {
+                                if (j.id == group_snaps[next_idx].id && j.status == "uploading") {
+                                    still_queued = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!still_queued) { next_idx++; continue; }
                         if (!start_one_fifo(next_idx)) { pre_failed = true; break; }
                         next_idx++;
                     }
-                    if (pre_aborted || pre_failed || active_indices.empty()) break;
+                    if (pre_aborted || pre_failed) break;
+                    if (active_indices.empty()) {
+                        if (next_idx >= group_snaps.size()) break;
+                        continue;
+                    }
 
-                    // Poll active slots every 200ms and retire completed ones
+                    // Poll active slots every 200ms and retire completed or individually cancelled ones
                     std::this_thread::sleep_for(std::chrono::milliseconds(200));
                     std::vector<size_t> still_active;
                     {
                         std::lock_guard<std::mutex> lk(uploads_mu_);
                         for (size_t aidx : active_indices) {
                             const auto& aid = group_snaps[aidx].id;
-                            bool found = false;
                             for (const auto& j : upload_jobs_) {
                                 if (j.id == aid) {
-                                    found = true;
-                                    if (j.status != "uploading") {
-                                        pre_aborted = true;
-                                    } else if (!(j.progress_pct >= 99.0 && j.uploaded_bytes >= j.total_bytes && j.total_bytes > 0)) {
+                                    if (j.status == "uploading" && !(j.progress_pct >= 99.0 && j.uploaded_bytes >= j.total_bytes && j.total_bytes > 0)) {
                                         still_active.push_back(aidx);
                                     }
                                     break;
                                 }
                             }
-                            if (!found) pre_aborted = true;
                         }
                     }
                     active_indices = std::move(still_active);
                 }
                 if (pre_aborted || upload_cancel_gen_.load() != my_cancel_gen) return;
             }
+        }
+
+        // Filter out any individual items the user cancelled & removed during pre-upload
+        {
+            std::vector<UploadJob> surviving_snaps;
+            std::vector<std::string> surviving_paths;
+            std::vector<std::string> surviving_ids;
+            {
+                std::lock_guard<std::mutex> lk(uploads_mu_);
+                for (size_t i = 0; i < group_snaps.size(); ++i) {
+                    for (const auto& j : upload_jobs_) {
+                        if (j.id == group_snaps[i].id && j.status == "uploading") {
+                            surviving_snaps.push_back(group_snaps[i]);
+                            surviving_paths.push_back(abs_paths[i]);
+                            surviving_ids.push_back(group_snaps[i].id);
+                            break;
+                        }
+                    }
+                }
+            }
+            if (surviving_snaps.empty()) return;
+            if (surviving_snaps.size() == 1) {
+                run_single_upload_slot(surviving_snaps[0]);
+                return;
+            }
+            group_snaps = std::move(surviving_snaps);
+            abs_paths = std::move(surviving_paths);
+            all_ids = std::move(surviving_ids);
         }
 
         auto make_album_req = [&](bool legacy_unwrapped) {
