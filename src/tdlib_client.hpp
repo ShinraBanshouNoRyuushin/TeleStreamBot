@@ -250,6 +250,7 @@ struct UploadJob {
     int64_t td_chat_id = 0;
     std::string file_name;
     std::string local_path;
+    std::string effective_upload_path;
     std::string caption;
     std::string send_mode = "document";
     int64_t total_bytes = 0;
@@ -3717,6 +3718,7 @@ public:
         std::vector<int> files_to_cancel;
         std::vector<std::pair<int64_t, int64_t>> msgs_to_delete;
         std::vector<std::string> temp_files;
+        std::vector<std::pair<std::string, std::string>> hardlinks_to_clean;
         {
             std::lock_guard<std::mutex> lk(uploads_mu_);
             auto it = std::remove_if(upload_jobs_.begin(), upload_jobs_.end(), [&](const UploadJob& j) {
@@ -3724,6 +3726,9 @@ public:
                     if (j.td_file_id > 0) files_to_cancel.push_back(j.td_file_id);
                     if (j.td_message_id > 0 && j.td_chat_id != 0) msgs_to_delete.emplace_back(j.td_chat_id, j.td_message_id);
                     if (j.is_staged_temp && !j.local_path.empty()) temp_files.push_back(j.local_path);
+                    if (!j.effective_upload_path.empty() && j.effective_upload_path != j.local_path) {
+                        hardlinks_to_clean.emplace_back(j.effective_upload_path, j.local_path);
+                    }
                     found = true;
                     ++removed_count;
                     return true;
@@ -3739,9 +3744,10 @@ public:
             hub_.log("INFO", "Cancelled and removed upload job (" + job_id + ", count=" + std::to_string(removed_count) + ").");
             broadcast_upload_sync(true);
         }
-        if (!files_to_cancel.empty() || !msgs_to_delete.empty() || !temp_files.empty()) {
+        if (!files_to_cancel.empty() || !msgs_to_delete.empty() || !temp_files.empty() || !hardlinks_to_clean.empty()) {
             std::thread([this, cid, files_to_cancel = std::move(files_to_cancel),
-                         msgs_to_delete = std::move(msgs_to_delete), temp_files = std::move(temp_files)]() {
+                         msgs_to_delete = std::move(msgs_to_delete), temp_files = std::move(temp_files),
+                         hardlinks_to_clean = std::move(hardlinks_to_clean)]() {
                 if (cid >= 0 && lib_.is_loaded()) {
                     for (int fid : files_to_cancel) {
                         lib_.send(cid, json{{"@type", "cancelPreliminaryUploadFile"}, {"file_id", fid}}.dump());
@@ -3753,6 +3759,7 @@ public:
                     }
                 }
                 for (const auto& pth : temp_files) remove_file_with_retry(utf8_to_fs_path(pth));
+                for (const auto& hl : hardlinks_to_clean) cleanup_upload_hardlink(hl.first, hl.second);
             }).detach();
         }
         return found;
@@ -3814,6 +3821,7 @@ public:
         std::vector<int> files_to_cancel;
         std::vector<std::pair<int64_t, int64_t>> msgs_to_delete;
         std::vector<std::string> temp_files;
+        std::vector<std::pair<std::string, std::string>> hardlinks_to_clean;
         size_t cleared_count = 0;
         {
             std::lock_guard<std::mutex> lk(uploads_mu_);
@@ -3824,14 +3832,18 @@ public:
                     msgs_to_delete.push_back({j.td_chat_id, j.td_message_id});
                 }
                 if (j.is_staged_temp && !j.local_path.empty()) temp_files.push_back(j.local_path);
+                if (!j.effective_upload_path.empty() && j.effective_upload_path != j.local_path) {
+                    hardlinks_to_clean.emplace_back(j.effective_upload_path, j.local_path);
+                }
             }
             upload_jobs_.clear();
         }
         const size_t n_cancel_files = files_to_cancel.size();
         const size_t n_del_msgs = msgs_to_delete.size();
-        if (!files_to_cancel.empty() || !msgs_to_delete.empty() || !temp_files.empty()) {
+        if (!files_to_cancel.empty() || !msgs_to_delete.empty() || !temp_files.empty() || !hardlinks_to_clean.empty()) {
             std::thread([this, cid, files_to_cancel = std::move(files_to_cancel),
-                         msgs_to_delete = std::move(msgs_to_delete), temp_files = std::move(temp_files)]() {
+                         msgs_to_delete = std::move(msgs_to_delete), temp_files = std::move(temp_files),
+                         hardlinks_to_clean = std::move(hardlinks_to_clean)]() {
                 if (cid >= 0 && lib_.is_loaded()) {
                     for (int fid : files_to_cancel) {
                         lib_.send(cid, json{{"@type", "cancelPreliminaryUploadFile"}, {"file_id", fid}}.dump());
@@ -3843,6 +3855,7 @@ public:
                     }
                 }
                 for (const auto& tf : temp_files) remove_file_with_retry(utf8_to_fs_path(tf));
+                for (const auto& hl : hardlinks_to_clean) cleanup_upload_hardlink(hl.first, hl.second);
             }).detach();
         }
         hub_.io_trace("UPLOAD", "uploads_force_cleared", "all", static_cast<int64_t>(cleared_count),
@@ -3900,6 +3913,50 @@ public:
             if (std::filesystem::remove(p, ec)) return;
             std::this_thread::sleep_for(std::chrono::milliseconds(150));
         }
+    }
+
+    // v4.41.0 Zero-Copy Fresh Upload Hardlink: bypasses TDLib's stale file_db_ remote.full cache
+    // with 0 bytes extra disk space and 100% exact original filename so every fresh upload starts
+    // cleanly at 0% with real per-file updateFile progress, per-file speed, and per-file ETA!
+    std::string create_fresh_upload_hardlink(const std::filesystem::path& orig_fp, const std::string& job_id) {
+        std::error_code ec;
+        std::filesystem::path parent = orig_fp.parent_path();
+        if (parent.empty()) return fs_path_to_utf8(orig_fp);
+        static std::atomic<uint64_t> hl_seq{0};
+        uint64_t tok = ++hl_seq;
+        auto epoch_mod = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count() % 100000;
+        std::filesystem::path hl_root = parent / ".tsb_hl";
+        std::filesystem::path hl_sub = hl_root / ("u" + std::to_string(epoch_mod) + "_" + std::to_string(tok));
+        std::filesystem::create_directories(hl_sub, ec);
+        if (ec) return fs_path_to_utf8(orig_fp);
+#ifdef _WIN32
+        SetFileAttributesW(hl_root.c_str(), FILE_ATTRIBUTE_HIDDEN);
+#endif
+        std::filesystem::path link_fp = hl_sub / orig_fp.filename();
+        std::filesystem::create_hard_link(orig_fp, link_fp, ec);
+        if (ec || !std::filesystem::exists(link_fp, ec)) {
+            std::error_code ec2;
+            std::filesystem::remove(hl_sub, ec2);
+            std::filesystem::remove(hl_root, ec2);
+            hub_.io_trace("UPLOAD", "hardlink_fallback", fs_path_to_utf8(orig_fp), 0,
+                          {{"job_id", job_id}, {"err", ec.message()}});
+            return fs_path_to_utf8(orig_fp);
+        }
+        return fs_path_to_utf8(link_fp);
+    }
+
+    static void cleanup_upload_hardlink(const std::string& link_utf8, const std::string& orig_utf8) {
+        if (link_utf8.empty() || link_utf8 == orig_utf8) return;
+        std::filesystem::path link_fp = utf8_to_fs_path(link_utf8);
+        std::filesystem::path hl_sub = link_fp.parent_path();
+        std::filesystem::path hl_root = hl_sub.parent_path();
+        // Double safety guard: NEVER remove anything outside .tsb_hl!
+        if (hl_root.filename() != ".tsb_hl") return;
+        remove_file_with_retry(link_fp);
+        std::error_code ec;
+        std::filesystem::remove(hl_sub, ec);
+        std::filesystem::remove(hl_root, ec);
     }
 
     void sweep_upload_cache_dir() {
@@ -4038,16 +4095,20 @@ public:
         for (auto& j : upload_jobs_) {
             if (j.status == "uploading" && j.td_file_id > 0 && j.td_file_id == fid) { target = &j; break; }
         }
-        // Pass 2: fallback to local_path for uploading jobs that do not have td_file_id bound yet
+        auto path_matches_job = [&](const UploadJob& j) -> bool {
+            if (!j.effective_upload_path.empty() && nlpath == norm_path_key(j.effective_upload_path)) return true;
+            return nlpath == norm_path_key(j.local_path);
+        };
+        // Pass 2: fallback to local_path/effective_upload_path for uploading jobs that do not have td_file_id bound yet
         if (!target && !nlpath.empty()) {
             for (auto& j : upload_jobs_) {
-                if (j.status == "uploading" && j.td_file_id == 0 && nlpath == norm_path_key(j.local_path)) { target = &j; break; }
+                if (j.status == "uploading" && j.td_file_id == 0 && path_matches_job(j)) { target = &j; break; }
             }
         }
         // Pass 3 (v4.38.0 Fix): Rebind td_file_id if TDLib cloned/recreated file_id during sendMessageAlbum or stale remote.id re-upload!
         if (!target && !nlpath.empty() && (is_up_active || uploaded > 0 || completed)) {
             for (auto& j : upload_jobs_) {
-                if (j.status == "uploading" && nlpath == norm_path_key(j.local_path)) {
+                if (j.status == "uploading" && path_matches_job(j)) {
                     rebound_from_fid = j.td_file_id;
                     target = &j;
                     break;
@@ -4332,16 +4393,22 @@ public:
             return;
         }
         std::error_code ec;
-        std::filesystem::path fpath(snapshot.local_path);
+        std::filesystem::path fpath = utf8_to_fs_path(snapshot.local_path);
         if (!fpath.is_absolute()) fpath = std::filesystem::absolute(fpath, ec);
-        std::string abs_path = fpath.string();
+        std::string orig_abs_path = fs_path_to_utf8(fpath);
         if (!std::filesystem::exists(fpath, ec) || std::filesystem::file_size(fpath, ec) == 0) {
-            schedule_retry_or_fail("Local staged file missing or empty: " + abs_path);
+            schedule_retry_or_fail("Local staged file missing or empty: " + orig_abs_path);
             return;
         }
+        std::string abs_path = create_fresh_upload_hardlink(fpath, cur_id);
         {
             std::lock_guard<std::mutex> lk(uploads_mu_);
-            for (auto& j : upload_jobs_) { if (j.id == cur_id) j.local_path = abs_path; }
+            for (auto& j : upload_jobs_) {
+                if (j.id == cur_id) {
+                    j.local_path = orig_abs_path;
+                    j.effective_upload_path = abs_path;
+                }
+            }
         }
         if (upload_proxy_.is_running()) activate_role_proxy_on_client(cid, "upload");
         send_sync(cid, {{"@type", "getChat"}, {"chat_id", snapshot.td_chat_id}}, 5000);
@@ -4419,6 +4486,7 @@ public:
             if (final_st != "uploading") break;
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
         }
+        cleanup_upload_hardlink(abs_path, orig_abs_path);
         if (final_st == "completed" || final_st == "cancelled") {
             if (snapshot.is_staged_temp) remove_file_with_retry(fpath);
             if (sent_fid > 0) send_sync(cid, {{"@type", "deleteFile"}, {"file_id", sent_fid}}, 3000);
@@ -4480,16 +4548,33 @@ public:
             schedule_group_retry_or_fail(all_ids, "TDLib userbot not connected");
             return;
         }
+        std::vector<std::string> orig_abs_paths;
         std::vector<std::string> abs_paths;
         for (auto& s : group_snaps) {
             std::error_code ec;
             std::filesystem::path fp = utf8_to_fs_path(s.local_path);
             if (!fp.is_absolute()) fp = std::filesystem::absolute(fp, ec);
             if (!std::filesystem::exists(fp, ec) || std::filesystem::file_size(fp, ec) == 0) {
+                for (size_t k = 0; k < abs_paths.size(); ++k) cleanup_upload_hardlink(abs_paths[k], orig_abs_paths[k]);
                 schedule_group_retry_or_fail(all_ids, "Local file missing or empty: " + fs_path_to_utf8(fp));
                 return;
             }
-            abs_paths.push_back(fs_path_to_utf8(fp));
+            std::string orig_u8 = fs_path_to_utf8(fp);
+            std::string eff_u8 = create_fresh_upload_hardlink(fp, s.id);
+            orig_abs_paths.push_back(orig_u8);
+            abs_paths.push_back(eff_u8);
+        }
+        {
+            std::lock_guard<std::mutex> lk(uploads_mu_);
+            for (size_t i = 0; i < group_snaps.size(); ++i) {
+                for (auto& j : upload_jobs_) {
+                    if (j.id == group_snaps[i].id) {
+                        j.local_path = orig_abs_paths[i];
+                        j.effective_upload_path = abs_paths[i];
+                        break;
+                    }
+                }
+            }
         }
         if (upload_proxy_.is_running()) activate_role_proxy_on_client(cid, "upload");
         int64_t td_chat_id = group_snaps[0].td_chat_id;
@@ -4863,8 +4948,9 @@ public:
                     if (j.id == group_snaps[i].id) { st = j.status; break; }
                 }
             }
+            cleanup_upload_hardlink(abs_paths[i], group_snaps[i].local_path);
             if (st == "completed" || st == "cancelled") {
-                if (group_snaps[i].is_staged_temp) remove_file_with_retry(abs_paths[i]);
+                if (group_snaps[i].is_staged_temp) remove_file_with_retry(utf8_to_fs_path(group_snaps[i].local_path));
                 if (sent_fids[i] > 0) send_sync(cid, {{"@type", "deleteFile"}, {"file_id", sent_fids[i]}}, 3000);
             } else if (st == "failed_once" || st == "uploading") {
                 failed_ids.push_back(group_snaps[i].id);

@@ -3284,21 +3284,15 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       if (j.status === 'uploading') {
         const sp = fmtSpeed(j.speed_bps);
         if (tot > 0 && up >= tot) {
-          if (wireBps > 4096) {
-            parts.push(`Re-uploading via TDLib (${fmtSpeed(wireBps)} wire)…`);
-          } else {
-            parts.push('Finalizing on Telegram…');
-          }
+          parts.push('Finalizing on Telegram…');
+        } else if (sp) {
+          parts.push(sp);
+          const eta = fmtEta(j.eta_sec);
+          if (eta) parts.push(eta);
+        } else if (up > 0) {
+          parts.push('Uploading…');
         } else {
-          if (sp) {
-            parts.push(sp);
-            const eta = fmtEta(j.eta_sec);
-            if (eta) parts.push(eta);
-          } else if (wireBps > 4096) {
-            parts.push(`Uploading (${fmtSpeed(wireBps)} wire)…`);
-          } else {
-            parts.push('Starting upload…');
-          }
+          parts.push('Queued for upload…');
         }
       } else if (j.status === 'retrying' && j.retry_count) {
         parts.push(`Retry #${j.retry_count}`);
