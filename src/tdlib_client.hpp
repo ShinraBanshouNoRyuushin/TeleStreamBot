@@ -1542,6 +1542,9 @@ public:
                     const json* ft = nullptr;
                     if (c.contains("text") && c["text"].is_object()) ft = &c["text"];
                     else if (c.contains("caption") && c["caption"].is_object()) ft = &c["caption"];
+                    else if (c.contains("list") && c["list"].is_object() && c["list"].contains("title") && c["list"]["title"].is_object()) ft = &c["list"]["title"];
+                    else if (c.contains("checklist") && c["checklist"].is_object() && c["checklist"].contains("title") && c["checklist"]["title"].is_object()) ft = &c["checklist"]["title"];
+                    else if (c.contains("poll") && c["poll"].is_object() && c["poll"].contains("question") && c["poll"]["question"].is_object()) ft = &c["poll"]["question"];
                     if (ft) {
                         text = ft->value("text", "");
                         if (ft->contains("entities") && (*ft)["entities"].is_array()) {
@@ -2326,6 +2329,196 @@ public:
         return !out_bytes.empty();
     }
 
+    // Instant jump around target_msg_id using TDLib getChatHistory(offset < 0) - 1:1 with Telegram Desktop
+    bool userbot_list_items_around(int64_t chat_id, int64_t target_msg_id, int limit,
+                                   json& out_items, std::string& err) {
+        int cid = browser_client_id();
+        if (cid < 0) { err = "TDLib client not connected"; return false; }
+        int64_t td_chat_id = resolve_td_chat_id(chat_id);
+        int64_t pos_id = to_positive_chat_id(td_chat_id);
+        if (!is_chat_allowed_for_browser(td_chat_id)) { err = "chat_id is not in USERBOT_ALLOWED_CHATS"; return false; }
+        limit = std::clamp(limit, 10, 80);
+        int half = std::max(5, limit / 2);
+        int64_t target_td_mid = target_msg_id << 20;
+
+        json msgs_arr = json::array();
+        auto res = send_sync(cid, {
+            {"@type", "getChatHistory"},
+            {"chat_id", td_chat_id},
+            {"from_message_id", target_td_mid},
+            {"offset", -half},
+            {"limit", limit},
+            {"only_local", false}
+        }, 12000);
+        if (res && res->contains("messages") && (*res)["messages"].is_array()) {
+            msgs_arr = (*res)["messages"];
+        }
+        // Guarantee target message itself is present even if getChatHistory window shifted
+        bool has_target = false;
+        for (const auto& m : msgs_arr) {
+            if (m.is_object() && (m.value("id", int64_t{0}) >> 20) == target_msg_id) {
+                has_target = true;
+                break;
+            }
+        }
+        if (!has_target) {
+            auto gm = send_sync(cid, {
+                {"@type", "getMessage"},
+                {"chat_id", td_chat_id},
+                {"message_id", target_td_mid}
+            }, 6000);
+            if (gm && gm->value("@type", "") == "message") {
+                msgs_arr.push_back(*gm);
+            }
+        }
+        // Also fetch older messages right below target if window was thin
+        if (msgs_arr.size() < 10) {
+            auto older = send_sync(cid, {
+                {"@type", "getChatHistory"},
+                {"chat_id", td_chat_id},
+                {"from_message_id", target_td_mid},
+                {"offset", 0},
+                {"limit", half},
+                {"only_local", false}
+            }, 8000);
+            if (older && older->contains("messages") && (*older)["messages"].is_array()) {
+                for (const auto& m : (*older)["messages"]) msgs_arr.push_back(m);
+            }
+        }
+
+        out_items = json::array();
+        std::set<int64_t> seen_msg_ids;
+        for (const auto& m : msgs_arr) {
+            if (!m.is_object()) continue;
+            int64_t td_mid = m.value("id", int64_t{0});
+            if (td_mid <= 0) continue;
+            int64_t msg_id = td_mid >> 20;
+            if (!seen_msg_ids.insert(msg_id).second) continue;
+
+            int date_unix = m.value("date", 0);
+            int edit_date = m.value("edit_date", 0);
+            int views = 0, reply_count = 0;
+            json reactions_arr = json::array();
+            if (m.contains("interaction_info") && m["interaction_info"].is_object()) {
+                const auto& ii = m["interaction_info"];
+                views = ii.value("view_count", 0);
+                if (ii.contains("reply_info") && ii["reply_info"].is_object()) {
+                    reply_count = ii["reply_info"].value("reply_count", 0);
+                }
+                if (ii.contains("reactions") && ii["reactions"].is_object() &&
+                    ii["reactions"].contains("reactions") && ii["reactions"]["reactions"].is_array()) {
+                    for (const auto& rx : ii["reactions"]["reactions"]) {
+                        if (!rx.is_object()) continue;
+                        int cnt = rx.value("total_count", 0);
+                        std::string em;
+                        if (rx.contains("type") && rx["type"].is_object() &&
+                            rx["type"].value("@type", "") == "reactionTypeEmoji") {
+                            em = rx["type"].value("emoji", "");
+                        }
+                        if (!em.empty() && cnt > 0) reactions_arr.push_back({{"emoji", em}, {"count", cnt}});
+                    }
+                }
+            }
+            bool can_comment = m.value("can_get_message_thread", false) || reply_count > 0;
+            int64_t reply_to_mid = 0;
+            if (m.contains("reply_to") && m["reply_to"].is_object()) {
+                int64_t rtd = m["reply_to"].value("message_id", int64_t{0});
+                if (rtd > 0) reply_to_mid = rtd >> 20;
+            }
+            std::string text;
+            json entities = json::array();
+            int duration = 0, media_w = 0, media_h = 0, thumb_w = 0, thumb_h = 0;
+            if (m.contains("content") && m["content"].is_object()) {
+                const auto& c = m["content"];
+                const json* ft = nullptr;
+                if (c.contains("text") && c["text"].is_object()) ft = &c["text"];
+                else if (c.contains("caption") && c["caption"].is_object()) ft = &c["caption"];
+                else if (c.contains("list") && c["list"].is_object() && c["list"].contains("title") && c["list"]["title"].is_object()) ft = &c["list"]["title"];
+                else if (c.contains("checklist") && c["checklist"].is_object() && c["checklist"].contains("title") && c["checklist"]["title"].is_object()) ft = &c["checklist"]["title"];
+                else if (c.contains("poll") && c["poll"].is_object() && c["poll"].contains("question") && c["poll"]["question"].is_object()) ft = &c["poll"]["question"];
+                if (ft) {
+                    text = ft->value("text", "");
+                    if (ft->contains("entities") && (*ft)["entities"].is_array()) {
+                        for (const auto& e : (*ft)["entities"]) {
+                            if (!e.is_object() || !e.contains("type")) continue;
+                            json ej = {
+                                {"offset", e.value("offset", 0)},
+                                {"length", e.value("length", 0)},
+                                {"type", e["type"].value("@type", "")}
+                            };
+                            if (e["type"].contains("url")) ej["url"] = e["type"].value("url", "");
+                            entities.push_back(std::move(ej));
+                        }
+                    }
+                }
+                std::string ct = c.value("@type", "");
+                auto read_thumb_dims = [&](const json& obj) {
+                    if (obj.contains("thumbnail") && obj["thumbnail"].is_object()) {
+                        thumb_w = obj["thumbnail"].value("width", 0);
+                        thumb_h = obj["thumbnail"].value("height", 0);
+                    }
+                };
+                if (ct == "messageVideo" && c.contains("video")) {
+                    duration = c["video"].value("duration", 0);
+                    media_w = c["video"].value("width", 0);
+                    media_h = c["video"].value("height", 0);
+                    read_thumb_dims(c["video"]);
+                } else if (ct == "messageDocument" && c.contains("document")) {
+                    read_thumb_dims(c["document"]);
+                } else if (ct == "messageAnimation" && c.contains("animation")) {
+                    duration = c["animation"].value("duration", 0);
+                    media_w = c["animation"].value("width", 0);
+                    media_h = c["animation"].value("height", 0);
+                    read_thumb_dims(c["animation"]);
+                } else if (ct == "messageAudio" && c.contains("audio")) {
+                    duration = c["audio"].value("duration", 0);
+                } else if (ct == "messagePhoto" && c.contains("photo") && c["photo"].contains("sizes")) {
+                    const auto& sz = c["photo"]["sizes"];
+                    if (sz.is_array() && !sz.empty()) {
+                        thumb_w = sz.back().value("width", 0);
+                        thumb_h = sz.back().value("height", 0);
+                        media_w = thumb_w;
+                        media_h = thumb_h;
+                    }
+                }
+            }
+            std::string ferr;
+            auto fi = extract_file_info(m, ferr);
+            if (trim_copy(text).empty() && !fi.has_value() && msg_id != target_msg_id) continue;
+            json item = {
+                {"message_id", msg_id},
+                {"chat_id", pos_id},
+                {"date_unix", date_unix},
+                {"edit_date", edit_date},
+                {"views", views},
+                {"reply_count", reply_count},
+                {"can_comment", can_comment},
+                {"reactions", reactions_arr},
+                {"reply_to_message_id", reply_to_mid},
+                {"is_outgoing", m.value("is_outgoing", false)},
+                {"is_pinned", m.value("is_pinned", false)},
+                {"text", text},
+                {"entities", entities},
+                {"has_media", fi.has_value()}
+            };
+            if (fi) {
+                item["file_name"] = fi->file_name;
+                item["mime_type"] = fi->mime_type;
+                item["file_size"] = fi->file_size;
+                if (duration > 0) item["duration"] = duration;
+                if (media_w > 0) item["media_width"] = media_w;
+                if (media_h > 0) item["media_height"] = media_h;
+                if (thumb_w > 0) item["thumbnail_width"] = thumb_w;
+                if (thumb_h > 0) item["thumbnail_height"] = thumb_h;
+                item["stream_url"] = "/api/channel-browser/stream/" + std::to_string(pos_id) + "/" + std::to_string(msg_id) + "/" + fi->file_name;
+                item["download_url"] = "/api/channel-browser/download/" + std::to_string(pos_id) + "/" + std::to_string(msg_id) + "/" + fi->file_name;
+                item["thumbnail_url"] = "/api/channel-browser/thumbnail/" + std::to_string(pos_id) + "/" + std::to_string(msg_id);
+            }
+            out_items.push_back(std::move(item));
+        }
+        return true;
+    }
+
     bool userbot_get_pinned_message(int64_t chat_id, json& out_pin, std::string& err) {
         int cid = browser_client_id();
         if (cid < 0) { err = "TDLib client not connected"; return false; }
@@ -2361,12 +2554,35 @@ public:
             out_pin = {{"has_pinned", false}};
             return true;
         }
+
+        // If TDLib returned a messagePinMessage service stub, dereference its target message_id via getMessage
+        if (pin_msg->contains("content") && (*pin_msg)["content"].is_object() &&
+            (*pin_msg)["content"].value("@type", "") == "messagePinMessage") {
+            int64_t target_td_mid = (*pin_msg)["content"].value("message_id", int64_t{0});
+            if (target_td_mid > 0) {
+                auto deref = send_sync(cid, {
+                    {"@type", "getMessage"},
+                    {"chat_id", td_chat_id},
+                    {"message_id", target_td_mid}
+                }, 4000);
+                if (deref && deref->value("@type", "") == "message") {
+                    pin_msg = deref;
+                }
+            }
+        }
+
         const auto& m = *pin_msg;
         int64_t mid = m.value("id", int64_t{0}) >> 20;
         std::string preview;
+        std::string content_type;
         json entities = json::array();
 
         auto extract_ft = [&](const json& ft) {
+            if (ft.is_string()) {
+                std::string t = ft.get<std::string>();
+                if (!t.empty()) preview = t;
+                return;
+            }
             if (!ft.is_object()) return;
             std::string t = ft.value("text", "");
             if (!t.empty()) {
@@ -2386,10 +2602,37 @@ public:
             }
         };
 
+        // Recursive fallback walker for any TDLib MessageContent schema (including messageChecklist.list.title, paidMedia, etc.)
+        std::function<void(const json&, int)> walk_for_text = [&](const json& node, int depth) {
+            if (!preview.empty() || depth > 5 || !node.is_object()) return;
+            if (node.value("@type", "") == "formattedText") {
+                extract_ft(node);
+                if (!preview.empty()) return;
+            }
+            for (const char* k : {"text", "title", "caption", "question", "file_name"}) {
+                if (node.contains(k)) {
+                    if (node[k].is_object()) extract_ft(node[k]);
+                    else if (node[k].is_string() && !node[k].get<std::string>().empty()) preview = node[k].get<std::string>();
+                    if (!preview.empty()) return;
+                }
+            }
+            for (auto it = node.begin(); it != node.end(); ++it) {
+                if (it.value().is_object()) {
+                    walk_for_text(it.value(), depth + 1);
+                    if (!preview.empty()) return;
+                }
+            }
+        };
+
         if (m.contains("content") && m["content"].is_object()) {
             const auto& c = m["content"];
+            content_type = c.value("@type", "");
             if (c.contains("text")) extract_ft(c["text"]);
             if (preview.empty() && c.contains("caption")) extract_ft(c["caption"]);
+            // TDLib messageChecklist uses "list": { "title": formattedText }
+            if (preview.empty() && c.contains("list") && c["list"].is_object()) {
+                if (c["list"].contains("title")) extract_ft(c["list"]["title"]);
+            }
             if (preview.empty() && c.contains("checklist") && c["checklist"].is_object()) {
                 if (c["checklist"].contains("title")) extract_ft(c["checklist"]["title"]);
             }
@@ -2413,11 +2656,13 @@ public:
                 if (preview.empty()) preview = c["audio"].value("file_name", "");
             }
             if (preview.empty()) {
-                std::string ct = c.value("@type", "");
-                if (ct == "messagePhoto") preview = "Photo";
-                else if (ct == "messageVideo") preview = "Video";
-                else if (ct == "messageDocument") preview = "Document";
-                else if (ct == "messageAnimation") preview = "GIF";
+                walk_for_text(c, 0);
+            }
+            if (preview.empty()) {
+                if (content_type == "messagePhoto") preview = "Photo";
+                else if (content_type == "messageVideo") preview = "Video";
+                else if (content_type == "messageDocument") preview = "Document";
+                else if (content_type == "messageAnimation") preview = "GIF";
                 else preview = "Message #" + std::to_string(mid);
             }
         }
@@ -2428,6 +2673,7 @@ public:
             {"has_pinned", true},
             {"message_id", mid},
             {"chat_id", to_positive_chat_id(td_chat_id)},
+            {"content_type", content_type},
             {"text", preview},
             {"entities", entities},
             {"date_unix", m.value("date", 0)}
@@ -3614,7 +3860,7 @@ private:
                 int64_t ch_id = m.value("chat_id", int64_t{0});
                 int64_t mid = m.value("id", int64_t{0}) >> 20;
                 invalidate_items_cache();
-                hub_.broadcast_event("tg_sync", {{"kind", "new_message"}, {"chat_id", ch_id}, {"message_id", mid}});
+                hub_.broadcast_event("tg_sync", {{"kind", "new_message"}, {"chat_id", to_positive_chat_id(ch_id)}, {"td_chat_id", ch_id}, {"message_id", mid}});
                 std::thread([this, cid, m = std::move(m)]() {
                     handle_incoming_message(cid, m);
                 }).detach();
@@ -3623,7 +3869,7 @@ private:
                 handle_upload_send_result(old_mid, true, "");
                 int64_t ch_id = (msg.contains("message") && msg["message"].is_object()) ? msg["message"].value("chat_id", int64_t{0}) : 0;
                 invalidate_items_cache();
-                hub_.broadcast_event("tg_sync", {{"kind", type}, {"chat_id", ch_id}});
+                hub_.broadcast_event("tg_sync", {{"kind", type}, {"chat_id", to_positive_chat_id(ch_id)}, {"td_chat_id", ch_id}});
             } else if (type == "updateMessageSendFailed") {
                 int64_t old_mid = msg.value("old_message_id", int64_t{0});
                 std::string em = (msg.contains("error") && msg["error"].is_object()) ? msg["error"].value("message", "Send failed") : "Send failed";
@@ -3639,14 +3885,13 @@ private:
                     {"draft", parse_draft_json(dm)}
                 });
             } else if (type == "updateMessageContent" || type == "updateMessageEdited" ||
-                       type == "updateDeleteMessages" || type == "updateMessageInteractionInfo" ||
-                       type == "updateMessageIsPinned") {
+                       type == "updateDeleteMessages" || type == "updateMessageIsPinned") {
                 int64_t ch_id = msg.value("chat_id", int64_t{0});
                 if (ch_id == 0 && msg.contains("message") && msg["message"].is_object()) {
                     ch_id = msg["message"].value("chat_id", int64_t{0});
                 }
                 invalidate_items_cache();
-                hub_.broadcast_event("tg_sync", {{"kind", type}, {"chat_id", ch_id}});
+                hub_.broadcast_event("tg_sync", {{"kind", type}, {"chat_id", to_positive_chat_id(ch_id)}, {"td_chat_id", ch_id}});
             } else if (type == "error" && cid >= 0 && !msg.contains("@extra")) {
                 std::lock_guard<std::mutex> lk(clients_mu_);
                 auto it = clients_by_td_id_.find(cid);

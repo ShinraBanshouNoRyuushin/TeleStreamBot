@@ -282,9 +282,13 @@ public:
                         }
                     }
                     if (!arr.empty()) {
+                        if (g_gui.hub) g_gui.hub->log("INFO", "WebView2 zero-copy native drop: " + std::to_string(arr.size()) + " file(s) resolved directly from disk.");
                         std::string js = "window.__tsbOnNativeDroppedPaths && window.__tsbOnNativeDroppedPaths(" + arr.dump() + ");";
                         std::wstring wjs = utf8_to_wstr(js);
                         sender->ExecuteScript(wjs.c_str(), nullptr);
+                    } else {
+                        if (g_gui.hub) g_gui.hub->log("WARN", "WebView2 drop message had 0 resolvable ICoreWebView2File paths; invoking browser fallback.");
+                        sender->ExecuteScript(L"window.__tsbOnNativeDropFallback && window.__tsbOnNativeDropFallback();", nullptr);
                     }
                 }
                 objs->Release();

@@ -1199,6 +1199,28 @@ private:
             return;
         }
 
+        if (req.path == "/api/channel-browser/around" && req.method == "GET") {
+            int64_t chat_id = 0, msg_id = 0;
+            int limit = 40;
+            try { chat_id = std::stoll(req.query.count("chat_id") ? req.query["chat_id"] : "0"); } catch (...) {}
+            try { msg_id = std::stoll(req.query.count("message_id") ? req.query["message_id"] : "0"); } catch (...) {}
+            try { if (req.query.count("limit")) limit = std::stoi(req.query["limit"]); } catch (...) {}
+            if (chat_id == 0 || msg_id <= 0) {
+                send_json(fd, 400, {{"error", "chat_id and message_id required"}});
+                close_socket(fd);
+                return;
+            }
+            json items;
+            std::string err;
+            if (!td_.userbot_list_items_around(chat_id, msg_id, limit, items, err)) {
+                send_json(fd, 400, {{"error", err}});
+            } else {
+                send_json(fd, 200, items);
+            }
+            close_socket(fd);
+            return;
+        }
+
         if (req.path == "/api/channel-browser/items" && req.method == "GET") {
             int64_t chat_id = 0;
             try { chat_id = std::stoll(req.query.count("chat_id") ? req.query["chat_id"] : "0"); } catch (...) {}

@@ -397,6 +397,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     .tsb-uq-fname { font-size: 11.5px; color: #93aed4; word-break: break-all; }
     .tsb-uq-cancel { background: rgba(239, 68, 68, 0.16); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.4); border-radius: 50%; width: 26px; height: 26px; cursor: pointer; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; padding: 0; }
     .tsb-uq-cancel:hover { background: #ef4444; color: #fff; }
+    .tsb-uq-cancel svg, .tsb-uq-cancel path { pointer-events: none; }
     .tsb-uq-meta { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: #93aed4; }
     .tsb-uq-badge { font-size: 10px; font-weight: 700; padding: 1px 7px; border-radius: 999px; text-transform: uppercase; }
     .tsb-uq-badge.uploading { background: rgba(233,69,96,0.2); color: #ff7a92; }
@@ -1460,11 +1461,23 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
   const selState = { orderedIds: [], anchorId: 0, focusId: 0 };
   window.TSBSelection = selState;
 
+  let __tsbHasMoreOlder = true;
+  let __tsbLoadingOlder = false;
+  let __tsbInHistoryWindow = false;
+  let __tsbRenderedChatId = '';
+  let __tsbRenderedMode = '';
+
   const _origFetch = window.fetch.bind(window);
   window.fetch = async function (input, init) {
+    const reqUrl = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+    // Amputate legacy app.js bottom-scroll infinite pagination loop!
+    // Older messages are ONLY fetched via explicit top-scroll (tsb_top_page=1), search, or instant /around jump.
+    if (reqUrl.includes('/api/channel-browser/items') && reqUrl.includes('offset_id=') && !reqUrl.includes('tsb_top_page=1')) {
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
     const resp = await _origFetch(input, init);
     try {
-      const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+      const url = reqUrl;
       if (url.includes('/api/channel-browser/items') && resp.ok) {
         const clone = resp.clone();
         clone.json().then(arr => {
@@ -1475,6 +1488,8 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
                 tgSearchResults = arr.slice();
               } else {
                 tgMasterItems = arr.slice();
+                __tsbHasMoreOlder = arr.length >= 15;
+                __tsbInHistoryWindow = false;
                 if (!committedSearchTags.length) tgSearchResults = null;
               }
               selState.orderedIds = [];
@@ -1946,7 +1961,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
   }
 
   let rendering = false;
-  function renderFeedView(force) {
+  function renderFeedView(force, opts) {
     if (rendering) return;
     const feed = document.getElementById('channel-items');
     if (!feed) return;
@@ -1955,6 +1970,17 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
 
     rendering = true;
     try {
+      const curChatIdStr = String(getActiveChatId() || '');
+      const sameChat = (__tsbRenderedChatId === curChatIdStr && curChatIdStr !== '');
+      const sameMode = (__tsbRenderedMode === viewPrefs.mode);
+      const prevScrollHeight = feed.scrollHeight;
+      const prevScrollTop = feed.scrollTop;
+      const existingRowMap = new Map();
+      if (sameChat && sameMode) {
+        feed.querySelectorAll('.tg-msg-row[data-message-id]').forEach(r => {
+          existingRowMap.set(r.dataset.messageId, r);
+        });
+      }
       installMarqueeDrag(feed);
       feed.className = feed.className.replace(/\bview-[a-z-]+\b/g, '').trim();
       feed.classList.add('view-' + viewPrefs.mode);
@@ -1988,10 +2014,19 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           frag.appendChild(sep);
         }
 
+        const midKey = String(it.message_id);
+        const rxSig = Array.isArray(it.reactions) ? it.reactions.map(r => r.emoji + r.count).join(',') : '';
+        const rowSig = `${it.text || ''}|${it.edit_date || 0}|${it.reply_count || 0}|${it.views || 0}|${rxSig}|${it.file_name || ''}`;
+        const cachedRow = existingRowMap.get(midKey);
+        if (cachedRow && cachedRow.dataset.tsbSig === rowSig) {
+          frag.appendChild(cachedRow);
+          continue;
+        }
         const row = document.createElement('div');
         row.className = 'tg-msg-row';
-        row.dataset.messageId = String(it.message_id);
+        row.dataset.messageId = midKey;
         row.dataset.chatId = String(it.chat_id);
+        row.dataset.tsbSig = rowSig;
 
         const ordBadge = document.createElement('span');
         ordBadge.className = 'tg-order-badge';
@@ -2189,15 +2224,29 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         frag.appendChild(row);
       }
 
-      feed.innerHTML = '';
+      // Preserve optimistic upload rows while patching feed incrementally
+      const optRows = Array.from(feed.querySelectorAll('.tg-msg-row.tsb-optimistic'));
+      while (feed.firstChild) feed.removeChild(feed.firstChild);
       feed.appendChild(frag);
+      optRows.forEach(r => feed.appendChild(r));
+      __tsbRenderedChatId = curChatIdStr;
+      __tsbRenderedMode = viewPrefs.mode;
       syncSelectionUI();
-      if (viewPrefs.sortBy === 'date-asc') {
-        requestAnimationFrame(() => {
-          if (feed && !feed.dataset.tsbUserScrolledUp) {
-            feed.scrollTop = feed.scrollHeight;
-          }
-        });
+      if (opts && opts.preserveScrollAnchor) {
+        const delta = feed.scrollHeight - prevScrollHeight;
+        feed.scrollTop = Math.max(0, prevScrollTop + delta);
+      } else if (!sameChat) {
+        feed.dataset.tsbUserScrolledUp = '';
+        if (viewPrefs.sortBy === 'date-asc') {
+          feed.scrollTop = feed.scrollHeight;
+          requestAnimationFrame(() => {
+            if (feed && !feed.dataset.tsbUserScrolledUp) feed.scrollTop = feed.scrollHeight;
+          });
+        }
+      } else if (feed.dataset.tsbUserScrolledUp === '1') {
+        feed.scrollTop = prevScrollTop;
+      } else if (viewPrefs.sortBy === 'date-asc') {
+        feed.scrollTop = feed.scrollHeight;
       }
     } finally {
       rendering = false;
@@ -2478,9 +2527,29 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       listEl.innerHTML = '<div class="tsb-uq-empty">No uploads in queue. Drag &amp; drop files into the Items List to start uploading.</div>';
       return;
     }
+    const existingIds = Array.from(listEl.querySelectorAll('.tsb-uq-item')).map(el => el.getAttribute('data-job-id')).join('|');
+    const nextIds = jobs.map(j => String(j.id)).join('|');
+    if (existingIds === nextIds && nextIds.length > 0) {
+      // In-place update so buttons are NEVER detached/destroyed mid-click during progress ticks!
+      jobs.forEach(j => {
+        const row = Array.from(listEl.querySelectorAll(".tsb-uq-item")).find(el => el.getAttribute("data-job-id") === String(j.id));
+        if (!row) return;
+        const pct = Math.round(Number(j.progress_pct || 0));
+        const canCancel = (j.status === 'queued' || j.status === 'uploading' || j.status === 'staging');
+        const fill = row.querySelector('.tsb-up-bar-fill');
+        if (fill) { fill.className = 'tsb-up-bar-fill ' + j.status; fill.style.width = `${Math.min(100, pct)}%`; }
+        const metaSpans = row.querySelectorAll('.tsb-uq-meta > span');
+        if (metaSpans[0]) metaSpans[0].textContent = `${fmtBytes(j.uploaded_bytes)} / ${fmtBytes(j.total_bytes)} (${pct}%)${j.error ? ' • ' + j.error : ''}`;
+        if (metaSpans[1]) { metaSpans[1].className = 'tsb-uq-badge ' + j.status; metaSpans[1].textContent = j.status; }
+        const cbtn = row.querySelector('.tsb-uq-cancel');
+        if (cbtn && !canCancel) cbtn.remove();
+      });
+      return;
+    }
+
     listEl.innerHTML = jobs.map(j => {
       const pct = Math.round(Number(j.progress_pct || 0));
-      const canCancel = (j.status === 'queued' || j.status === 'uploading');
+      const canCancel = (j.status === 'queued' || j.status === 'uploading' || j.status === 'staging');
       const isOk = j.status === 'completed';
       const isFail = (j.status === 'failed' || j.status === 'cancelled');
       const thumbImg = j.thumbnail_url ? `<img src="${escHtml(j.thumbnail_url)}" alt="" />` : '<span>🎬</span>';
@@ -2507,19 +2576,6 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         </div>
       `;
     }).join('');
-
-    listEl.querySelectorAll('.tsb-uq-cancel').forEach(btn => {
-      btn.addEventListener('click', async () => {
-        btn.disabled = true;
-        try {
-          await fetch('/api/channel-browser/uploads/cancel', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ id: btn.getAttribute('data-cancel-id') })
-          });
-          await pollUploadQueue();
-        } catch (_) {}
-      });
-    });
   }
 
   async function pollUploadQueue() {
@@ -4637,7 +4693,6 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
             tgItemCache.clear();
             arr.forEach(x => tgItemCache.set(Number(x.message_id), x));
             if (typeof applyLiveFilterSortAndRender === 'function') applyLiveFilterSortAndRender(true);
-            if (feed) feed.scrollTop = prevScroll;
           }
         }
       } catch (_) {}
@@ -4658,12 +4713,16 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
             const msg = JSON.parse(ev.data);
             if (msg && msg.type === 'tg_sync') {
               const d = msg.data || {};
+              const cur = getActiveChatId();
+              const evtChat = Number(d.chat_id || 0);
+              const matchesCur = (evtChat === 0 || evtChat === cur);
               if (d.kind === 'draft_updated' && d.draft) {
-                const cur = getActiveChatId();
-                if (Number(d.chat_id || 0) === cur && typeof window.__tsbApplySyncedDraft === 'function') {
+                if (matchesCur && typeof window.__tsbApplySyncedDraft === 'function') {
                   window.__tsbApplySyncedDraft(d.draft, true);
                 }
-              } else {
+              } else if (d.kind === 'updateMessageIsPinned') {
+                if (matchesCur && cur) refreshPinnedMessageBar(cur);
+              } else if (d.kind !== 'updateMessageInteractionInfo' && matchesCur && !__tsbInHistoryWindow) {
                 triggerSilentFeedRefresh();
               }
             } else if (msg && msg.type === 'upload_sync' && msg.data) {
@@ -4897,16 +4956,18 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         if (leftWin) hideOv();
       }, true);
       window.addEventListener('drop', (e) => {
-        if (!isChannelViewActive()) return;
+        const sfbOpen = !!document.getElementById('tsb-sfb-backdrop')?.classList.contains('open');
+        if (!isChannelViewActive() && !sfbOpen) return;
         const files = e.dataTransfer ? e.dataTransfer.files : null;
         e.preventDefault();
         e.stopImmediatePropagation();
-        const o = document.getElementById('tsb-main-split-drop');
-        const rect = o ? o.getBoundingClientRect() : view.getBoundingClientRect();
-        const isTop = (e.clientY - rect.top) < (rect.height / 2);
         hideOv();
         if (!files || !files.length) return;
-        openSendFilesBox(Array.from(files), { context: 'main', defaultMode: isTop ? 'media' : 'document' });
+        if (typeof window.__tsbHandleUnifiedFileDrop === 'function') {
+          window.__tsbHandleUnifiedFileDrop(Array.from(files));
+        } else if (typeof window.__tsbAppendToSendFilesBox === 'function') {
+          window.__tsbAppendToSendFilesBox(Array.from(files));
+        }
       }, true);
       window.addEventListener('dragend', hideOv);
       window.addEventListener('blur', hideOv);
@@ -5313,7 +5374,8 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
 
   function cancelLocalOrServerUpload(id) {
     const sid = String(id || '');
-    // 1. Instant optimistic cancel in local FIFO queue (<2ms)
+    if (!sid) return;
+    // 1. Instant optimistic cancel in local FIFO queue (<1ms)
     const loc = (window.__tsbLocalUploadQueue || []).find(x => x.clientId === sid || (x.serverJobId && String(x.serverJobId) === sid));
     let serverIdToCancel = sid;
     if (loc) {
@@ -5322,43 +5384,63 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       if (wasStaging && __tsbActiveXhr) {
         try { __tsbActiveXhr.abort(); } catch (_) {}
       }
-      if (loc.serverJobId) serverIdToCancel = String(loc.serverJobId);
-      else serverIdToCancel = '';
+      serverIdToCancel = loc.serverJobId ? String(loc.serverJobId) : '';
     }
-    // 2. Instant optimistic cancel in cached backend snapshot (<2ms)
-    if (typeof __tsbLastBackendUploadSnap !== 'undefined' && __tsbLastBackendUploadSnap && Array.isArray(__tsbLastBackendUploadSnap.jobs)) {
-      __tsbLastBackendUploadSnap.jobs.forEach(j => {
-        if (sid === 'all' || String(j.id) === sid || (serverIdToCancel && String(j.id) === serverIdToCancel)) {
-          j.status = 'cancelled';
-          j.error = 'Cancelled by user';
-        }
-      });
-    }
-    // 3. Immediate synchronous UI repaint + advance queue
-    refreshUnifiedUploadUI();
-    pumpLocalUploadQueue();
-    // 4. Fire async backend cancel without blocking UI
+    // 2. Fire async backend cancel IMMEDIATELY so it can never be blocked by UI repaint
     if (serverIdToCancel) {
       _origFetch('/api/channel-browser/uploads/cancel', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: serverIdToCancel })
+      }).then(r => r.ok ? r.json() : null).then(d => {
+        if (d && d.queue && typeof handleBackendUploadSync === 'function') handleBackendUploadSync(d.queue);
       }).catch(() => {});
     }
+    // 3. Instant optimistic cancel in BOTH cached backend snapshots (<1ms)
+    const markCancelled = (snap) => {
+      if (snap && Array.isArray(snap.jobs)) {
+        snap.jobs.forEach(j => {
+          if (sid === 'all' || String(j.id) === sid || (serverIdToCancel && String(j.id) === serverIdToCancel)) {
+            j.status = 'cancelled';
+            j.error = 'Cancelled by user';
+          }
+        });
+      }
+    };
+    markCancelled(__tsbLastBackendSnap);
+    markCancelled(lastQueueSnap);
+    // 4. Instant synchronous DOM patch on the clicked row (<1ms)
+    try {
+      const row = Array.from(document.querySelectorAll("#tsb-uq-list .tsb-uq-item")).find(el => el.getAttribute("data-job-id") === sid);
+      if (row) {
+        const badge = row.querySelector('.tsb-uq-badge');
+        if (badge) { badge.className = 'tsb-uq-badge cancelled'; badge.textContent = 'cancelled'; }
+        row.querySelector('.tsb-uq-cancel')?.remove();
+      }
+    } catch (_) {}
+    // 5. Synchronous UI repaint + advance queue
+    try { refreshUnifiedUploadUI(); } catch (_) {}
+    try { pumpLocalUploadQueue(); } catch (_) {}
   }
+  window.__tsbCancelUpload = cancelLocalOrServerUpload;
 
-  // Override Upload Queue modal cancel handler for local-only queued items
-  document.addEventListener('click', (e) => {
-    const btn = e.target && e.target.closest ? e.target.closest('.tsb-uq-cancel') : null;
+  // Instant window capture-phase Upload Queue "×" cancel handler for BOTH local AND server jobs (<2ms!)
+  const __tsbCancelDedupe = new Map();
+  function __tsbHandleUqCancelEvent(e) {
+    const target = (e.target && e.target.nodeType === 1) ? e.target : (e.target && e.target.parentElement);
+    const btn = target && target.closest ? target.closest('.tsb-uq-cancel, [data-cancel-id]') : null;
     if (!btn) return;
     e.preventDefault();
     e.stopImmediatePropagation();
     const cid = btn.getAttribute('data-cancel-id') || '';
-    if (cid.startsWith('loc_up_')) {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      cancelLocalOrServerUpload(cid);
-    }
-  }, true);
+    if (!cid) return;
+    const now = Date.now();
+    if (__tsbCancelDedupe.has(cid) && (now - __tsbCancelDedupe.get(cid)) < 350) return;
+    __tsbCancelDedupe.set(cid, now);
+    btn.disabled = true;
+    cancelLocalOrServerUpload(cid);
+  }
+  window.addEventListener('pointerdown', __tsbHandleUqCancelEvent, true);
+  window.addEventListener('click', __tsbHandleUqCancelEvent, true);
 
   function handleBackendUploadSync(snap) {
     if (!snap || typeof snap !== 'object') return;
@@ -6820,10 +6902,47 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     if (list) list.scrollTop = list.scrollHeight;
   };
 
+  let __tsbPendingDropFiles = null;
+  let __tsbPendingDropTimer = null;
+
+  window.__tsbHandleUnifiedFileDrop = function(files) {
+    if (!files || !files.length) return;
+    if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessageWithAdditionalObjects === 'function') {
+      __tsbPendingDropFiles = files;
+      if (__tsbPendingDropTimer) clearTimeout(__tsbPendingDropTimer);
+      __tsbPendingDropTimer = setTimeout(() => {
+        if (__tsbPendingDropFiles && __tsbPendingDropFiles.length) {
+          const fb = __tsbPendingDropFiles;
+          __tsbPendingDropFiles = null;
+          window.__tsbAppendToSendFilesBox(fb);
+        }
+      }, 400);
+      try {
+        window.chrome.webview.postMessageWithAdditionalObjects({ type: 'tsb_drop_files' }, files);
+        return;
+      } catch (_) {
+        clearTimeout(__tsbPendingDropTimer);
+        __tsbPendingDropFiles = null;
+      }
+    }
+    window.__tsbAppendToSendFilesBox(files);
+  };
+
   // Called directly from C++ WebView2 ICoreWebView2File drag-drop handler!
   window.__tsbOnNativeDroppedPaths = function(filesArr) {
+    if (__tsbPendingDropTimer) { clearTimeout(__tsbPendingDropTimer); __tsbPendingDropTimer = null; }
+    __tsbPendingDropFiles = null;
     if (!Array.isArray(filesArr) || !filesArr.length) return;
     window.__tsbAppendToSendFilesBox(filesArr);
+  };
+
+  window.__tsbOnNativeDropFallback = function() {
+    if (__tsbPendingDropTimer) { clearTimeout(__tsbPendingDropTimer); __tsbPendingDropTimer = null; }
+    if (__tsbPendingDropFiles && __tsbPendingDropFiles.length) {
+      const fb = __tsbPendingDropFiles;
+      __tsbPendingDropFiles = null;
+      window.__tsbAppendToSendFilesBox(fb);
+    }
   };
 
   async function triggerNativeOrBrowserFilePick(forAdd) {
@@ -6910,14 +7029,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     if (!e.dataTransfer || !e.dataTransfer.files || !e.dataTransfer.files.length) return;
     e.preventDefault();
     e.stopImmediatePropagation();
-    const files = Array.from(e.dataTransfer.files);
-    if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessageWithAdditionalObjects === 'function') {
-      try {
-        window.chrome.webview.postMessageWithAdditionalObjects({ type: 'tsb_drop_files' }, files);
-        return;
-      } catch (_) {}
-    }
-    window.__tsbAppendToSendFilesBox(files);
+    window.__tsbHandleUnifiedFileDrop(Array.from(e.dataTransfer.files));
   }, true);
 
   // Wire paperclip attach button to native zero-copy picker -> SendFilesBox
@@ -7029,13 +7141,8 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       card.querySelector('.tsb-spec-goto').addEventListener('click', (e) => {
         e.stopPropagation();
         forceSwitchChatAndRun(sp.chat_id, () => {
-          const row = document.querySelector(`.tg-msg-row[data-message-id="${sp.message_id}"]`);
-          if (row) {
-            row.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            row.classList.add('tsb-jump-flash');
-            setTimeout(() => row.classList.remove('tsb-jump-flash'), 1800);
-          } else {
-            showTgToast(`Jumped to ${sp.chat_title} (#${sp.message_id})`);
+          if (typeof window.__tsbJumpToMessageInstant === 'function') {
+            window.__tsbJumpToMessageInstant(sp.chat_id, sp.message_id);
           }
         });
       });
@@ -7421,7 +7528,6 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
             <div id="tsb-box5-status"></div>
           </div>
           <div class="tsb-hdr-right" id="tsb-tg-hdr-right">
-            <button type="button" class="tsb-hdr-ico-btn" id="tsb-hdr-search-btn" title="Search in chat">🔍</button>
             <button type="button" class="tsb-hdr-ico-btn" id="tsb-hdr-disc-btn" title="Open linked discussion group" style="display:none;">💬</button>
             <button type="button" class="tsb-hdr-ico-btn" id="tsb-hdr-more-btn" title="Refresh chat">⟳</button>
           </div>
@@ -7520,18 +7626,21 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     // Observe #channel-select options & #channel-status so Box 8 / Box 3 / Box 5 stay 100% live-synced
     const sel = document.getElementById('channel-select');
     if (sel) {
-      new MutationObserver(() => { syncBox8ChatsList(); syncBox3And5Header(); }).observe(sel, { childList: true, subtree: true });
-      sel.addEventListener('change', () => { syncBox8ChatsList(); syncBox3And5Header(); });
+      let __lastPinChat = '';
+      const maybeRefreshPin = () => {
+        if (sel.value && sel.value !== __lastPinChat) {
+          __lastPinChat = sel.value;
+          refreshPinnedMessageBar(sel.value);
+        }
+      };
+      new MutationObserver(() => { syncBox8ChatsList(); syncBox3And5Header(); maybeRefreshPin(); }).observe(sel, { childList: true, subtree: true });
+      sel.addEventListener('change', () => { syncBox8ChatsList(); syncBox3And5Header(); maybeRefreshPin(); });
     }
     const legacyStatus = document.getElementById('channel-status');
     if (legacyStatus) {
       new MutationObserver(syncBox3And5Header).observe(legacyStatus, { childList: true, characterData: true, subtree: true });
     }
 
-    shell.querySelector('#tsb-hdr-search-btn')?.addEventListener('click', () => {
-      const inp = document.getElementById('tsb-box7-input');
-      if (inp) { inp.focus(); inp.select(); }
-    });
     shell.querySelector('#tsb-hdr-disc-btn')?.addEventListener('click', () => {
       const selEl = document.getElementById('channel-select');
       const meta = selEl && window.__tsbChannelsMeta[String(selEl.value)];
@@ -7551,17 +7660,96 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       refreshChannelsMetadata();
     });
 
+    window.__tsbJumpToMessageInstant = async function(targetChatId, targetMid) {
+      const mid = Number(targetMid || 0);
+      const chatId = Number(targetChatId || getActiveChatId() || 0);
+      if (!mid || !chatId) return;
+      const tryFlash = () => {
+        const row = document.querySelector(`#channel-items .tg-msg-row[data-message-id="${mid}"]`);
+        if (!row) return false;
+        const feedEl = document.getElementById('channel-items');
+        if (feedEl) feedEl.dataset.tsbUserScrolledUp = '1';
+        row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        row.classList.add('tsb-jump-flash');
+        setTimeout(() => row.classList.remove('tsb-jump-flash'), 2000);
+        return true;
+      };
+      if (Number(getActiveChatId()) === chatId && tryFlash()) return;
+      try {
+        const r = await _origFetch(`/api/channel-browser/around?chat_id=${encodeURIComponent(chatId)}&message_id=${encodeURIComponent(mid)}&limit=45`);
+        if (r.ok) {
+          const arr = await r.json();
+          if (Array.isArray(arr) && arr.length) {
+            tgMasterItems = arr.slice();
+            tgSearchResults = null;
+            __tsbInHistoryWindow = true;
+            __tsbHasMoreOlder = true;
+            arr.forEach(x => tgItemCache.set(Number(x.message_id), x));
+            const feedEl = document.getElementById('channel-items');
+            if (feedEl) feedEl.dataset.tsbUserScrolledUp = '1';
+            applyLiveFilterSortAndRender(true);
+            requestAnimationFrame(() => {
+              if (!tryFlash()) showTgToast(`Loaded history around #${mid}`);
+              document.getElementById('tsb-scroll-bottom-btn')?.classList.add('visible');
+            });
+            return;
+          }
+        }
+      } catch (_) {}
+      showTgToast(`Message #${mid} could not be loaded`);
+    };
+
+    window.__tsbLoadOlderAtTop = async function() {
+      if (__tsbLoadingOlder || !__tsbHasMoreOlder || committedSearchTags.length > 0) return;
+      const chatId = getActiveChatId();
+      if (!chatId || !tgMasterItems.length) return;
+      let oldestId = Infinity;
+      for (const x of tgMasterItems) {
+        const m = Number(x.message_id || 0);
+        if (m > 0 && m < oldestId) oldestId = m;
+      }
+      if (!isFinite(oldestId) || oldestId <= 1) { __tsbHasMoreOlder = false; return; }
+      __tsbLoadingOlder = true;
+      try {
+        const r = await _origFetch(`/api/channel-browser/items?chat_id=${encodeURIComponent(chatId)}&limit=40&offset_id=${encodeURIComponent(oldestId)}&tsb_top_page=1`);
+        if (r.ok) {
+          const arr = await r.json();
+          if (Array.isArray(arr) && arr.length > 0) {
+            const seen = new Set(tgMasterItems.map(x => Number(x.message_id)));
+            let added = 0;
+            for (const x of arr) {
+              const id = Number(x.message_id);
+              if (!seen.has(id)) {
+                seen.add(id);
+                tgMasterItems.push(x);
+                tgItemCache.set(id, x);
+                added++;
+              }
+            }
+            if (added > 0) {
+              // Re-sort visible list and prepend while preserving exact scroll anchor!
+              const base = (tgSearchResults !== null) ? tgSearchResults : tgMasterItems;
+              tgVisibleItems = base.slice().sort((a, b) => (a.date_unix || a.date || 0) - (b.date_unix || b.date || 0) || (a.message_id - b.message_id));
+              renderFeedView(true, { preserveScrollAnchor: true });
+            } else {
+              __tsbHasMoreOlder = false;
+            }
+          } else {
+            __tsbHasMoreOlder = false;
+          }
+        }
+      } catch (_) {}
+      finally {
+        setTimeout(() => { __tsbLoadingOlder = false; }, 250);
+      }
+    };
+
     const pinBar = shell.querySelector('#tsb-pinned-bar');
     pinBar?.addEventListener('click', (ev) => {
       if (ev.target.closest('#tsb-pin-close')) return;
       const mid = pinBar.dataset.pinMsgId;
       if (!mid) return;
-      const row = document.querySelector(`#channel-items .tg-msg-row[data-message-id="${mid}"]`);
-      if (row) {
-        row.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        row.classList.add('tsb-jump-flash');
-        setTimeout(() => row.classList.remove('tsb-jump-flash'), 1800);
-      }
+      window.__tsbJumpToMessageInstant(getActiveChatId(), mid);
     });
     shell.querySelector('#tsb-pin-close')?.addEventListener('click', (ev) => {
       ev.stopPropagation();
@@ -7577,12 +7765,34 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     }, true);
     feed.addEventListener('scroll', () => {
       const dist = feed.scrollHeight - feed.scrollTop - feed.clientHeight;
-      const up = dist > 180;
+      const up = dist > 180 || __tsbInHistoryWindow;
       feed.dataset.tsbUserScrolledUp = up ? '1' : '';
       if (sbBtn) sbBtn.classList.toggle('visible', up);
+      // ONLY load older messages when user explicitly scrolls to the TOP!
+      if (feed.scrollTop < 120 && feed.scrollHeight > feed.clientHeight + 160 && dist > 120) {
+        window.__tsbLoadOlderAtTop();
+      }
     });
-    sbBtn?.addEventListener('click', () => {
+    sbBtn?.addEventListener('click', async () => {
       feed.dataset.tsbUserScrolledUp = '';
+      if (__tsbInHistoryWindow) {
+        __tsbInHistoryWindow = false;
+        const cid = getActiveChatId();
+        if (cid) {
+          try {
+            const r = await _origFetch(`/api/channel-browser/items?chat_id=${encodeURIComponent(cid)}&limit=71`);
+            if (r.ok) {
+              const arr = await r.json();
+              if (Array.isArray(arr)) {
+                tgMasterItems = arr;
+                arr.forEach(x => tgItemCache.set(Number(x.message_id), x));
+                __tsbRenderedChatId = '';
+                applyLiveFilterSortAndRender(true);
+              }
+            }
+          } catch (_) {}
+        }
+      }
       feed.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' });
     });
 
