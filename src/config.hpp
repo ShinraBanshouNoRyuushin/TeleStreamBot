@@ -16,7 +16,7 @@ namespace tsb {
 
 using json = nlohmann::json;
 
-inline constexpr const char* kVersionString = "4.18.0-cpp23-tdlib";
+inline constexpr const char* kVersionString = "4.19.0-cpp23-tdlib";
 inline constexpr const char* kRuntimeSettingsFile = "telestreambot.settings.json";
 
 inline std::string trim_copy(std::string s) {
@@ -145,6 +145,7 @@ struct RuntimeSettings {
     double bot_rate_rps = 10.0;
     int bot_rate_burst = 10;
     int stream_prefetch_chunks = 4;
+    int stream_max_cache_seconds = 60;
     int stream_chunk_size_kb = 1024;
     bool stream_adaptive_fallback = true;
 
@@ -203,6 +204,7 @@ struct RuntimeSettings {
         bot_rate_rps = std::clamp(bot_rate_rps, 0.0, 200.0);
         bot_rate_burst = std::clamp(bot_rate_burst, 1, 200);
         stream_prefetch_chunks = std::clamp(stream_prefetch_chunks, 1, 16);
+        stream_max_cache_seconds = std::clamp(stream_max_cache_seconds, 10, 3600);
         stream_chunk_size_kb = normalize_chunk_size_kb(stream_chunk_size_kb);
         upload_retry_interval_sec = std::clamp(upload_retry_interval_sec, 3, 600);
         upload_max_retries = std::clamp(upload_max_retries, 0, 100);
@@ -237,6 +239,7 @@ struct RuntimeSettings {
             {"bot_rate_rps", bot_rate_rps},
             {"bot_rate_burst", bot_rate_burst},
             {"stream_prefetch_chunks", stream_prefetch_chunks},
+            {"stream_max_cache_seconds", stream_max_cache_seconds},
             {"stream_chunk_size_kb", stream_chunk_size_kb},
             {"stream_adaptive_fallback", stream_adaptive_fallback},
             {"upload_retry_interval_sec", upload_retry_interval_sec},
@@ -293,6 +296,8 @@ struct RuntimeSettings {
             base.bot_rate_burst = j["bot_rate_burst"].get<int>();
         if (j.contains("stream_prefetch_chunks") && j["stream_prefetch_chunks"].is_number())
             base.stream_prefetch_chunks = j["stream_prefetch_chunks"].get<int>();
+        if (j.contains("stream_max_cache_seconds") && j["stream_max_cache_seconds"].is_number())
+            base.stream_max_cache_seconds = j["stream_max_cache_seconds"].get<int>();
         if (j.contains("stream_chunk_size_kb") && j["stream_chunk_size_kb"].is_number())
             base.stream_chunk_size_kb = j["stream_chunk_size_kb"].get<int>();
         if (j.contains("stream_adaptive_fallback") && j["stream_adaptive_fallback"].is_boolean())
@@ -578,6 +583,7 @@ struct AppConfig {
         rs.bot_rate_rps = get_dbl("BOT_RATE_RPS", 10.0);
         rs.bot_rate_burst = get_int("BOT_RATE_BURST", 10);
         rs.stream_prefetch_chunks = get_int("STREAM_PREFETCH_CHUNKS", 4);
+        rs.stream_max_cache_seconds = get_int("STREAM_MAX_CACHE_SECONDS", 60);
         rs.stream_chunk_size_kb = get_int("STREAM_CHUNK_SIZE_KB", 1024);
         rs.stream_adaptive_fallback = get_bool("STREAM_ADAPTIVE_FALLBACK", true);
 

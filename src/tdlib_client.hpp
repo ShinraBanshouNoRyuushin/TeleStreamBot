@@ -254,6 +254,9 @@ struct UploadJob {
     std::string send_mode = "document";
     int64_t total_bytes = 0;
     int64_t uploaded_bytes = 0;
+    int width = 0;
+    int height = 0;
+    int duration = 0;
     double progress_pct = 0.0;
     std::string status = "queued"; // queued | uploading | completed | cancelled | failed
     std::string error;
@@ -276,6 +279,9 @@ struct UploadJob {
             {"send_mode", send_mode},
             {"total_bytes", total_bytes},
             {"uploaded_bytes", uploaded_bytes},
+            {"width", width},
+            {"height", height},
+            {"duration", duration},
             {"progress_pct", progress_pct},
             {"status", status},
             {"error", error},
@@ -1530,6 +1536,162 @@ public:
         return true;
     }
 
+    // 1:1 Telegram Desktop Markdown/HTML Formatter -> TDLib formattedText with exact UTF-16 textEntity offsets
+    // Supports: **bold**, __italic__, <u>underline</u>, ~~strikethrough~~, ||spoiler||, `code`, ```pre```, [label](url), > quote
+    static int64_t utf16_len(const std::string& s) {
+        int64_t u16 = 0;
+        for (size_t i = 0; i < s.size(); ) {
+            unsigned char c = static_cast<unsigned char>(s[i]);
+            uint32_t cp = 0;
+            size_t adv = 1;
+            if (c < 0x80) { cp = c; adv = 1; }
+            else if ((c & 0xE0) == 0xC0 && i + 1 < s.size()) { cp = ((c & 0x1F) << 6) | (s[i+1] & 0x3F); adv = 2; }
+            else if ((c & 0xF0) == 0xE0 && i + 2 < s.size()) { cp = ((c & 0x0F) << 12) | ((s[i+1] & 0x3F) << 6) | (s[i+2] & 0x3F); adv = 3; }
+            else if ((c & 0xF8) == 0xF0 && i + 3 < s.size()) { cp = ((c & 0x07) << 18) | ((s[i+1] & 0x3F) << 12) | ((s[i+2] & 0x3F) << 6) | (s[i+3] & 0x3F); adv = 4; }
+            u16 += (cp > 0xFFFF) ? 2 : 1;
+            i += adv;
+        }
+        return u16;
+    }
+
+    static json build_tdlib_formatted_text(const std::string& raw) {
+        std::string plain;
+        plain.reserve(raw.size());
+        json entities = json::array();
+        int64_t u16_pos = 0;
+
+        auto append_plain = [&](const std::string& chunk) {
+            plain += chunk;
+            u16_pos += utf16_len(chunk);
+        };
+
+        size_t i = 0, n = raw.size();
+        while (i < n) {
+            if ((i == 0 || raw[i - 1] == '\n') && i + 1 < n && raw[i] == '>' && raw[i + 1] == ' ') {
+                size_t line_end = raw.find('\n', i);
+                if (line_end == std::string::npos) line_end = n;
+                std::string inner = raw.substr(i + 2, line_end - (i + 2));
+                int64_t off = u16_pos;
+                append_plain(inner);
+                int64_t len = u16_pos - off;
+                if (len > 0) entities.push_back({{"@type", "textEntity"}, {"offset", off}, {"length", len}, {"type", {{"@type", "textEntityTypeBlockQuote"}}}});
+                i = line_end;
+                continue;
+            }
+            if (i + 3 <= n && raw.compare(i, 3, "```") == 0) {
+                size_t close = raw.find("```", i + 3);
+                if (close != std::string::npos) {
+                    std::string inner = raw.substr(i + 3, close - (i + 3));
+                    std::string lang;
+                    size_t nl = inner.find('\n');
+                    if (nl != std::string::npos) {
+                        std::string first_line = inner.substr(0, nl);
+                        bool valid_lang = !first_line.empty() && first_line.size() <= 32;
+                        for (char ch : first_line) {
+                            if (!(std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' || ch == '-' || ch == '+' || ch == '#')) {
+                                valid_lang = false;
+                                break;
+                            }
+                        }
+                        if (valid_lang) {
+                            lang = first_line;
+                            inner.erase(0, nl + 1);
+                        } else if (nl == 0) {
+                            inner.erase(0, 1);
+                        }
+                    }
+                    int64_t off = u16_pos;
+                    append_plain(inner);
+                    int64_t len = u16_pos - off;
+                    if (len > 0) {
+                        json etype = lang.empty()
+                            ? json{{"@type", "textEntityTypePre"}}
+                            : json{{"@type", "textEntityTypePreCode"}, {"language", lang}};
+                        entities.push_back({{"@type", "textEntity"}, {"offset", off}, {"length", len}, {"type", etype}});
+                    }
+                    i = close + 3;
+                    continue;
+                }
+            }
+            if (raw[i] == '`') {
+                size_t close = raw.find('`', i + 1);
+                if (close != std::string::npos && close > i + 1) {
+                    std::string inner = raw.substr(i + 1, close - (i + 1));
+                    int64_t off = u16_pos;
+                    append_plain(inner);
+                    int64_t len = u16_pos - off;
+                    if (len > 0) entities.push_back({{"@type", "textEntity"}, {"offset", off}, {"length", len}, {"type", {{"@type", "textEntityTypeCode"}}}});
+                    i = close + 1;
+                    continue;
+                }
+            }
+            if (i + 3 <= n && raw.compare(i, 3, "<u>") == 0) {
+                size_t close = raw.find("</u>", i + 3);
+                if (close != std::string::npos && close > i + 3) {
+                    std::string inner = raw.substr(i + 3, close - (i + 3));
+                    int64_t off = u16_pos;
+                    append_plain(inner);
+                    int64_t len = u16_pos - off;
+                    if (len > 0) entities.push_back({{"@type", "textEntity"}, {"offset", off}, {"length", len}, {"type", {{"@type", "textEntityTypeUnderline"}}}});
+                    i = close + 4;
+                    continue;
+                }
+            }
+            bool matched_2 = false;
+            struct Marker { const char* tok; const char* td_type; };
+            static constexpr Marker kMarkers[] = {
+                {"**", "textEntityTypeBold"},
+                {"__", "textEntityTypeItalic"},
+                {"~~", "textEntityTypeStrikethrough"},
+                {"||", "textEntityTypeSpoiler"}
+            };
+            for (const auto& mk : kMarkers) {
+                if (i + 2 <= n && raw.compare(i, 2, mk.tok) == 0) {
+                    size_t close = raw.find(mk.tok, i + 2);
+                    if (close != std::string::npos && close > i + 2) {
+                        std::string inner = raw.substr(i + 2, close - (i + 2));
+                        int64_t off = u16_pos;
+                        append_plain(inner);
+                        int64_t len = u16_pos - off;
+                        if (len > 0) entities.push_back({{"@type", "textEntity"}, {"offset", off}, {"length", len}, {"type", {{"@type", mk.td_type}}}});
+                        i = close + 2;
+                        matched_2 = true;
+                        break;
+                    }
+                }
+            }
+            if (matched_2) continue;
+
+            if (raw[i] == '[') {
+                size_t rb = raw.find("](", i + 1);
+                if (rb != std::string::npos) {
+                    size_t rp = raw.find(')', rb + 2);
+                    if (rp != std::string::npos && rp > rb + 2) {
+                        std::string label = raw.substr(i + 1, rb - (i + 1));
+                        std::string url = raw.substr(rb + 2, rp - (rb + 2));
+                        if (!label.empty() && (url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0 || url.rfind("tg://", 0) == 0)) {
+                            int64_t off = u16_pos;
+                            append_plain(label);
+                            int64_t len = u16_pos - off;
+                            entities.push_back({{"@type", "textEntity"}, {"offset", off}, {"length", len}, {"type", {{"@type", "textEntityTypeTextUrl"}, {"url", url}}}});
+                            i = rp + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            unsigned char c = static_cast<unsigned char>(raw[i]);
+            size_t adv = 1;
+            if ((c & 0xE0) == 0xC0 && i + 1 < n) adv = 2;
+            else if ((c & 0xF0) == 0xE0 && i + 2 < n) adv = 3;
+            else if ((c & 0xF8) == 0xF0 && i + 3 < n) adv = 4;
+            append_plain(raw.substr(i, adv));
+            i += adv;
+        }
+        return json{{"@type", "formattedText"}, {"text", plain}, {"entities", entities}};
+    }
+
     bool userbot_send_message(int64_t chat_id, const std::string& text, int64_t reply_to, std::string& err) {
         if (!cfg_.userbot_mutate) { err = "mutations disabled (set USERBOT_ENABLE_MUTATIONS=true)"; return false; }
         int cid = browser_client_id();
@@ -1541,7 +1703,7 @@ public:
             {"chat_id", td_chat_id},
             {"input_message_content", {
                 {"@type", "inputMessageText"},
-                {"text", {{"@type", "formattedText"}, {"text", text}}}
+                {"text", build_tdlib_formatted_text(text)}
             }}
         };
         if (reply_to > 0) {
@@ -1566,7 +1728,7 @@ public:
             {"message_id", msg_id << 20},
             {"input_message_content", {
                 {"@type", "inputMessageText"},
-                {"text", {{"@type", "formattedText"}, {"text", text}}}
+                {"text", build_tdlib_formatted_text(text)}
             }}
         };
         auto res = send_sync(cid, req, 10000);
@@ -1756,7 +1918,7 @@ public:
             {"reply_to", {{"@type", "inputMessageReplyToMessage"}, {"message_id", reply_td_id}}},
             {"input_message_content", {
                 {"@type", "inputMessageText"},
-                {"text", {{"@type", "formattedText"}, {"text", text}}}
+                {"text", build_tdlib_formatted_text(text)}
             }}
         };
         auto res = send_sync(cid, req, 10000);
@@ -1977,7 +2139,35 @@ public:
         auto rs = cfg_.get_runtime();
         int64_t chunk_sz = static_cast<int64_t>(normalize_chunk_size_kb(rs.stream_chunk_size_kb)) * 1024;
         int64_t prefetch_mult = std::clamp(rs.stream_prefetch_chunks, 2, 8);
-        int64_t lookahead_sz = std::clamp(chunk_sz * prefetch_mult, int64_t{2 * 1024 * 1024}, int64_t{8 * 1024 * 1024});
+        int64_t max_cache_sec = std::clamp(rs.stream_max_cache_seconds, 10, 3600);
+        int64_t time_cap_bytes = std::clamp(max_cache_sec * int64_t{256 * 1024}, int64_t{2 * 1024 * 1024}, int64_t{12 * 1024 * 1024});
+        int64_t lookahead_sz = std::min(std::clamp(chunk_sz * prefetch_mult, int64_t{2 * 1024 * 1024}, int64_t{8 * 1024 * 1024}), time_cap_bytes);
+
+        struct StreamTrackGuard {
+            TdEngine* self;
+            int fid;
+            ~StreamTrackGuard() {
+                auto now = std::chrono::duration_cast<std::chrono::seconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count();
+                std::lock_guard<std::mutex> lk(self->stream_cache_mu_);
+                auto it = self->stream_cache_map_.find(fid);
+                if (it != self->stream_cache_map_.end()) {
+                    it->second.active_readers = std::max(0, it->second.active_readers - 1);
+                    it->second.last_access_sec = now;
+                }
+            }
+        };
+        {
+            auto now = std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+            std::lock_guard<std::mutex> lk(stream_cache_mu_);
+            auto& entry = stream_cache_map_[fi->td_file_id];
+            entry.file_id = fi->td_file_id;
+            entry.file_name = fi->file_name;
+            entry.last_access_sec = now;
+            entry.active_readers += 1;
+        }
+        StreamTrackGuard stream_guard{this, fi->td_file_id};
 
         int64_t pos = start;
         std::string cached_local_path = fi->local_path;
@@ -2337,7 +2527,8 @@ public:
 
     bool enqueue_upload(int64_t chat_id, const std::string& file_name, const std::string& local_path,
                         const std::string& caption, const std::string& send_mode, int64_t total_bytes,
-                        json& out_job, std::string& err, int64_t reply_to_message_id = 0) {
+                        json& out_job, std::string& err, int64_t reply_to_message_id = 0,
+                        int width = 0, int height = 0, int duration = 0) {
         if (!cfg_.userbot_mutate) {
             err = "Uploads require USERBOT_ENABLE_MUTATIONS=true";
             return false;
@@ -2362,6 +2553,9 @@ public:
             job.caption = caption;
             job.send_mode = (send_mode == "media" || send_mode == "video") ? "media" : "document";
             job.total_bytes = total_bytes;
+            job.width = width;
+            job.height = height;
+            job.duration = duration;
             job.reply_to_message_id = reply_to_message_id;
             job.uploaded_bytes = 0;
             job.progress_pct = 0.0;
@@ -2372,6 +2566,7 @@ public:
         }
         out_job = job.to_json();
         hub_.log("INFO", "Queued upload #" + std::to_string(job.seq) + ": " + job.file_name);
+        broadcast_upload_sync(true);
         start_upload_worker_if_needed();
         return true;
     }
@@ -2460,13 +2655,100 @@ public:
     }
 
     void clear_finished_uploads() {
-        std::lock_guard<std::mutex> lk(uploads_mu_);
-        upload_jobs_.erase(
-            std::remove_if(upload_jobs_.begin(), upload_jobs_.end(),
-                           [](const UploadJob& j) {
-                               return j.status == "completed" || j.status == "cancelled" || j.status == "failed";
-                           }),
-            upload_jobs_.end());
+        {
+            std::lock_guard<std::mutex> lk(uploads_mu_);
+            upload_jobs_.erase(
+                std::remove_if(upload_jobs_.begin(), upload_jobs_.end(),
+                               [](const UploadJob& j) {
+                                   return j.status == "completed" || j.status == "cancelled" || j.status == "failed";
+                               }),
+                upload_jobs_.end());
+        }
+        broadcast_upload_sync(true);
+    }
+
+    void broadcast_upload_sync(bool force = false) {
+        auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        int64_t prev = last_upload_broadcast_ms_.load(std::memory_order_relaxed);
+        if (!force && (now_ms - prev) < 120) return;
+        last_upload_broadcast_ms_.store(now_ms, std::memory_order_relaxed);
+        hub_.broadcast_event("upload_sync", uploads_snapshot_json());
+    }
+
+    static void remove_file_with_retry(const std::filesystem::path& p) {
+        if (p.empty()) return;
+        std::error_code ec;
+        for (int i = 0; i < 6; ++i) {
+            if (!std::filesystem::exists(p, ec)) return;
+            if (std::filesystem::remove(p, ec)) return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        }
+    }
+
+    void sweep_upload_cache_dir() {
+        std::error_code ec;
+        std::filesystem::path dir("cache/uploads");
+        if (!std::filesystem::exists(dir, ec)) return;
+        int removed = 0;
+        for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+            if (entry.is_regular_file(ec)) {
+                std::filesystem::remove(entry.path(), ec);
+                ++removed;
+            }
+        }
+        if (removed > 0) {
+            hub_.log("INFO", "Startup Upload Cache Sweep: removed " + std::to_string(removed) + " orphaned temp file(s) from cache/uploads");
+        }
+    }
+
+    void evict_expired_stream_caches() {
+        int cid = browser_client_id();
+        if (cid < 0 || !lib_.is_loaded()) return;
+        auto rs = cfg_.get_runtime();
+        int max_sec = std::clamp(rs.stream_max_cache_seconds, 10, 3600);
+        int64_t now = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+
+        std::vector<std::pair<int, std::string>> to_evict;
+        {
+            std::lock_guard<std::mutex> lk(stream_cache_mu_);
+            for (auto it = stream_cache_map_.begin(); it != stream_cache_map_.end(); ) {
+                if (it->second.active_readers <= 0 && (now - it->second.last_access_sec) >= max_sec) {
+                    to_evict.emplace_back(it->first, it->second.file_name);
+                    it = stream_cache_map_.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+        for (const auto& [fid, fname] : to_evict) {
+            send_sync(cid, {{"@type", "deleteFile"}, {"file_id", fid}}, 4000);
+            hub_.log("INFO", "Stream Cache Evictor: deleted expired cache for " + fname + " (file_id=" + std::to_string(fid) + ", max_age=" + std::to_string(max_sec) + "s)");
+        }
+        int64_t last_opt = last_storage_opt_sec_.load(std::memory_order_relaxed);
+        int opt_iv = std::max(15, max_sec / 2);
+        if ((now - last_opt) >= opt_iv) {
+            last_storage_opt_sec_.store(now, std::memory_order_relaxed);
+            send_sync(cid, {
+                {"@type", "optimizeStorage"},
+                {"size", -1},
+                {"ttl", max_sec},
+                {"count", -1},
+                {"immunity_delay", max_sec},
+                {"file_types", json::array({
+                    {{"@type", "fileTypeVideo"}},
+                    {{"@type", "fileTypeDocument"}},
+                    {{"@type", "fileTypeAnimation"}},
+                    {{"@type", "fileTypeAudio"}},
+                    {{"@type", "fileTypePhoto"}}
+                })},
+                {"chat_ids", json::array()},
+                {"exclude_chat_ids", json::array()},
+                {"return_deleted_file_statistics", false},
+                {"chat_limit", 50}
+            }, 4000);
+        }
     }
 
     static std::string norm_path_key(std::string p) {
@@ -2491,6 +2773,8 @@ public:
             completed = file_obj["remote"].value("is_uploading_completed", false);
         }
         int64_t expected = file_obj.value("size", file_obj.value("expected_size", int64_t{0}));
+        bool updated = false, was_done = false;
+        {
         std::lock_guard<std::mutex> lk(uploads_mu_);
         for (auto& j : upload_jobs_) {
             if (j.status != "uploading") continue;
@@ -2506,28 +2790,37 @@ public:
                     j.progress_pct = 100.0;
                     j.status = "completed";
                 }
+                updated = true;
+                was_done = completed;
                 break;
             }
         }
+        }
+        if (updated) broadcast_upload_sync(was_done);
     }
 
     void handle_upload_send_result(int64_t old_msg_id, bool ok, const std::string& err_msg) {
         if (old_msg_id == 0) return;
-        std::lock_guard<std::mutex> lk(uploads_mu_);
-        for (auto& j : upload_jobs_) {
-            if (j.status == "uploading" && j.td_message_id == old_msg_id) {
-                if (ok) {
-                    j.uploaded_bytes = j.total_bytes;
-                    j.progress_pct = 100.0;
-                    j.status = "completed";
-                    hub_.log("INFO", "Upload #" + std::to_string(j.seq) + " (" + j.file_name + ") completed!");
-                } else {
-                    j.error = err_msg.empty() ? "TDLib send failed" : err_msg;
-                    j.status = "failed_once";
+        bool matched = false;
+        {
+            std::lock_guard<std::mutex> lk(uploads_mu_);
+            for (auto& j : upload_jobs_) {
+                if (j.status == "uploading" && j.td_message_id == old_msg_id) {
+                    if (ok) {
+                        j.uploaded_bytes = j.total_bytes;
+                        j.progress_pct = 100.0;
+                        j.status = "completed";
+                        hub_.log("INFO", "Upload #" + std::to_string(j.seq) + " (" + j.file_name + ") completed!");
+                    } else {
+                        j.error = err_msg.empty() ? "TDLib send failed" : err_msg;
+                        j.status = "failed_once";
+                    }
+                    matched = true;
+                    break;
                 }
-                break;
             }
         }
+        if (matched) broadcast_upload_sync(true);
     }
 
     static std::string ext_lower_of(const std::string& name) {
@@ -2542,7 +2835,7 @@ public:
     static json build_tdlib_upload_content(const UploadJob& snapshot, const std::string& abs_path, bool legacy_unwrapped = false) {
         const std::string ext = ext_lower_of(snapshot.file_name);
         json file_obj = {{"@type", "inputFileLocal"}, {"path", abs_path}};
-        json cap_obj = {{"@type", "formattedText"}, {"text", snapshot.caption}};
+        json cap_obj = build_tdlib_formatted_text(snapshot.caption);
 
         if (snapshot.send_mode == "media") {
             if (ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "webp" || ext == "bmp") {
@@ -2555,7 +2848,7 @@ public:
                 }
                 return json{
                     {"@type", "inputMessagePhoto"},
-                    {"photo", {{"@type", "inputPhoto"}, {"photo", file_obj}}},
+                    {"photo", {{"@type", "inputPhoto"}, {"photo", file_obj}, {"width", snapshot.width}, {"height", snapshot.height}}},
                     {"caption", cap_obj}
                 };
             }
@@ -2584,7 +2877,7 @@ public:
                 }
                 return json{
                     {"@type", "inputMessageVideo"},
-                    {"video", {{"@type", "inputVideo"}, {"video", file_obj}, {"supports_streaming", true}}},
+                    {"video", {{"@type", "inputVideo"}, {"video", file_obj}, {"duration", snapshot.duration}, {"width", snapshot.width}, {"height", snapshot.height}, {"supports_streaming", true}}},
                     {"caption", cap_obj}
                 };
             }
@@ -2598,7 +2891,7 @@ public:
                 }
                 return json{
                     {"@type", "inputMessageAudio"},
-                    {"audio", {{"@type", "inputAudio"}, {"audio", file_obj}}},
+                    {"audio", {{"@type", "inputAudio"}, {"audio", file_obj}, {"duration", snapshot.duration}}},
                     {"caption", cap_obj}
                 };
             }
@@ -2772,6 +3065,7 @@ public:
                 }
                 hub_.io_trace("UPLOAD", "tdlib_send_started", snapshot.file_name, snapshot.total_bytes,
                               {{"td_msg_id", tmid}, {"td_file_id", sent_fid}, {"reply_to", snapshot.reply_to_message_id}, {"send_mode", snapshot.send_mode}});
+                broadcast_upload_sync(true);
                 // Wait until updateFile / updateMessageSendSucceeded / updateMessageSendFailed completes (max 30 min)
                 std::string final_st = "uploading";
                 std::string final_err;
@@ -2786,7 +3080,11 @@ public:
                     std::this_thread::sleep_for(std::chrono::milliseconds(200));
                 }
                 if (final_st == "completed" || final_st == "cancelled") {
-                    std::filesystem::remove(fpath, ec);
+                    remove_file_with_retry(fpath);
+                    if (sent_fid > 0) {
+                        send_sync(cid, {{"@type", "deleteFile"}, {"file_id", sent_fid}}, 3000);
+                    }
+                    broadcast_upload_sync(true);
                 } else if (final_st == "failed_once") {
                     {
                         std::lock_guard<std::mutex> lk(uploads_mu_);
@@ -3161,7 +3459,7 @@ private:
                 {"reply_to", {{"@type", "inputMessageReplyToMessage"}, {"message_id", msg.value("id", int64_t{0})}}},
                 {"input_message_content", {
                     {"@type", "inputMessageText"},
-                    {"text", {{"@type", "formattedText"}, {"text", text}}}
+                    {"text", build_tdlib_formatted_text(text)}
                 }}
             }, 8000);
         };
@@ -3276,6 +3574,16 @@ private:
     std::unordered_map<int, int> active_proxy_id_per_client_;
     std::mutex file_update_mu_;
     std::condition_variable file_update_cv_;
+    struct StreamCacheEntry {
+        int file_id = 0;
+        std::string file_name;
+        int64_t last_access_sec = 0;
+        int active_readers = 0;
+    };
+    mutable std::mutex stream_cache_mu_;
+    std::unordered_map<int, StreamCacheEntry> stream_cache_map_;
+    std::atomic<int64_t> last_storage_opt_sec_{0};
+    std::atomic<int64_t> last_upload_broadcast_ms_{0};
     mutable std::mutex file_dl_map_mu_;
     std::unordered_map<int, std::shared_ptr<std::mutex>> file_dl_mu_map_;
 

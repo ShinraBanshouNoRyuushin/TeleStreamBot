@@ -1608,6 +1608,7 @@ private:
             int64_t reply_to_message_id = 0;
             std::string caption, send_mode = "document", file_name = "upload.bin", saved_path;
             int64_t total_bytes = 0;
+            int width = 0, height = 0, duration = 0;
 
             auto cleanup_raw = [&]() {
                 if (!req.body_file_path.empty()) {
@@ -1695,6 +1696,12 @@ private:
                             caption = read_range_str(data_start, std::min<uint64_t>(data_len, 65536));
                         } else if (fname_attr == "send_mode" || fname_attr == "mode") {
                             send_mode = trim_copy(read_range_str(data_start, std::min<uint64_t>(data_len, 64)));
+                        } else if (fname_attr == "width") {
+                            try { width = std::stoi(trim_copy(read_range_str(data_start, std::min<uint64_t>(data_len, 32)))); } catch (...) {}
+                        } else if (fname_attr == "height") {
+                            try { height = std::stoi(trim_copy(read_range_str(data_start, std::min<uint64_t>(data_len, 32)))); } catch (...) {}
+                        } else if (fname_attr == "duration") {
+                            try { duration = std::stoi(trim_copy(read_range_str(data_start, std::min<uint64_t>(data_len, 32)))); } catch (...) {}
                         } else if (fname_attr == "file") {
                             std::string fn = extract_attr("filename");
                             if (!fn.empty()) file_name = fn;
@@ -1753,7 +1760,7 @@ private:
             }
             json job;
             std::string uerr;
-            if (!td_.enqueue_upload(chat_id, file_name, saved_path, caption, send_mode, total_bytes, job, uerr, reply_to_message_id)) {
+            if (!td_.enqueue_upload(chat_id, file_name, saved_path, caption, send_mode, total_bytes, job, uerr, reply_to_message_id, width, height, duration)) {
                 send_json(fd, 400, {{"error", uerr}});
             } else {
                 send_json(fd, 200, {{"ok", true}, {"job", job}, {"queue", td_.uploads_snapshot_json()}});

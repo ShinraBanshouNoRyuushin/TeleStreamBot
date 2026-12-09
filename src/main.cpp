@@ -90,6 +90,9 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    // Sweep any orphaned temporary staged upload files from previous crashed sessions
+    td.sweep_upload_cache_dir();
+
     // Start TDLib engine asynchronously on a background thread so GUI and HTTP never block.
     td.start_async();
 
@@ -117,6 +120,16 @@ int main(int argc, char** argv) {
         }
     });
 
+    // Sliding-Window Download/Stream Cache Evictor (deletes cached playback files older than stream_max_cache_seconds)
+    std::thread cache_evict_thread([&td, &mtu_stop]() {
+        while (!mtu_stop.load(std::memory_order_relaxed)) {
+            td.evict_expired_stream_caches();
+            for (int i = 0; i < 10 && !mtu_stop.load(std::memory_order_relaxed); ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            }
+        }
+    });
+
     hub.log("INFO", "Control Room UI ready at http://127.0.0.1:" + std::to_string(cfg.port) + "/ui");
     hub.log("INFO", "Disk log file: " + hub.log_file_path());
     hub.log("INFO", "Trace log file: " + hub.trace_file_path());
@@ -133,6 +146,7 @@ int main(int argc, char** argv) {
         hub.log("INFO", "Shutting down TeleStream Bot...");
         mtu_stop.store(true);
         if (mtu_thread.joinable()) mtu_thread.join();
+    if (cache_evict_thread.joinable()) cache_evict_thread.join();
         server.stop();
         td.shutdown();
         if (http_thread.joinable()) http_thread.join();
@@ -143,6 +157,7 @@ int main(int argc, char** argv) {
     server.serve_forever();
     mtu_stop.store(true);
     if (mtu_thread.joinable()) mtu_thread.join();
+    if (cache_evict_thread.joinable()) cache_evict_thread.join();
     td.shutdown();
     return 0;
 }

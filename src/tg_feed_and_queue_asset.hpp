@@ -3,7 +3,7 @@
 
 namespace tsb::assets {
 
-inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
+inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
 (function () {
   if (window.__tsbTgEngineInit) return;
   window.__tsbTgEngineInit = true;
@@ -1174,6 +1174,49 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
     .tsb-sfb-mode-btn.active {
       background: rgba(233, 69, 96, 0.22); border-color: #e94560; color: #fff;
     }
+
+    /* v4.19.0 Optimistic Local Sending Rows (1:1 Telegram api_sending.cpp addNewLocalMessage) */
+    .tg-msg-row.tsb-optimistic {
+      border-color: rgba(233, 69, 96, 0.45) !important;
+      background: linear-gradient(135deg, rgba(19, 37, 68, 0.92), rgba(14, 23, 47, 0.96)) !important;
+      position: relative;
+    }
+    .tsb-opt-thumb {
+      width: 84px; height: 48px; min-width: 84px; border-radius: 7px; overflow: hidden;
+      background: #081022; border: 1px solid rgba(100,181,246,0.28);
+      display: flex; align-items: center; justify-content: center; font-size: 20px; color: #93c5fd; flex-shrink: 0;
+    }
+    .tsb-opt-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .tsb-opt-bar {
+      width: 100%; height: 5px; border-radius: 999px; background: rgba(255,255,255,0.1);
+      overflow: hidden; margin-top: 6px;
+    }
+    .tsb-opt-bar-fill {
+      height: 100%; background: linear-gradient(90deg, #e94560, #ff7a92);
+      transition: width 0.16s ease;
+    }
+    .tsb-opt-bar-fill.queued { background: linear-gradient(90deg, #d97706, #fbbf24); }
+    .tsb-opt-bar-fill.staging { background: linear-gradient(90deg, #2563eb, #60a5fa); }
+    .tsb-opt-pill {
+      display: inline-block; font-size: 10.5px; font-weight: 700; padding: 1px 7px;
+      border-radius: 999px; background: rgba(233,69,96,0.2); color: #ff7a92; margin-left: 6px;
+    }
+    .tsb-opt-pill.queued { background: rgba(245,158,11,0.2); color: #fcd34d; }
+    .tsb-opt-pill.staging { background: rgba(59,130,246,0.22); color: #93c5fd; }
+
+    /* v4.19.0 1:1 Telegram Floating Text Formatting Toolbar */
+    #tsb-fmt-toolbar {
+      position: fixed; z-index: 12000; display: none; align-items: center; gap: 3px;
+      padding: 4px 6px; border-radius: 9px; background: #0f1c38;
+      border: 1px solid #2b4a7e; box-shadow: 0 10px 28px rgba(0,0,0,0.55);
+    }
+    #tsb-fmt-toolbar.open { display: inline-flex; }
+    .tsb-fmt-btn {
+      min-width: 28px; height: 28px; padding: 0 7px; border-radius: 6px; border: 1px solid transparent;
+      background: transparent; color: #dbeafe; font-size: 12.5px; font-weight: 700; cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center; transition: all 0.12s ease;
+    }
+    .tsb-fmt-btn:hover { background: #1d3560; border-color: #3b63a3; color: #fff; }
   `;
   const stEl = document.createElement('style');
   stEl.textContent = CSS;
@@ -2821,6 +2864,7 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
       setV('tsb-s-sort-by', rt.default_sort_by || 'date-desc');
       setV('tsb-s-group-by', rt.default_group_by || 'date');
       setV('tsb-s-prefetch', rt.stream_prefetch_chunks ?? 4);
+      setV('tsb-s-max-cache-sec', rt.stream_max_cache_seconds ?? 60);
       setV('tsb-s-chunkkb', rt.stream_chunk_size_kb ?? 1024);
       setV('tsb-s-loglevel', rt.log_level || 'TRACE');
     } catch (_) {}
@@ -2925,6 +2969,7 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
             <select id="tsb-s-group-by"><option value="date">Date</option><option value="type">File Type</option><option value="none">None</option></select>
           </div>
           <div class="tsb-set-field"><label for="tsb-s-prefetch">Stream Prefetch Chunks</label><input type="number" id="tsb-s-prefetch" min="1" max="16" value="4"></div>
+          <div class="tsb-set-field"><label for="tsb-s-max-cache-sec">Max Stream Cache Age (seconds)</label><input type="number" id="tsb-s-max-cache-sec" min="10" max="3600" value="60"></div>
           <div class="tsb-set-field"><label for="tsb-s-chunkkb">Stream Chunk Size (KB)</label><input type="number" id="tsb-s-chunkkb" min="64" max="4096" value="1024"></div>
           <div class="tsb-set-field">
             <label for="tsb-s-loglevel">Centralized Log Level (Default: TRACE)</label>
@@ -2972,6 +3017,7 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
           default_sort_by: document.getElementById('tsb-s-sort-by').value,
           default_group_by: document.getElementById('tsb-s-group-by').value,
           stream_prefetch_chunks: Number(document.getElementById('tsb-s-prefetch').value) || 4,
+          stream_max_cache_seconds: Math.max(10, Math.min(3600, Number(document.getElementById('tsb-s-max-cache-sec')?.value) || 60)),
           stream_chunk_size_kb: Number(document.getElementById('tsb-s-chunkkb').value) || 1024,
           log_level: (document.getElementById('tsb-s-loglevel')?.value || 'TRACE')
         }
@@ -4455,6 +4501,8 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
             const msg = JSON.parse(ev.data);
             if (msg && msg.type === 'tg_sync') {
               triggerSilentFeedRefresh();
+            } else if (msg && msg.type === 'upload_sync' && msg.data) {
+              if (typeof handleBackendUploadSync === 'function') handleBackendUploadSync(msg.data);
             }
           } catch (_) {}
         };
@@ -4570,31 +4618,16 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
         } else {
           clearMainComposeMode();
         }
-        let queued = 0;
-        for (const f of files) {
-          const fd = new FormData();
-          fd.append('chat_id', String(targetChat));
-          if (replyToId > 0) fd.append('reply_to_message_id', String(replyToId));
-          fd.append('send_mode', sendMode);
-          fd.append('caption', cap);
-          fd.append('file', f, f.name);
-          let lastErr = '';
-          try {
-            const r = await _origFetch('/api/channel-browser/upload', { method: 'POST', body: fd });
-            if (r.ok) {
-              queued++;
-            } else {
-              const j = await r.json().catch(() => ({}));
-              lastErr = j.error || j.detail || (`HTTP ${r.status}`);
-            }
-          } catch (ex) { lastErr = String(ex && ex.message || ex || 'network error'); }
-          if (!queued && lastErr) window.__tsbLastUploadErr = lastErr;
+        if (typeof window.__tsbEnqueueLocalUploads === 'function') {
+          window.__tsbEnqueueLocalUploads(files, {
+            chatId: targetChat,
+            replyToId,
+            sendMode,
+            caption: cap,
+            isComment
+          });
+          showTgToast(`Queued ${files.length} file(s)${replyToId > 0 ? ' as reply #' + replyToId : ''} (single-file disk cache)`);
         }
-        showTgToast(queued > 0
-          ? `Uploading ${queued} file(s)${replyToId > 0 ? ' as reply #' + replyToId : ''}`
-          : `Upload enqueue failed${window.__tsbLastUploadErr ? ': ' + window.__tsbLastUploadErr : ''}`);
-        if (typeof pollUploadQueue === 'function') pollUploadQueue();
-        if (isComment) setTimeout(() => { if (__tsbActiveCommentItem) loadTelegramComments(__tsbActiveCommentItem); }, 1000);
       });
     }
 
@@ -4889,7 +4922,535 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
     ensurePickAllowedChatsButton();
   }, 400);
 
+
+  // =========================================================================
+  // 20. v4.19.0 1:1 Telegram Upload Engine (Single-Active-File Staging Cache,
+  //     Rapid Metadata Scanner, Optimistic Local Messages, Instant WS Queue)
+  //     + Telegram Rich Text Formatting (Ctrl+B/I/U/Shift+X/M/P/K + Toolbar)
+  // =========================================================================
+  window.__tsbLocalUploadQueue = window.__tsbLocalUploadQueue || [];
+  let __tsbLocalSeq = 0;
+  let __tsbPumpBusy = false;
+  let __tsbActiveXhr = null;
+  let __tsbLastBackendSnap = { jobs: [], remaining_count: 0, completed_count: 0, failed_count: 0, current: null };
+
+  function scanLocalFileMetadata(file) {
+    return new Promise((resolve) => {
+      const name = (file && file.name) || '';
+      const ext = name.includes('.') ? name.split('.').pop().toLowerCase() : '';
+      const meta = { width: 0, height: 0, duration: 0, thumbUrl: '', kind: 'document' };
+      if (!file) { resolve(meta); return; }
+
+      if (['jpg', 'jpeg', 'png', 'webp', 'bmp', 'gif'].includes(ext)) {
+        meta.kind = 'photo';
+        try {
+          const u = URL.createObjectURL(file);
+          meta.thumbUrl = u;
+          const img = new Image();
+          const timer = setTimeout(() => resolve(meta), 900);
+          img.onload = () => {
+            clearTimeout(timer);
+            meta.width = img.naturalWidth || 0;
+            meta.height = img.naturalHeight || 0;
+            resolve(meta);
+          };
+          img.onerror = () => { clearTimeout(timer); resolve(meta); };
+          img.src = u;
+        } catch (_) { resolve(meta); }
+        return;
+      }
+
+      if (['mp4', 'mkv', 'mov', 'webm', 'avi', 'm4v'].includes(ext)) {
+        meta.kind = 'video';
+        try {
+          const u = URL.createObjectURL(file);
+          const v = document.createElement('video');
+          v.muted = true;
+          v.preload = 'metadata';
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            try { URL.revokeObjectURL(u); } catch (_) {}
+            resolve(meta);
+          };
+          const timer = setTimeout(finish, 1200);
+          v.onloadedmetadata = () => {
+            meta.width = v.videoWidth || 0;
+            meta.height = v.videoHeight || 0;
+            meta.duration = isFinite(v.duration) ? Math.round(v.duration) : 0;
+            try { v.currentTime = Math.min(0.5, (v.duration || 0) * 0.1); } catch (_) { clearTimeout(timer); finish(); }
+          };
+          v.onseeked = () => {
+            try {
+              const cw = 160, ch = Math.max(60, Math.round((meta.height && meta.width) ? (160 * meta.height / meta.width) : 90));
+              const c = document.createElement('canvas');
+              c.width = cw; c.height = ch;
+              c.getContext('2d').drawImage(v, 0, 0, cw, ch);
+              meta.thumbUrl = c.toDataURL('image/jpeg', 0.72);
+            } catch (_) {}
+            clearTimeout(timer);
+            finish();
+          };
+          v.onerror = () => { clearTimeout(timer); finish(); };
+          v.src = u;
+        } catch (_) { resolve(meta); }
+        return;
+      }
+
+      if (['mp3', 'flac', 'ogg', 'wav', 'm4a', 'aac', 'opus'].includes(ext)) {
+        meta.kind = 'audio';
+        try {
+          const u = URL.createObjectURL(file);
+          const a = document.createElement('audio');
+          a.preload = 'metadata';
+          const timer = setTimeout(() => { try { URL.revokeObjectURL(u); } catch (_) {} resolve(meta); }, 900);
+          a.onloadedmetadata = () => {
+            clearTimeout(timer);
+            meta.duration = isFinite(a.duration) ? Math.round(a.duration) : 0;
+            try { URL.revokeObjectURL(u); } catch (_) {}
+            resolve(meta);
+          };
+          a.onerror = () => { clearTimeout(timer); try { URL.revokeObjectURL(u); } catch (_) {} resolve(meta); };
+          a.src = u;
+        } catch (_) { resolve(meta); }
+        return;
+      }
+
+      resolve(meta);
+    });
+  }
+
+  function buildMergedUploadSnapshot() {
+    const b = __tsbLastBackendSnap || { jobs: [], remaining_count: 0, completed_count: 0, failed_count: 0, current: null };
+    const backendJobs = Array.isArray(b.jobs) ? b.jobs : [];
+    const mappedIds = new Set(backendJobs.map(j => String(j.id)));
+    const localPending = (window.__tsbLocalUploadQueue || []).filter(item => {
+      if (item.status === 'cancelled' || item.status === 'completed') return false;
+      if (item.serverJobId && mappedIds.has(String(item.serverJobId))) return false;
+      return true;
+    });
+
+    const mergedJobs = [];
+    let seqBase = backendJobs.reduce((m, j) => Math.max(m, Number(j.seq || 0)), 0);
+    // Active/completed backend jobs first, then local FIFO tail (0 B disk cache until their turn)
+    backendJobs.forEach(bj => {
+      const loc = (window.__tsbLocalUploadQueue || []).find(x => x.serverJobId && String(x.serverJobId) === String(bj.id));
+      mergedJobs.push(Object.assign({}, bj, {
+        thumbnail_url: (loc && loc.meta && loc.meta.thumbUrl) || bj.thumbnail_url || '',
+        width: (loc && loc.meta && loc.meta.width) || bj.width || 0,
+        height: (loc && loc.meta && loc.meta.height) || bj.height || 0,
+        duration: (loc && loc.meta && loc.meta.duration) || bj.duration || 0
+      }));
+    });
+    localPending.forEach(loc => {
+      seqBase += 1;
+      mergedJobs.push({
+        id: loc.clientId,
+        seq: seqBase,
+        file_name: loc.file.name,
+        caption: loc.caption || '',
+        send_mode: loc.sendMode,
+        total_bytes: loc.file.size || 0,
+        uploaded_bytes: loc.stagedBytes || 0,
+        progress_pct: loc.status === 'staging' ? (loc.stagePct || 0) : 0,
+        status: loc.status === 'staging' ? 'uploading' : 'queued',
+        error: loc.status === 'staging' ? 'Staging active file to disk...' : 'Queued in memory (0 B disk cache)',
+        thumbnail_url: (loc.meta && loc.meta.thumbUrl) || '',
+        width: (loc.meta && loc.meta.width) || 0,
+        height: (loc.meta && loc.meta.height) || 0,
+        duration: (loc.meta && loc.meta.duration) || 0,
+        is_local_only: true
+      });
+    });
+
+    const active = mergedJobs.find(j => j.status === 'uploading') || mergedJobs.find(j => j.status === 'queued') || null;
+    const rem = mergedJobs.filter(j => j.status === 'uploading' || j.status === 'queued' || j.status === 'retrying').length;
+    const done = mergedJobs.filter(j => j.status === 'completed').length;
+    const fail = mergedJobs.filter(j => j.status === 'failed' || j.status === 'cancelled').length;
+    return {
+      jobs: mergedJobs,
+      remaining_count: rem,
+      completed_count: done,
+      failed_count: fail,
+      current: active
+    };
+  }
+
+  function renderOptimisticUploadRows() {
+    const feed = document.getElementById('channel-items');
+    if (!feed) return;
+    const sel = document.getElementById('channel-select');
+    const activeChat = Number(sel ? sel.value : 0);
+    // Remove stale optimistic rows first
+    feed.querySelectorAll('.tg-msg-row.tsb-optimistic').forEach(el => el.remove());
+
+    const activeEntries = (window.__tsbLocalUploadQueue || []).filter(item => {
+      if (item.isComment) return false;
+      if (item.status === 'completed' || item.status === 'cancelled') return false;
+      if (activeChat && item.chatId && Number(item.chatId) !== activeChat) return false;
+      return true;
+    });
+    if (!activeEntries.length) return;
+
+    const frag = document.createDocumentFragment();
+    activeEntries.forEach((item) => {
+      const row = document.createElement('div');
+      row.className = 'tg-msg-row tsb-optimistic';
+      row.dataset.clientUploadId = item.clientId;
+      const meta = item.meta || {};
+      const ext = (item.file.name.includes('.') ? item.file.name.split('.').pop().toUpperCase() : 'FILE');
+      const badges = [];
+      if (meta.width && meta.height) badges.push(`${meta.width}×${meta.height}`);
+      if (meta.duration) badges.push(fmtDuration(meta.duration));
+      badges.push(fmtBytes(item.file.size));
+      badges.push(ext);
+      const pct = item.status === 'uploading'
+        ? Math.round(item.uploadPct || 0)
+        : (item.status === 'staging' ? Math.round(item.stagePct || 0) : 0);
+      const statusLabel = item.status === 'uploading'
+        ? `Uploading ${pct}%`
+        : (item.status === 'staging' ? `Staging ${pct}%` : 'Queued (0 B disk cache)');
+      const pillCls = item.status === 'uploading' ? '' : (item.status === 'staging' ? 'staging' : 'queued');
+      const thumbHtml = meta.thumbUrl
+        ? `<img src="${escHtml(meta.thumbUrl)}" alt="" />`
+        : (meta.kind === 'video' ? '🎬' : (meta.kind === 'photo' ? '🖼️' : '📄'));
+
+      row.innerHTML = `
+        <div class="tsb-opt-thumb">${thumbHtml}</div>
+        <div class="tg-msg-body" style="flex:1;min-width:0;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <div style="font-size:12.5px;font-weight:700;color:#eef4ff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+              ${escHtml(item.file.name)}
+              <span class="tsb-opt-pill ${pillCls}">${escHtml(statusLabel)}</span>
+            </div>
+            <button type="button" class="tg-act-btn del tsb-opt-cancel" data-cid="${escHtml(item.clientId)}" title="Cancel upload">Cancel</button>
+          </div>
+          <div style="font-size:11.5px;color:#8ea6cb;margin-top:2px;">
+            ${badges.map(b => `<span style="margin-right:8px;">${escHtml(b)}</span>`).join('')}
+            ${item.replyToId > 0 ? `<span style="color:#ff7a92;">↩ Reply #${item.replyToId}</span>` : ''}
+          </div>
+          ${item.caption ? `<div style="font-size:12.5px;color:#dbeafe;margin-top:4px;">${escHtml(item.caption)}</div>` : ''}
+          <div class="tsb-opt-bar"><div class="tsb-opt-bar-fill ${pillCls}" style="width:${Math.max(item.status === 'queued' ? 4 : 2, Math.min(100, pct))}%;"></div></div>
+        </div>
+      `;
+      row.querySelector('.tsb-opt-cancel')?.addEventListener('click', () => cancelLocalOrServerUpload(item.clientId));
+      frag.appendChild(row);
+    });
+    // Append at the BOTTOM of the message list 1:1 like Telegram!
+    feed.appendChild(frag);
+  }
+
+  function refreshUnifiedUploadUI() {
+    renderUploadQueue(buildMergedUploadSnapshot());
+    renderOptimisticUploadRows();
+  }
+
+  function cancelLocalOrServerUpload(id) {
+    const loc = (window.__tsbLocalUploadQueue || []).find(x => x.clientId === id || (x.serverJobId && String(x.serverJobId) === String(id)));
+    if (loc) {
+      const wasStaging = (loc.status === 'staging');
+      loc.status = 'cancelled';
+      if (wasStaging && __tsbActiveXhr) {
+        try { __tsbActiveXhr.abort(); } catch (_) {}
+      }
+      if (loc.serverJobId) {
+        _origFetch('/api/channel-browser/uploads/cancel', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: loc.serverJobId })
+        }).catch(() => {});
+      }
+      refreshUnifiedUploadUI();
+      pumpLocalUploadQueue();
+      return;
+    }
+    _origFetch('/api/channel-browser/uploads/cancel', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id })
+    }).then(() => pollUploadQueue()).catch(() => {});
+  }
+
+  // Override Upload Queue modal cancel handler for local-only queued items
+  document.addEventListener('click', (e) => {
+    const btn = e.target && e.target.closest ? e.target.closest('.tsb-uq-cancel') : null;
+    if (!btn) return;
+    const cid = btn.getAttribute('data-cancel-id') || '';
+    if (cid.startsWith('loc_up_')) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      cancelLocalOrServerUpload(cid);
+    }
+  }, true);
+
+  function handleBackendUploadSync(snap) {
+    if (!snap || typeof snap !== 'object') return;
+    __tsbLastBackendSnap = snap;
+    const jobs = Array.isArray(snap.jobs) ? snap.jobs : [];
+    let anyJustCompleted = false;
+    (window.__tsbLocalUploadQueue || []).forEach(loc => {
+      if (!loc.serverJobId) return;
+      const bj = jobs.find(j => String(j.id) === String(loc.serverJobId));
+      if (!bj) return;
+      loc.uploadedBytes = bj.uploaded_bytes || 0;
+      loc.uploadPct = bj.progress_pct || 0;
+      if (bj.status === 'completed' && loc.status !== 'completed') {
+        loc.status = 'completed';
+        anyJustCompleted = true;
+        if (loc.meta && loc.meta.thumbUrl && loc.meta.thumbUrl.startsWith('blob:')) {
+          try { URL.revokeObjectURL(loc.meta.thumbUrl); } catch (_) {}
+        }
+      } else if (bj.status === 'failed' || bj.status === 'cancelled') {
+        loc.status = bj.status;
+      } else if (bj.status === 'uploading') {
+        loc.status = 'uploading';
+      }
+    });
+    refreshUnifiedUploadUI();
+    if (anyJustCompleted) {
+      triggerSilentFeedRefresh();
+      pumpLocalUploadQueue();
+    } else {
+      // Check if active item finished or failed so next queued file can stage!
+      const activeServer = jobs.some(j => j.status === 'uploading' || j.status === 'queued' || j.status === 'retrying');
+      if (!activeServer) pumpLocalUploadQueue();
+    }
+  }
+
+  function pumpLocalUploadQueue() {
+    if (__tsbPumpBusy) return;
+    // Strict Single-Active-File Cache Rule: do NOT stage next file while ANY backend upload is still active
+    const bJobs = Array.isArray(__tsbLastBackendSnap.jobs) ? __tsbLastBackendSnap.jobs : [];
+    const backendBusy = bJobs.some(j => j.status === 'uploading' || j.status === 'queued' || j.status === 'retrying');
+    const localUploading = (window.__tsbLocalUploadQueue || []).some(x => x.status === 'staging' || x.status === 'uploading');
+    if (backendBusy || localUploading) return;
+
+    const nextItem = (window.__tsbLocalUploadQueue || []).find(x => x.status === 'queued');
+    if (!nextItem) return;
+
+    __tsbPumpBusy = true;
+    nextItem.status = 'staging';
+    nextItem.stagePct = 0;
+    refreshUnifiedUploadUI();
+
+    const fd = new FormData();
+    fd.append('chat_id', String(nextItem.chatId));
+    if (nextItem.replyToId > 0) fd.append('reply_to_message_id', String(nextItem.replyToId));
+    fd.append('send_mode', nextItem.sendMode);
+    fd.append('caption', nextItem.caption || '');
+    if (nextItem.meta && nextItem.meta.width) fd.append('width', String(nextItem.meta.width));
+    if (nextItem.meta && nextItem.meta.height) fd.append('height', String(nextItem.meta.height));
+    if (nextItem.meta && nextItem.meta.duration) fd.append('duration', String(nextItem.meta.duration));
+    fd.append('file', nextItem.file, nextItem.file.name);
+
+    const xhr = new XMLHttpRequest();
+    __tsbActiveXhr = xhr;
+    xhr.open('POST', '/api/channel-browser/upload', true);
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) {
+        nextItem.stagedBytes = ev.loaded;
+        nextItem.stagePct = Math.min(99, Math.round((ev.loaded / ev.total) * 100));
+        refreshUnifiedUploadUI();
+      }
+    };
+    xhr.onload = () => {
+      __tsbActiveXhr = null;
+      __tsbPumpBusy = false;
+      if (nextItem.status === 'cancelled') { pumpLocalUploadQueue(); return; }
+      try {
+        const res = JSON.parse(xhr.responseText || '{}');
+        if (xhr.status >= 200 && xhr.status < 300 && res.ok && res.job) {
+          nextItem.serverJobId = res.job.id;
+          nextItem.status = 'uploading';
+          nextItem.uploadPct = 0;
+          if (res.queue) handleBackendUploadSync(res.queue);
+          else refreshUnifiedUploadUI();
+          return;
+        }
+        nextItem.status = 'failed';
+        showTgToast('Upload failed: ' + (res.error || `HTTP ${xhr.status}`));
+      } catch (_) {
+        nextItem.status = 'failed';
+        showTgToast('Upload failed: invalid server response');
+      }
+      refreshUnifiedUploadUI();
+      pumpLocalUploadQueue();
+    };
+    xhr.onerror = xhr.onabort = () => {
+      __tsbActiveXhr = null;
+      __tsbPumpBusy = false;
+      if (nextItem.status !== 'cancelled') nextItem.status = 'failed';
+      refreshUnifiedUploadUI();
+      pumpLocalUploadQueue();
+    };
+    xhr.send(fd);
+  }
+
+  window.__tsbEnqueueLocalUploads = function(filesArr, opts) {
+    const arr = Array.from(filesArr || []).filter(Boolean);
+    if (!arr.length) return;
+    arr.forEach((file) => {
+      __tsbLocalSeq += 1;
+      const entry = {
+        clientId: 'loc_up_' + Date.now() + '_' + __tsbLocalSeq,
+        file,
+        chatId: Number(opts.chatId || 0),
+        replyToId: Number(opts.replyToId || 0),
+        sendMode: opts.sendMode || 'document',
+        caption: opts.caption || '',
+        isComment: !!opts.isComment,
+        status: 'queued',
+        stagePct: 0,
+        stagedBytes: 0,
+        uploadPct: 0,
+        uploadedBytes: 0,
+        serverJobId: null,
+        meta: { width: 0, height: 0, duration: 0, thumbUrl: '', kind: 'document' }
+      };
+      // Append at bottom of FIFO queue (preserves exact order when adding files mid-mass-upload!)
+      window.__tsbLocalUploadQueue.push(entry);
+      // Rapid parallel metadata scan -> updates optimistic row & queue instantaneously
+      scanLocalFileMetadata(file).then((m) => {
+        entry.meta = m;
+        refreshUnifiedUploadUI();
+      });
+    });
+    // Instantaneous hot-update in message list & Upload Queue!
+    refreshUnifiedUploadUI();
+    const feed = document.getElementById('channel-items');
+    if (feed) feed.scrollTop = feed.scrollHeight;
+    // Start single-active-file pump (only stages head file if backend is idle)
+    pumpLocalUploadQueue();
+  };
+
+  // Re-attach optimistic rows automatically after any feed re-render
+  const __origApplyRender = typeof applyLiveFilterSortAndRender === 'function' ? applyLiveFilterSortAndRender : null;
+  if (__origApplyRender) {
+    const _wrappedFeedObs = setInterval(() => {
+      if ((window.__tsbLocalUploadQueue || []).some(x => x.status === 'queued' || x.status === 'staging' || x.status === 'uploading')) {
+        const feed = document.getElementById('channel-items');
+        if (feed && !feed.querySelector('.tg-msg-row.tsb-optimistic')) {
+          renderOptimisticUploadRows();
+        }
+      }
+    }, 400);
+  }
+
+  // Override pollUploadQueue to merge with local FIFO queue seamlessly
+  const __origPollUploadQueue = pollUploadQueue;
+  pollUploadQueue = async function() {
+    try {
+      const r = await _origFetch('/api/channel-browser/uploads');
+      if (r.ok) handleBackendUploadSync(await r.json());
+    } catch (_) {}
+  };
+
+  // =========================================================================
+  // 21. v4.19.0 1:1 Telegram Message Formatting Toolbar & Keyboard Shortcuts
+  //     (Bold, Italic, Underline, Strikethrough, Monospace, Spoiler, Quote, Link)
+  // =========================================================================
+  function ensureFmtToolbar() {
+    let tb = document.getElementById('tsb-fmt-toolbar');
+    if (tb) return tb;
+    tb = document.createElement('div');
+    tb.id = 'tsb-fmt-toolbar';
+    tb.innerHTML = `
+      <button type="button" class="tsb-fmt-btn" data-fmt="bold" title="Bold (Ctrl+B)"><b>B</b></button>
+      <button type="button" class="tsb-fmt-btn" data-fmt="italic" title="Italic (Ctrl+I)"><i>I</i></button>
+      <button type="button" class="tsb-fmt-btn" data-fmt="underline" title="Underline (Ctrl+U)"><u>U</u></button>
+      <button type="button" class="tsb-fmt-btn" data-fmt="strike" title="Strikethrough (Ctrl+Shift+X)"><s>S</s></button>
+      <button type="button" class="tsb-fmt-btn" data-fmt="code" title="Monospace (Ctrl+Shift+M)">&lt;/&gt;</button>
+      <button type="button" class="tsb-fmt-btn" data-fmt="spoiler" title="Spoiler (Ctrl+Shift+P)">||</button>
+      <button type="button" class="tsb-fmt-btn" data-fmt="quote" title="Blockquote">❝</button>
+      <button type="button" class="tsb-fmt-btn" data-fmt="link" title="Create Link (Ctrl+K)">🔗</button>
+      <button type="button" class="tsb-fmt-btn" data-fmt="clear" title="Clear Formatting (Ctrl+Shift+N)">Tx</button>
+    `;
+    document.body.appendChild(tb);
+    tb.addEventListener('mousedown', (e) => e.preventDefault());
+    tb.addEventListener('click', (e) => {
+      const btn = e.target.closest('.tsb-fmt-btn');
+      if (!btn || !window.__tsbFmtTarget) return;
+      applyTelegramFormat(window.__tsbFmtTarget, btn.getAttribute('data-fmt'));
+      tb.classList.remove('open');
+    });
+    return tb;
+  }
+
+  function isFmtComposer(el) {
+    if (!el || el.tagName !== 'TEXTAREA') return false;
+    return el.id === 'channel-compose-input' || el.id === 'tsb-inpane-input' || el.id === 'tsb-sfb-caption' || el.id === 'channel-msg-input';
+  }
+
+  function applyTelegramFormat(ta, kind) {
+    if (!ta) return;
+    const s = ta.selectionStart ?? 0;
+    const e = ta.selectionEnd ?? 0;
+    const val = ta.value || '';
+    const sel = val.slice(s, e);
+    if (!sel && kind !== 'quote') return;
+    let rep = sel;
+    if (kind === 'bold') rep = `**${sel}**`;
+    else if (kind === 'italic') rep = `__${sel}__`;
+    else if (kind === 'underline') rep = `<u>${sel}</u>`;
+    else if (kind === 'strike') rep = `~~${sel}~~`;
+    else if (kind === 'code') rep = sel.includes('\n') ? `\`\`\`\n${sel}\n\`\`\`` : `\`${sel}\``;
+    else if (kind === 'spoiler') rep = `||${sel}||`;
+    else if (kind === 'quote') rep = (sel || '').split('\n').map(l => `> ${l}`).join('\n');
+    else if (kind === 'link') {
+      const url = window.prompt('Enter URL (https://...):', 'https://');
+      if (!url || !url.trim()) return;
+      rep = `[${sel}](${url.trim()})`;
+    } else if (kind === 'clear') {
+      rep = sel.replace(/\*\*|__|~~|\|\||`|<u>|<\/u>/g, '').replace(/^> /gm, '');
+    }
+    ta.value = val.slice(0, s) + rep + val.slice(e);
+    ta.selectionStart = s;
+    ta.selectionEnd = s + rep.length;
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    ta.focus();
+  }
+
+  document.addEventListener('keydown', (e) => {
+    const ta = isFmtComposer(e.target) ? e.target : document.activeElement;
+    if (!isFmtComposer(ta)) return;
+    const mod = e.ctrlKey || e.metaKey;
+    if (!mod) return;
+    const k = (e.key || '').toLowerCase();
+    if (!e.shiftKey && k === 'b') { e.preventDefault(); applyTelegramFormat(ta, 'bold'); }
+    else if (!e.shiftKey && k === 'i') { e.preventDefault(); applyTelegramFormat(ta, 'italic'); }
+    else if (!e.shiftKey && k === 'u') { e.preventDefault(); applyTelegramFormat(ta, 'underline'); }
+    else if (!e.shiftKey && k === 'k') { e.preventDefault(); applyTelegramFormat(ta, 'link'); }
+    else if (e.shiftKey && k === 'x') { e.preventDefault(); applyTelegramFormat(ta, 'strike'); }
+    else if (e.shiftKey && k === 'm') { e.preventDefault(); applyTelegramFormat(ta, 'code'); }
+    else if (e.shiftKey && k === 'p') { e.preventDefault(); applyTelegramFormat(ta, 'spoiler'); }
+    else if (e.shiftKey && k === 'n') { e.preventDefault(); applyTelegramFormat(ta, 'clear'); }
+  }, true);
+
+  function updateFmtToolbarPos(ta) {
+    const tb = ensureFmtToolbar();
+    if (!isFmtComposer(ta) || ta.selectionStart === ta.selectionEnd) {
+      tb.classList.remove('open');
+      return;
+    }
+    window.__tsbFmtTarget = ta;
+    const r = ta.getBoundingClientRect();
+    tb.classList.add('open');
+    const tr = tb.getBoundingClientRect();
+    const top = Math.max(8, r.top - tr.height - 8);
+    const left = Math.max(8, Math.min(window.innerWidth - tr.width - 8, r.left + 12));
+    tb.style.top = top + 'px';
+    tb.style.left = left + 'px';
+  }
+
+  document.addEventListener('mouseup', (e) => {
+    if (isFmtComposer(e.target)) setTimeout(() => updateFmtToolbarPos(e.target), 10);
+    else if (!e.target.closest?.('#tsb-fmt-toolbar')) document.getElementById('tsb-fmt-toolbar')?.classList.remove('open');
+  });
+  document.addEventListener('keyup', (e) => {
+    if (isFmtComposer(e.target)) updateFmtToolbarPos(e.target);
+  });
+
 })();
 )TSBTG";
+inline constexpr std::string_view kTgFeedAndQueueJs{kTgFeedAndQueueJsBuf, sizeof(kTgFeedAndQueueJsBuf) - 1};
 
 } // namespace tsb::assets
