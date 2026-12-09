@@ -3274,13 +3274,24 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       return `ETA ${r}s`;
     };
     const buildMetaText = (j) => {
-      const pct = Math.round(Number(j.progress_pct || 0));
-      const parts = [`${pct}%`, `${fmtBytes(j.uploaded_bytes)} / ${fmtBytes(j.total_bytes)}`];
+      const tot = Math.max(0, Number(j.total_bytes || 0));
+      const up = Math.max(0, Number(j.uploaded_bytes || 0));
+      const rawPct = Math.round(Number(j.progress_pct || 0));
+      const pct = (j.status === 'uploading') ? Math.min(99, rawPct) : rawPct;
+      const parts = [`${pct}%`, `${fmtBytes(up)} / ${fmtBytes(tot)}`];
       if (j.status === 'uploading') {
         const sp = fmtSpeed(j.speed_bps);
-        const eta = fmtEta(j.eta_sec);
-        if (sp) parts.push(sp);
-        if (eta) parts.push(eta);
+        if (tot > 0 && up >= tot) {
+          parts.push('Finalizing on Telegram…');
+        } else {
+          if (sp) {
+            parts.push(sp);
+            const eta = fmtEta(j.eta_sec);
+            if (eta) parts.push(eta);
+          } else {
+            parts.push('Starting upload…');
+          }
+        }
       } else if (j.status === 'retrying' && j.retry_count) {
         parts.push(`Retry #${j.retry_count}`);
       }
@@ -3319,9 +3330,18 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           if (sp > 0) activeSpeedSum += sp;
         }
       });
-      const speedText = activeSpeedSum > 0 ? `Avg: ${fmtSpeed(activeSpeedSum)}` : (activeCount > 0 ? 'Avg: calculating…' : '');
-      const etaText = (activeSpeedSum > 0 && remainingBytes > 0) ? fmtEta(remainingBytes / activeSpeedSum) : (activeCount > 0 && remainingBytes === 0 ? 'ETA <1s' : '');
-      const metricsText = [speedText, etaText].filter(Boolean).join(' • ');
+      let metricsText = '';
+      if (activeCount > 0) {
+        if (activeSpeedSum > 0 && remainingBytes > 0) {
+          metricsText = `Avg: ${fmtSpeed(activeSpeedSum)} • ${fmtEta(remainingBytes / activeSpeedSum)}`;
+        } else if (activeSpeedSum > 0 && remainingBytes === 0) {
+          metricsText = `Avg: ${fmtSpeed(activeSpeedSum)} • Finalizing…`;
+        } else if (remainingBytes === 0) {
+          metricsText = 'Finalizing on Telegram…';
+        } else {
+          metricsText = 'Avg: starting…';
+        }
+      }
       return { done, total: items.length, metricsText };
     };
 

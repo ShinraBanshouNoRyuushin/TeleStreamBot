@@ -3963,12 +3963,17 @@ public:
         std::string nlpath = norm_path_key(lpath);
         int64_t uploaded = 0;
         bool completed = false;
+        bool is_up_active = false;
         if (file_obj.contains("remote") && file_obj["remote"].is_object()) {
             uploaded = file_obj["remote"].value("uploaded_size", int64_t{0});
             completed = file_obj["remote"].value("is_uploading_completed", false);
+            is_up_active = file_obj["remote"].value("is_uploading_active", false);
         }
         int64_t expected = file_obj.value("size", file_obj.value("expected_size", int64_t{0}));
-        bool updated = false, was_done = false;
+        bool updated = false, was_done = false, reupload_reset = false;
+        int rebound_from_fid = 0;
+        std::string matched_job_id;
+        int64_t prev_up_bytes = 0;
         {
         std::lock_guard<std::mutex> lk(uploads_mu_);
         // Pass 1: exact td_file_id match (prevents cross-job collision on duplicate file paths)
@@ -3976,25 +3981,51 @@ public:
         for (auto& j : upload_jobs_) {
             if (j.status == "uploading" && j.td_file_id > 0 && j.td_file_id == fid) { target = &j; break; }
         }
-        // Pass 2: fallback to local_path ONLY for uploading jobs that do not have td_file_id bound yet
+        // Pass 2: fallback to local_path for uploading jobs that do not have td_file_id bound yet
         if (!target && !nlpath.empty()) {
             for (auto& j : upload_jobs_) {
                 if (j.status == "uploading" && j.td_file_id == 0 && nlpath == norm_path_key(j.local_path)) { target = &j; break; }
             }
         }
+        // Pass 3 (v4.38.0 Fix): Rebind td_file_id if TDLib cloned/recreated file_id during sendMessageAlbum or stale remote.id re-upload!
+        if (!target && !nlpath.empty() && (is_up_active || uploaded > 0 || completed)) {
+            for (auto& j : upload_jobs_) {
+                if (j.status == "uploading" && nlpath == norm_path_key(j.local_path)) {
+                    rebound_from_fid = j.td_file_id;
+                    target = &j;
+                    break;
+                }
+            }
+        }
         if (target) {
+            matched_job_id = target->id;
+            prev_up_bytes = target->uploaded_bytes;
             auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now().time_since_epoch()).count();
-            if (target->started_at_ms == 0) {
+            if (expected > 0) target->total_bytes = expected;
+
+            // v4.38.0 Fix: Detect when TDLib invalidates a stale cached remote.id and starts a fresh byte-0 upload!
+            const bool dropped_bytes = (!completed && uploaded < target->uploaded_bytes);
+            const bool active_from_cached = (!completed && is_up_active && target->progress_pct >= 98.5 && target->total_bytes > 0 && uploaded < target->total_bytes);
+            if (dropped_bytes || active_from_cached || target->started_at_ms == 0) {
+                reupload_reset = (dropped_bytes || active_from_cached);
                 target->started_at_ms = now_ms;
                 target->last_speed_ms = now_ms;
                 target->last_speed_bytes = uploaded;
+                if (reupload_reset) {
+                    target->speed_bps = 0.0;
+                    target->eta_sec = 0.0;
+                }
             }
             target->td_file_id = fid;
-            if (expected > 0) target->total_bytes = expected;
             target->uploaded_bytes = uploaded;
+            if (uploaded < target->last_speed_bytes) {
+                target->last_speed_ms = now_ms;
+                target->last_speed_bytes = uploaded;
+                target->speed_bps = 0.0;
+            }
             int64_t dt_ms = now_ms - target->last_speed_ms;
-            if (dt_ms >= 350 && uploaded >= target->last_speed_bytes) {
+            if (dt_ms >= 350 && uploaded > target->last_speed_bytes) {
                 double inst_bps = 1000.0 * static_cast<double>(uploaded - target->last_speed_bytes) / static_cast<double>(dt_ms);
                 target->speed_bps = (target->speed_bps > 1.0) ? (0.65 * target->speed_bps + 0.35 * inst_bps) : inst_bps;
                 target->last_speed_ms = now_ms;
@@ -4008,6 +4039,8 @@ public:
                 target->progress_pct = std::clamp(pct, 0.0, 99.0);
                 if (target->speed_bps > 1.0 && target->total_bytes > uploaded) {
                     target->eta_sec = static_cast<double>(target->total_bytes - uploaded) / target->speed_bps;
+                } else {
+                    target->eta_sec = 0.0;
                 }
             }
             if (completed) {
@@ -4020,7 +4053,17 @@ public:
         }
         }
         if (updated) {
-            if (was_done || uploaded > 0) {
+            if (rebound_from_fid > 0 && rebound_from_fid != fid) {
+                hub_.io_trace("UPLOAD", "tdlib_file_rebound", lpath.empty() ? std::to_string(fid) : lpath, uploaded,
+                              {{"job_id", matched_job_id}, {"old_file_id", rebound_from_fid}, {"new_file_id", fid},
+                               {"is_uploading_active", is_up_active}, {"completed", was_done}});
+            }
+            if (reupload_reset) {
+                hub_.io_trace("UPLOAD", "tdlib_reupload_reset", lpath.empty() ? std::to_string(fid) : lpath, uploaded,
+                              {{"job_id", matched_job_id}, {"td_file_id", fid}, {"prev_uploaded_bytes", prev_up_bytes},
+                               {"expected_bytes", expected}, {"is_uploading_active", is_up_active}});
+            }
+            if (was_done || uploaded > 0 || reupload_reset) {
                 static std::mutex trace_prog_mu;
                 static std::unordered_map<int, int> last_bucket_by_fid;
                 int bucket = was_done ? 100 : (expected > 0 ? static_cast<int>((uploaded * 4) / expected) * 25 : 0);
@@ -4028,16 +4071,34 @@ public:
                 bool should_trace = false;
                 {
                     std::lock_guard<std::mutex> tlk(trace_prog_mu);
+                    if (reupload_reset) {
+                        last_bucket_by_fid.erase(fid);
+                        if (rebound_from_fid > 0) last_bucket_by_fid.erase(rebound_from_fid);
+                    }
                     int prev = last_bucket_by_fid.count(fid) ? last_bucket_by_fid[fid] : -1;
                     if (bucket > prev) { last_bucket_by_fid[fid] = bucket; should_trace = true; }
                     if (was_done) last_bucket_by_fid.erase(fid);
                 }
                 if (should_trace) {
                     hub_.io_trace("UPLOAD", "tdlib_file_progress", lpath.empty() ? std::to_string(fid) : lpath, uploaded,
-                                  {{"td_file_id", fid}, {"expected_bytes", expected}, {"milestone_pct", bucket}, {"completed", was_done}});
+                                  {{"td_file_id", fid}, {"expected_bytes", expected}, {"milestone_pct", bucket},
+                                   {"is_uploading_active", is_up_active}, {"completed", was_done}});
                 }
             }
-            broadcast_upload_sync(was_done);
+            broadcast_upload_sync(was_done || reupload_reset);
+        } else if (is_up_active) {
+            static std::mutex unmatched_mu;
+            static std::unordered_set<int> unmatched_logged;
+            bool log_it = false;
+            {
+                std::lock_guard<std::mutex> ulk(unmatched_mu);
+                if (unmatched_logged.size() > 512) unmatched_logged.clear();
+                log_it = unmatched_logged.insert(fid).second;
+            }
+            if (log_it) {
+                hub_.io_trace("UPLOAD", "tdlib_file_unmatched", lpath.empty() ? std::to_string(fid) : lpath, uploaded,
+                              {{"td_file_id", fid}, {"expected_bytes", expected}, {"is_uploading_active", is_up_active}});
+            }
         }
     }
 
@@ -4445,7 +4506,7 @@ public:
                                 j.td_file_id = pfid;
                                 if (already_up) {
                                     j.uploaded_bytes = j.total_bytes;
-                                    j.progress_pct = 100.0;
+                                    j.progress_pct = 99.0; // v4.38.0 Fix: Reserve 100% strictly for updateMessageSendSucceeded!
                                 } else if (up_sz > j.uploaded_bytes && j.total_bytes > 0) {
                                     j.uploaded_bytes = std::min(up_sz, j.total_bytes);
                                     j.progress_pct = std::min(99.5, (static_cast<double>(j.uploaded_bytes) * 100.0) / static_cast<double>(j.total_bytes));
@@ -4657,6 +4718,24 @@ public:
 
         const auto& msgs = (*res)["messages"];
         std::vector<int> sent_fids(group_snaps.size(), 0);
+        auto now_alb_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        auto extract_remote_state = [](const json& m, int64_t& up_sz, bool& up_act, bool& up_done) {
+            up_sz = 0; up_act = false; up_done = false;
+            if (!m.contains("content") || !m["content"].is_object()) return;
+            const auto& c = m["content"];
+            const json* fobj = nullptr;
+            if (c.contains("document") && c["document"].is_object() && c["document"].contains("document")) fobj = &c["document"]["document"];
+            else if (c.contains("video") && c["video"].is_object() && c["video"].contains("video")) fobj = &c["video"]["video"];
+            else if (c.contains("audio") && c["audio"].is_object() && c["audio"].contains("audio")) fobj = &c["audio"]["audio"];
+            else if (c.contains("animation") && c["animation"].is_object() && c["animation"].contains("animation")) fobj = &c["animation"]["animation"];
+            if (fobj && fobj->is_object() && fobj->contains("remote") && (*fobj)["remote"].is_object()) {
+                const auto& r = (*fobj)["remote"];
+                up_sz = r.value("uploaded_size", int64_t{0});
+                up_act = r.value("is_uploading_active", false);
+                up_done = r.value("is_uploading_completed", false);
+            }
+        };
         {
             std::lock_guard<std::mutex> lk(uploads_mu_);
             for (size_t i = 0; i < group_snaps.size() && i < msgs.size(); ++i) {
@@ -4668,6 +4747,8 @@ public:
                 int sfid = sent_fi ? sent_fi->td_file_id : 0;
                 sent_fids[i] = sfid;
                 bool already_sent = !m.contains("sending_state");
+                int64_t m_up_sz = 0; bool m_up_act = false; bool m_up_done = false;
+                extract_remote_state(m, m_up_sz, m_up_act, m_up_done);
                 for (auto& j : upload_jobs_) {
                     if (j.id == group_snaps[i].id) {
                         j.td_message_id = tmid;
@@ -4676,6 +4757,15 @@ public:
                             j.uploaded_bytes = j.total_bytes;
                             j.progress_pct = 100.0;
                             j.status = "completed";
+                        } else if (!m_up_done && j.total_bytes > 0 && (m_up_act || m_up_sz < j.uploaded_bytes)) {
+                            // v4.38.0 Fix: Sync true upload offset immediately if sendMessageAlbum reset a stale remote.id!
+                            j.uploaded_bytes = std::min(m_up_sz, j.total_bytes);
+                            j.progress_pct = std::clamp(100.0 * static_cast<double>(j.uploaded_bytes) / static_cast<double>(j.total_bytes), 0.0, 99.0);
+                            j.started_at_ms = now_alb_ms;
+                            j.last_speed_ms = now_alb_ms;
+                            j.last_speed_bytes = j.uploaded_bytes;
+                            j.speed_bps = 0.0;
+                            j.eta_sec = 0.0;
                         }
                         break;
                     }
@@ -4683,7 +4773,7 @@ public:
             }
         }
         hub_.io_trace("UPLOAD", "tdlib_album_started", group_snaps[0].group_id, static_cast<int64_t>(group_snaps.size()),
-                      {{"count", group_snaps.size()}, {"reply_to", reply_mid}, {"reply_td_id", rtd}});
+                      {{"count", group_snaps.size()}, {"reply_to", reply_mid}, {"reply_td_id", rtd}, {"sent_file_ids", sent_fids}});
         broadcast_upload_sync(true);
 
         // Wait until all members of the album leave "uploading"
