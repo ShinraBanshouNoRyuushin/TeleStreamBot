@@ -781,6 +781,51 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
     }
     .tsb-tg-comments-win.drag-active .tsb-tgc-drop-ov { display: flex; }
 
+    /* v4.14.0 Visual Allowed Chats Picker Modal */
+    #tsb-chats-picker-bg {
+      position: fixed; inset: 0; z-index: 10030; background: rgba(5, 10, 24, 0.78);
+      backdrop-filter: blur(6px); display: none; align-items: center; justify-content: center;
+    }
+    #tsb-chats-picker-bg.open { display: flex; }
+    .tsb-cp-win {
+      width: 640px; max-width: 94vw; max-height: 84vh; display: flex; flex-direction: column;
+      background: #0d1629; color: #eef4ff; border: 1px solid rgba(100, 165, 240, 0.34);
+      border-radius: 14px; box-shadow: 0 24px 64px rgba(0,0,0,0.8); overflow: hidden;
+    }
+    .tsb-cp-hdr {
+      display: flex; align-items: center; justify-content: space-between; padding: 14px 18px;
+      background: #14213d; border-bottom: 1px solid rgba(100, 165, 240, 0.22);
+    }
+    .tsb-cp-hdr h3 { margin: 0; font-size: 15.5px; color: #fff; }
+    .tsb-cp-bar {
+      display: flex; align-items: center; gap: 8px; padding: 10px 16px;
+      background: #101c34; border-bottom: 1px solid rgba(100, 165, 240, 0.16);
+    }
+    .tsb-cp-search {
+      flex: 1; background: #091224; color: #eef4ff; border: 1px solid rgba(100, 165, 240, 0.28);
+      border-radius: 8px; padding: 7px 11px; font-size: 13px; outline: none;
+    }
+    .tsb-cp-search:focus { border-color: #e94560; }
+    .tsb-cp-list {
+      flex: 1; overflow-y: auto; padding: 10px 16px; display: flex; flex-direction: column; gap: 6px;
+    }
+    .tsb-cp-row {
+      display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 9px;
+      background: #10203d; border: 1px solid rgba(99, 145, 214, 0.22); cursor: pointer;
+    }
+    .tsb-cp-row:hover { background: #152a50; border-color: rgba(233, 69, 96, 0.45); }
+    .tsb-cp-row input[type="checkbox"] { width: 16px; height: 16px; accent-color: #e94560; cursor: pointer; }
+    .tsb-cp-title { flex: 1; font-size: 13.5px; font-weight: 600; color: #eef4ff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tsb-cp-id { font-size: 11px; color: #8ea6cb; font-family: ui-monospace, Consolas, monospace; }
+    .tsb-cp-kind {
+      font-size: 10.5px; font-weight: 700; text-transform: uppercase; padding: 2px 7px; border-radius: 5px;
+      background: rgba(100, 181, 246, 0.16); color: #93c5fd; border: 1px solid rgba(100, 181, 246, 0.25);
+    }
+    .tsb-cp-ftr {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 16px;
+      background: #14213d; border-top: 1px solid rgba(100, 165, 240, 0.22);
+    }
+
     /* v4.12.0 Authentic Telegram Desktop Right-Click Context Menu (matches image_bb9d1b.png) */
     #tsb-tg-ctx-wrap {
       position: fixed; z-index: 10050; display: none; flex-direction: column; gap: 6px;
@@ -3479,10 +3524,175 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
     openTelegramContextMenu(e, it);
   }, true);
 
+  // =========================================================================
+  // 19. v4.14.0 Strict Allowed Chats Picker + Hot-Reload + Empty-List Spinner Fix
+  // =========================================================================
+  let __tsbPickerChats = [];
+
+  function fixStuckEmptyChannelSpinner(channelsArr) {
+    if (Array.isArray(channelsArr) && channelsArr.length === 0) {
+      const feed = document.getElementById('channel-items');
+      if (feed && !feed.querySelector('.tg-msg-row')) {
+        feed.innerHTML = `
+          <div class="empty-state" style="padding:36px 20px;text-align:center;">
+            <h3 style="margin:0 0 8px 0;color:#eef4ff;">No allowed channels selected</h3>
+            <p style="margin:0 0 14px 0;color:#8ea6cb;font-size:13px;">
+              Only explicitly selected channels, groups, or chats appear here. Choose which chats to allow in Settings.
+            </p>
+            <button type="button" class="tsb-btn-primary" id="tsb-empty-pick-chats-btn">Pick Allowed Chats</button>
+          </div>`;
+        const b = document.getElementById('tsb-empty-pick-chats-btn');
+        if (b) b.addEventListener('click', () => openAllowedChatsPicker());
+      }
+    }
+  }
+
+  // Intercept /api/channel-browser/channels (empty-list spinner fix) AND /api/config/userbot-allowed-chats/resolve (instant hot-reload)
+  const _v414PrevFetch = window.fetch.bind(window);
+  window.fetch = async function (input, init) {
+    const resp = await _v414PrevFetch(input, init);
+    try {
+      const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+      if (url.includes('/api/channel-browser/channels') && resp.ok) {
+        resp.clone().json().then(d => {
+          const arr = Array.isArray(d) ? d : (d && Array.isArray(d.channels) ? d.channels : null);
+          if (arr && arr.length === 0) setTimeout(() => fixStuckEmptyChannelSpinner(arr), 80);
+        }).catch(() => {});
+      }
+      if ((url.includes('/api/config/userbot-allowed-chats/resolve') || url.includes('/api/config/userbot-settings')) && resp.ok) {
+        const method = (init && init.method) ? String(init.method).toUpperCase() : 'GET';
+        if (method === 'POST' || method === 'PUT') {
+          setTimeout(() => {
+            const ref = document.getElementById('channel-refresh-btn');
+            if (ref) ref.click();
+          }, 250);
+        }
+      }
+    } catch (_) {}
+    return resp;
+  };
+
+  function ensureAllowedChatsPickerModal() {
+    if (document.getElementById('tsb-chats-picker-bg')) return;
+    const bg = document.createElement('div');
+    bg.id = 'tsb-chats-picker-bg';
+    bg.innerHTML = `
+      <div class="tsb-cp-win" role="dialog" aria-modal="true">
+        <div class="tsb-cp-hdr">
+          <h3>Select Allowed Channels, Groups &amp; Chats</h3>
+          <button type="button" class="tsb-live-close" id="tsb-cp-close" title="Close">✕</button>
+        </div>
+        <div class="tsb-cp-bar">
+          <input type="text" class="tsb-cp-search" id="tsb-cp-search" placeholder="Filter by chat name or ID...">
+          <button type="button" class="tsb-btn-sec" id="tsb-cp-sel-none">Clear All</button>
+        </div>
+        <div class="tsb-cp-list" id="tsb-cp-list"><div style="color:#8ea6cb;padding:24px;text-align:center;">Loading your Telegram chats...</div></div>
+        <div class="tsb-cp-ftr">
+          <span id="tsb-cp-count" style="font-size:12.5px;color:#93c5fd;">0 selected</span>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="tsb-btn-sec" id="tsb-cp-cancel">Cancel</button>
+            <button type="button" class="tsb-btn-primary" id="tsb-cp-save">Save Selected Chats</button>
+          </div>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(bg);
+    const closeFn = () => bg.classList.remove('open');
+    bg.querySelector('#tsb-cp-close').addEventListener('click', closeFn);
+    bg.querySelector('#tsb-cp-cancel').addEventListener('click', closeFn);
+    bg.addEventListener('click', (e) => { if (e.target === bg) closeFn(); });
+    bg.querySelector('#tsb-cp-search').addEventListener('input', () => renderAllowedChatsPickerList());
+    bg.querySelector('#tsb-cp-sel-none').addEventListener('click', () => {
+      for (const c of __tsbPickerChats) c.allowed = false;
+      renderAllowedChatsPickerList();
+    });
+    bg.querySelector('#tsb-cp-save').addEventListener('click', async () => {
+      const selectedIds = __tsbPickerChats.filter(c => c.allowed).map(c => String(c.td_chat_id));
+      const csv = selectedIds.join(',');
+      const ta = document.getElementById('userbot-allowed-chats');
+      if (ta) {
+        ta.value = csv;
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      try {
+        await _origFetch('/api/config/userbot-allowed-chats/resolve', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ value: csv })
+        });
+      } catch (_) {}
+      closeFn();
+      const ref = document.getElementById('channel-refresh-btn');
+      if (ref) ref.click();
+    });
+  }
+
+  function renderAllowedChatsPickerList() {
+    const listEl = document.getElementById('tsb-cp-list');
+    const cntEl = document.getElementById('tsb-cp-count');
+    const q = (document.getElementById('tsb-cp-search')?.value || '').trim().toLowerCase();
+    if (!listEl) return;
+    const selCount = __tsbPickerChats.filter(c => c.allowed).length;
+    if (cntEl) cntEl.textContent = `${selCount} selected (only these will appear in Items List)`;
+    const filtered = __tsbPickerChats.filter(c => !q || String(c.title || '').toLowerCase().includes(q) || String(c.td_chat_id || '').includes(q));
+    if (!filtered.length) {
+      listEl.innerHTML = '<div style="color:#8ea6cb;padding:24px;text-align:center;">No matching chats found.</div>';
+      return;
+    }
+    listEl.innerHTML = '';
+    for (const c of filtered) {
+      const row = document.createElement('label');
+      row.className = 'tsb-cp-row';
+      row.innerHTML = `
+        <input type="checkbox" ${c.allowed ? 'checked' : ''}>
+        <div style="flex:1;min-width:0;">
+          <div class="tsb-cp-title">${escHtml(c.title || ('Chat ' + c.chat_id))}</div>
+          <div class="tsb-cp-id">${escHtml(String(c.td_chat_id))}</div>
+        </div>
+        <span class="tsb-cp-kind">${escHtml(c.kind || 'chat')}</span>
+      `;
+      const cb = row.querySelector('input[type="checkbox"]');
+      cb.addEventListener('change', () => {
+        c.allowed = cb.checked;
+        if (cntEl) cntEl.textContent = `${__tsbPickerChats.filter(x => x.allowed).length} selected (only these will appear in Items List)`;
+      });
+      listEl.appendChild(row);
+    }
+  }
+
+  async function openAllowedChatsPicker() {
+    ensureAllowedChatsPickerModal();
+    const bg = document.getElementById('tsb-chats-picker-bg');
+    const listEl = document.getElementById('tsb-cp-list');
+    if (listEl) listEl.innerHTML = '<div style="color:#8ea6cb;padding:24px;text-align:center;">Loading your Telegram chats...</div>';
+    bg.classList.add('open');
+    try {
+      const r = await _origFetch('/api/channel-browser/account-chats');
+      const d = await r.json();
+      __tsbPickerChats = (d && Array.isArray(d.chats)) ? d.chats : [];
+      renderAllowedChatsPickerList();
+    } catch (_) {
+      if (listEl) listEl.innerHTML = '<div style="color:#fca5a5;padding:24px;text-align:center;">Connect your Telegram Userbot account first to browse your chats.</div>';
+    }
+  }
+
+  function ensurePickAllowedChatsButton() {
+    const resBtn = document.getElementById('userbot-allowed-resolve-btn');
+    if (!resBtn || !resBtn.parentElement || document.getElementById('tsb-pick-allowed-chats-btn')) return;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'tsb-pick-allowed-chats-btn';
+    btn.className = 'tsb-btn-primary';
+    btn.style.marginLeft = '8px';
+    btn.textContent = 'Pick Allowed Chats';
+    btn.addEventListener('click', openAllowedChatsPicker);
+    resBtn.insertAdjacentElement('afterend', btn);
+  }
+
   setInterval(() => {
     renameChannelBrowserToItemsList();
     bindCommittedSearchControls();
     bindLivestreamUrlPopup();
+    ensurePickAllowedChatsButton();
   }, 400);
 
 })();

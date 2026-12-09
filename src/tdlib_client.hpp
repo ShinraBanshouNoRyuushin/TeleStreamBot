@@ -1093,34 +1093,38 @@ public:
 
     bool is_chat_allowed_for_browser(int64_t chat_id) const {
         auto rs = cfg_.get_runtime();
-        if (rs.userbot_allowed_chats.empty()) return true;
-        std::string cur;
-        auto norm_id = [](const std::string& raw) -> int64_t {
-            try { return normalize_log_channel_id(std::stoll(raw)); } catch (...) { return 0; }
-        };
         int64_t target_norm = normalize_log_channel_id(chat_id);
+        int64_t target_pos = to_positive_chat_id(chat_id);
+        if (rs.userbot_allowed_chats.empty()) {
+            // Strict policy: NEVER expose unselected chats! When allow-list is empty, only LOG_CHANNEL (if set) is allowed.
+            if (cfg_.log_channel_id != 0) {
+                return chat_id == cfg_.log_channel_id ||
+                       target_norm == normalize_log_channel_id(cfg_.log_channel_id) ||
+                       target_pos == to_positive_chat_id(cfg_.log_channel_id);
+            }
+            return false;
+        }
+        auto match_tok = [&](const std::string& raw_t) -> bool {
+            std::string t = trim_copy(raw_t);
+            if (t.empty()) return false;
+            try {
+                int64_t v = std::stoll(t);
+                if (v == chat_id) return true;
+                if (normalize_log_channel_id(v) == target_norm) return true;
+                if (to_positive_chat_id(v) == target_pos) return true;
+            } catch (...) {}
+            return false;
+        };
+        std::string cur;
         for (char c : rs.userbot_allowed_chats) {
-            if (c == ',') {
-                std::string t = trim_copy(cur);
+            if (c == ',' || c == '\n' || c == '\r' || c == ' ') {
+                if (match_tok(cur)) return true;
                 cur.clear();
-                if (!t.empty()) {
-                    try {
-                        int64_t v = std::stoll(t);
-                        if (v == chat_id || norm_id(t) == target_norm) return true;
-                    } catch (...) {}
-                }
             } else {
                 cur.push_back(c);
             }
         }
-        std::string t = trim_copy(cur);
-        if (!t.empty()) {
-            try {
-                int64_t v = std::stoll(t);
-                if (v == chat_id || norm_id(t) == target_norm) return true;
-            } catch (...) {}
-        }
-        return false;
+        return match_tok(cur);
     }
 
     json userbot_status_json() const {
@@ -1172,14 +1176,11 @@ public:
         return normalize_log_channel_id(pos);
     }
 
-    bool userbot_list_channels(int limit, json& out_channels, std::string& err) {
+    bool userbot_list_all_account_chats(int limit, json& out_chats, std::string& err) {
         int cid = browser_client_id();
         if (cid < 0) { err = "TDLib client not connected"; return false; }
-        out_channels = json::array();
-
-        // Ensure TDLib loads chats from Telegram server into main chat list
+        out_chats = json::array();
         send_sync(cid, {{"@type", "loadChats"}, {"limit", std::clamp(limit, 1, 200)}}, 6000);
-
         auto chats_res = send_sync(cid, {{"@type", "getChats"}, {"limit", std::clamp(limit, 1, 200)}}, 10000);
         std::vector<int64_t> td_ids;
         if (chats_res && chats_res->contains("chat_ids")) {
@@ -1187,34 +1188,101 @@ public:
                 td_ids.push_back(id_val.get<int64_t>());
             }
         }
-        // Also ensure explicitly allowed chats and LOG_CHANNEL are queried even if not in top getChats page
-        auto rs = cfg_.get_runtime();
-        auto add_extra = [&](int64_t raw_id) {
-            if (raw_id == 0) return;
-            int64_t td_id = normalize_log_channel_id(raw_id);
-            if (std::find(td_ids.begin(), td_ids.end(), td_id) == td_ids.end()) {
-                td_ids.push_back(td_id);
+        std::set<int64_t> seen;
+        for (int64_t td_chat_id : td_ids) {
+            if (!seen.insert(td_chat_id).second) continue;
+            auto ch = send_sync(cid, {{"@type", "getChat"}, {"chat_id", td_chat_id}}, 3000);
+            if (!ch || ch->value("@type", "") != "chat") continue;
+            std::string kind = "chat";
+            if (ch->contains("type") && (*ch)["type"].is_object()) {
+                std::string t = (*ch)["type"].value("@type", "");
+                if (t == "chatTypeSupergroup") kind = (*ch)["type"].value("is_channel", false) ? "channel" : "supergroup";
+                else if (t == "chatTypeBasicGroup") kind = "group";
+                else if (t == "chatTypePrivate") kind = "private";
             }
-        };
+            int64_t pos_id = to_positive_chat_id(td_chat_id);
+            out_chats.push_back({
+                {"td_chat_id", td_chat_id},
+                {"chat_id", pos_id},
+                {"title", ch->value("title", "Chat " + std::to_string(pos_id))},
+                {"kind", kind},
+                {"allowed", is_chat_allowed_for_browser(td_chat_id)}
+            });
+        }
+        return true;
+    }
+
+    bool userbot_list_channels(int limit, json& out_channels, std::string& err) {
+        int cid = browser_client_id();
+        if (cid < 0) { err = "TDLib client not connected"; return false; }
+        out_channels = json::array();
+
+        auto rs = cfg_.get_runtime();
+        std::vector<std::string> allowed_tokens;
         if (!rs.userbot_allowed_chats.empty()) {
             std::string cur;
             for (char c : rs.userbot_allowed_chats) {
-                if (c == ',') {
+                if (c == ',' || c == '\n' || c == '\r' || c == ' ') {
                     std::string t = trim_copy(cur); cur.clear();
-                    if (!t.empty()) { try { add_extra(std::stoll(t)); } catch (...) {} }
+                    if (!t.empty()) allowed_tokens.push_back(t);
                 } else cur.push_back(c);
             }
             std::string t = trim_copy(cur);
-            if (!t.empty()) { try { add_extra(std::stoll(t)); } catch (...) {} }
+            if (!t.empty()) allowed_tokens.push_back(t);
         } else if (cfg_.log_channel_id != 0) {
-            add_extra(cfg_.log_channel_id);
+            allowed_tokens.push_back(std::to_string(cfg_.log_channel_id));
         }
 
+        // Strict filtering: if no allowed chats (and no LOG_CHANNEL) are configured, return empty list instead of dumping all 200+ account chats!
+        if (allowed_tokens.empty()) {
+            return true;
+        }
+
+        // Warm up TDLib's chat list cache once so getChat() can resolve private/group/channel IDs cleanly
+        send_sync(cid, {{"@type", "loadChats"}, {"limit", std::clamp(limit, 1, 200)}}, 5000);
+
         std::set<int64_t> seen_pos;
-        for (int64_t td_chat_id : td_ids) {
-            if (!is_chat_allowed_for_browser(td_chat_id)) continue;
-            auto ch = send_sync(cid, {{"@type", "getChat"}, {"chat_id", td_chat_id}}, 5000);
-            if (!ch || ch->value("@type", "") != "chat") continue;
+        for (const auto& tok : allowed_tokens) {
+            std::optional<json> ch;
+            int64_t resolved_td_id = 0;
+
+            bool is_num = !tok.empty() && (tok[0] == '-' || std::isdigit(static_cast<unsigned char>(tok[0])));
+            if (is_num) {
+                int64_t raw_id = 0;
+                try { raw_id = std::stoll(tok); } catch (...) { continue; }
+                if (raw_id == 0) continue;
+                std::vector<int64_t> candidates;
+                if (raw_id < 0) {
+                    candidates.push_back(raw_id);
+                } else {
+                    candidates.push_back(normalize_log_channel_id(raw_id)); // -100<id> channel/supergroup
+                    candidates.push_back(raw_id);                           // private user chat
+                    candidates.push_back(-raw_id);                          // basic group
+                }
+                for (int64_t cand : candidates) {
+                    auto res = send_sync(cid, {{"@type", "getChat"}, {"chat_id", cand}}, 4000);
+                    if (res && res->value("@type", "") == "chat") {
+                        ch = res;
+                        resolved_td_id = cand;
+                        break;
+                    }
+                }
+            } else {
+                auto pos = tok.find("t.me/");
+                std::string uname = (pos != std::string::npos) ? tok.substr(pos + 5) : tok;
+                if (!uname.empty() && uname[0] == '@') uname.erase(uname.begin());
+                int64_t pub_id = 0;
+                std::string pub_title, rerr;
+                if (resolve_public_chat(uname, pub_id, pub_title, rerr) && pub_id != 0) {
+                    auto res = send_sync(cid, {{"@type", "getChat"}, {"chat_id", pub_id}}, 4000);
+                    if (res && res->value("@type", "") == "chat") {
+                        ch = res;
+                        resolved_td_id = pub_id;
+                    }
+                }
+            }
+
+            if (!ch || resolved_td_id == 0) continue;
             bool is_broadcast = false;
             bool is_megagroup = false;
             std::string username;
@@ -1224,16 +1292,14 @@ public:
                     bool is_ch = (*ch)["type"].value("is_channel", false);
                     is_broadcast = is_ch;
                     is_megagroup = !is_ch;
-                } else if (rs.userbot_allowed_chats.empty()) {
-                    // When no allow-list is set, focus on channels/supergroups like Go TSB
-                    continue;
                 }
             }
-            int64_t pos_id = to_positive_chat_id(td_chat_id);
+            int64_t pos_id = to_positive_chat_id(resolved_td_id);
             if (!seen_pos.insert(pos_id).second) continue;
-            register_chat_id_mapping(td_chat_id);
+            register_chat_id_mapping(resolved_td_id);
             out_channels.push_back({
                 {"chat_id", pos_id},
+                {"td_chat_id", resolved_td_id},
                 {"title", ch->value("title", "Chat " + std::to_string(pos_id))},
                 {"username", username},
                 {"broadcast", is_broadcast},

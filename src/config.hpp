@@ -16,7 +16,7 @@ namespace tsb {
 
 using json = nlohmann::json;
 
-inline constexpr const char* kVersionString = "4.13.0-cpp23-tdlib";
+inline constexpr const char* kVersionString = "4.14.0-cpp23-tdlib";
 inline constexpr const char* kRuntimeSettingsFile = "telestreambot.settings.json";
 
 inline std::string trim_copy(std::string s) {
@@ -406,6 +406,7 @@ struct AppConfig {
             set_kv("WEB_PLAYBACK", std::to_string(web_playback));
             set_kv("USERBOT_ENABLED", userbot_enabled ? "true" : "false");
             set_kv("USERBOT_ENABLE_MUTATIONS", userbot_mutate ? "true" : "false");
+            set_kv("USERBOT_ALLOWED_CHATS", get_runtime().userbot_allowed_chats);
 
             std::string tmp_path = env_path + ".tmp";
             {
@@ -574,7 +575,11 @@ struct AppConfig {
             try {
                 json j = json::parse(sfs);
                 auto env_tokens = rs.worker_bot_tokens;
+                auto env_allowed = rs.userbot_allowed_chats;
                 rs = RuntimeSettings::from_json_overlay(j, rs);
+                if (rs.userbot_allowed_chats.empty() && !env_allowed.empty()) {
+                    rs.userbot_allowed_chats = env_allowed;
+                }
                 if (j.contains("worker_bot_tokens")) {
                     rs.worker_bot_tokens.insert(rs.worker_bot_tokens.end(), env_tokens.begin(), env_tokens.end());
                 }

@@ -1078,7 +1078,10 @@ private:
                 td_.update_rate_limit(saved.bot_rate_rps, saved.bot_rate_burst);
                 auto sync_res = td_.sync_worker_tokens(saved.worker_bot_tokens);
                 auto workers = td_.get_worker_status_json();
-                bool restart_req = (trim_copy(prev.userbot_allowed_chats) != trim_copy(saved.userbot_allowed_chats));
+                {
+                    std::string eerr;
+                    cfg_.save_env_file(eerr);
+                }
                 send_json(fd, 200, {
                     {"ok", true},
                     {"settings", saved.to_json()},
@@ -1086,8 +1089,8 @@ private:
                     {"worker_count", workers.size()},
                     {"worker_sync", sync_res.to_json()},
                     {"resolved_allowed_chats", json::array()},
-                    {"restart_required", restart_req},
-                    {"restart_required_for_field", "USERBOT_ALLOWED_CHATS"}
+                    {"restart_required", false},
+                    {"restart_required_for_field", ""}
                 });
             } catch (const std::exception& e) {
                 send_json(fd, 400, {{"error", e.what()}});
@@ -1136,15 +1139,40 @@ private:
                     if (i > 0) joined += ",";
                     joined += resolved_ids[i];
                 }
+                std::string norm_csv = normalize_allowed_chats_csv(joined);
+                // Persist immediately to BOTH telestreambot.settings.json AND telestreambot.env (zero restart required!)
+                {
+                    auto rs_cur = cfg_.get_runtime();
+                    rs_cur.userbot_allowed_chats = norm_csv;
+                    RuntimeSettings rs_saved;
+                    std::string serr, eerr;
+                    cfg_.save_runtime(rs_cur, rs_saved, serr);
+                    cfg_.save_env_file(eerr);
+                    hub_.log("INFO", "Resolved & saved USERBOT_ALLOWED_CHATS (" + (norm_csv.empty() ? "empty" : norm_csv) + ")");
+                }
                 send_json(fd, 200, {
                     {"ok", true},
                     {"items", items},
-                    {"normalized", normalize_allowed_chats_csv(joined)},
-                    {"restart_required", true},
-                    {"restart_note", "USERBOT_ALLOWED_CHATS is applied on next restart."}
+                    {"normalized", norm_csv},
+                    {"saved", true},
+                    {"restart_required", false},
+                    {"restart_note", "Saved and applied immediately — Items List updated."}
                 });
             } catch (const std::exception& e) {
                 send_json(fd, 400, {{"error", e.what()}});
+            }
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/channel-browser/account-chats" && req.method == "GET") {
+            json chats;
+            std::string cerr;
+            if (!td_.userbot_list_all_account_chats(200, chats, cerr)) {
+                send_json(fd, 503, {{"ok", false}, {"error", cerr}, {"chats", json::array()}});
+            } else {
+                auto rs = cfg_.get_runtime();
+                send_json(fd, 200, {{"ok", true}, {"chats", chats}, {"allowed_chats", rs.userbot_allowed_chats}});
             }
             close_socket(fd);
             return;

@@ -48,6 +48,13 @@ public:
     ~LocalAdapterSocks5Proxy() { stop(); }
 
     bool start(const NetworkInterfaceInfo& iface, LogFn logger = nullptr) {
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            if (running_.load() && port_.load() > 0 && iface_.id == iface.id && iface_.ipv4 == iface.ipv4) {
+                if (logger) logger_ = std::move(logger);
+                return true;
+            }
+        }
         stop();
         {
             std::lock_guard<std::mutex> lk(mu_);
