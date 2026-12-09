@@ -4,6 +4,7 @@
 #include "crypto_utils.hpp"
 #include "embedded_assets.hpp"
 #include "auth_wizard_asset.hpp"
+#include "tg_feed_and_queue_asset.hpp"
 #include "tdlib_client.hpp"
 #include "../third_party/json.hpp"
 
@@ -778,7 +779,7 @@ private:
                 {"ok", true},
                 {"uptime", hub_.uptime_str()},
                 {"version", kVersionString},
-                {"engine", "C++20 + TDLib " + td_.tdlib_version()}
+                {"engine", "C++23 + TDLib " + td_.tdlib_version()}
             });
             close_socket(fd);
             return;
@@ -789,7 +790,7 @@ private:
             if (asset) {
                 std::string html(reinterpret_cast<const char*>(asset->data), asset->size);
                 auto pos = html.rfind("</body>");
-                const std::string tag = "<script src=\"/static/auth_wizard.js\"></script>\n";
+                const std::string tag = "<script src=\"/static/auth_wizard.js\"></script>\n<script src=\"/static/tsb_tg_engine.js\"></script>\n";
                 if (pos != std::string::npos) html.insert(pos, tag);
                 else html += tag;
                 send_response(fd, 200, "OK", std::string(asset->content_type),
@@ -804,6 +805,13 @@ private:
         if (req.path == "/static/auth_wizard.js") {
             send_response(fd, 200, "OK", "application/javascript; charset=utf-8",
                           assets::kAuthWizardJs.data(), assets::kAuthWizardJs.size(), kNoStore, head_only);
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/static/tsb_tg_engine.js") {
+            send_response(fd, 200, "OK", "application/javascript; charset=utf-8",
+                          assets::kTgFeedAndQueueJs.data(), assets::kTgFeedAndQueueJs.size(), kNoStore, head_only);
             close_socket(fd);
             return;
         }
@@ -1183,6 +1191,124 @@ private:
                 }
             } catch (const std::exception& e) {
                 send_json(fd, 400, {{"error", e.what()}});
+            }
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/channel-browser/uploads" && req.method == "GET") {
+            send_json(fd, 200, td_.uploads_snapshot_json());
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/channel-browser/uploads/cancel" && req.method == "POST") {
+            try {
+                json body = json::parse(req.body);
+                std::string jid = body.value("id", "");
+                bool ok = td_.cancel_upload(jid);
+                send_json(fd, 200, {{"ok", ok}, {"queue", td_.uploads_snapshot_json()}});
+            } catch (const std::exception& e) {
+                send_json(fd, 400, {{"error", e.what()}});
+            }
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/channel-browser/uploads/clear" && req.method == "POST") {
+            td_.clear_finished_uploads();
+            send_json(fd, 200, {{"ok", true}, {"queue", td_.uploads_snapshot_json()}});
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/channel-browser/upload" && req.method == "POST") {
+            std::string ct = req.headers.count("content-type") ? req.headers["content-type"] : "";
+            int64_t chat_id = 0;
+            std::string caption, send_mode = "document", file_name = "upload.bin", saved_path;
+            int64_t total_bytes = 0;
+
+            auto bpos = ct.find("boundary=");
+            if (bpos != std::string::npos) {
+                std::string boundary = "--" + trim_copy(ct.substr(bpos + 9));
+                if (!boundary.empty() && boundary.back() == '"') boundary.pop_back();
+                if (boundary.size() > 2 && boundary[2] == '"') boundary.erase(2, 1);
+
+                std::error_code ec;
+                std::filesystem::create_directories("cache/uploads", ec);
+
+                size_t pos = 0;
+                while (true) {
+                    size_t part_start = req.body.find(boundary, pos);
+                    if (part_start == std::string::npos) break;
+                    part_start += boundary.size();
+                    if (part_start + 2 <= req.body.size() && req.body.substr(part_start, 2) == "--") break;
+                    if (part_start + 2 <= req.body.size() && req.body.substr(part_start, 2) == "\r\n") part_start += 2;
+
+                    size_t hdr_end = req.body.find("\r\n\r\n", part_start);
+                    if (hdr_end == std::string::npos) break;
+                    std::string phdr = req.body.substr(part_start, hdr_end - part_start);
+                    size_t data_start = hdr_end + 4;
+                    size_t next_b = req.body.find("\r\n" + boundary, data_start);
+                    if (next_b == std::string::npos) next_b = req.body.size();
+                    std::string_view pdata(req.body.data() + data_start, next_b - data_start);
+                    pos = next_b;
+
+                    auto extract_attr = [&](const std::string& key) -> std::string {
+                        std::string pat = key + "=\"";
+                        auto k = phdr.find(pat);
+                        if (k == std::string::npos) return "";
+                        k += pat.size();
+                        auto e = phdr.find('"', k);
+                        return (e == std::string::npos) ? "" : phdr.substr(k, e - k);
+                    };
+                    std::string fname_attr = extract_attr("name");
+                    if (fname_attr == "chat_id") {
+                        try { chat_id = std::stoll(trim_copy(std::string(pdata))); } catch (...) {}
+                    } else if (fname_attr == "caption") {
+                        caption = std::string(pdata);
+                    } else if (fname_attr == "send_mode" || fname_attr == "mode") {
+                        send_mode = trim_copy(std::string(pdata));
+                    } else if (fname_attr == "file") {
+                        std::string fn = extract_attr("filename");
+                        if (!fn.empty()) file_name = fn;
+                        // Sanitize filename
+                        for (char& ch : file_name) {
+                            if (ch == '/' || ch == '\\' || ch == ':' || ch == '*' || ch == '?') ch = '_';
+                        }
+                        auto ts_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::system_clock::now().time_since_epoch()).count();
+                        saved_path = (std::filesystem::path("cache/uploads") / (std::to_string(ts_ms) + "_" + file_name)).string();
+                        std::ofstream ofs(saved_path, std::ios::binary | std::ios::trunc);
+                        ofs.write(pdata.data(), static_cast<std::streamsize>(pdata.size()));
+                        ofs.flush();
+                        total_bytes = static_cast<int64_t>(pdata.size());
+                    }
+                }
+            } else {
+                // Also support JSON upload enqueue for programmatic/local file paths
+                try {
+                    json body = json::parse(req.body);
+                    chat_id = body.value("chat_id", int64_t{0});
+                    caption = body.value("caption", "");
+                    send_mode = body.value("send_mode", "document");
+                    file_name = body.value("file_name", "upload.bin");
+                    saved_path = body.value("local_path", "");
+                    total_bytes = body.value("total_bytes", int64_t{0});
+                } catch (...) {}
+            }
+
+            if (chat_id == 0) {
+                send_json(fd, 400, {{"error", "invalid chat_id"}});
+                close_socket(fd);
+                return;
+            }
+            json job;
+            std::string uerr;
+            if (!td_.enqueue_upload(chat_id, file_name, saved_path, caption, send_mode, total_bytes, job, uerr)) {
+                send_json(fd, 400, {{"error", uerr}});
+            } else {
+                send_json(fd, 200, {{"ok", true}, {"job", job}, {"queue", td_.uploads_snapshot_json()}});
             }
             close_socket(fd);
             return;

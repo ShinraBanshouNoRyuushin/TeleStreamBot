@@ -241,6 +241,42 @@ struct WorkerSyncResult {
     }
 };
 
+struct UploadJob {
+    std::string id;
+    uint64_t seq = 0;
+    int64_t chat_id = 0;
+    int64_t td_chat_id = 0;
+    std::string file_name;
+    std::string local_path;
+    std::string caption;
+    std::string send_mode = "document";
+    int64_t total_bytes = 0;
+    int64_t uploaded_bytes = 0;
+    double progress_pct = 0.0;
+    std::string status = "queued"; // queued | uploading | completed | cancelled | failed
+    std::string error;
+    int td_file_id = 0;
+    int64_t td_message_id = 0;
+    int64_t created_at = 0;
+
+    json to_json() const {
+        return json{
+            {"id", id},
+            {"seq", seq},
+            {"chat_id", chat_id},
+            {"file_name", file_name},
+            {"caption", caption},
+            {"send_mode", send_mode},
+            {"total_bytes", total_bytes},
+            {"uploaded_bytes", uploaded_bytes},
+            {"progress_pct", progress_pct},
+            {"status", status},
+            {"error", error},
+            {"created_at", created_at}
+        };
+    }
+};
+
 inline std::string mask_token(const std::string& token) {
     if (token.empty()) return "";
     if (token.size() <= 10) return "****";
@@ -1244,11 +1280,72 @@ public:
                 if (!seen_msg_ids.insert(msg_id).second) continue;
 
                 int date_unix = m.value("date", 0);
+                int edit_date = m.value("edit_date", 0);
+                int views = 0;
+                if (m.contains("interaction_info") && m["interaction_info"].is_object()) {
+                    views = m["interaction_info"].value("view_count", 0);
+                }
+                int64_t reply_to_mid = 0;
+                if (m.contains("reply_to") && m["reply_to"].is_object()) {
+                    int64_t rtd = m["reply_to"].value("message_id", int64_t{0});
+                    if (rtd > 0) reply_to_mid = rtd >> 20;
+                }
                 std::string text;
+                json entities = json::array();
+                int duration = 0, media_w = 0, media_h = 0, thumb_w = 0, thumb_h = 0;
                 if (m.contains("content") && m["content"].is_object()) {
                     const auto& c = m["content"];
-                    if (c.contains("text") && c["text"].is_object()) text = c["text"].value("text", "");
-                    else if (c.contains("caption") && c["caption"].is_object()) text = c["caption"].value("text", "");
+                    const json* ft = nullptr;
+                    if (c.contains("text") && c["text"].is_object()) ft = &c["text"];
+                    else if (c.contains("caption") && c["caption"].is_object()) ft = &c["caption"];
+                    if (ft) {
+                        text = ft->value("text", "");
+                        if (ft->contains("entities") && (*ft)["entities"].is_array()) {
+                            for (const auto& e : (*ft)["entities"]) {
+                                if (!e.is_object() || !e.contains("type")) continue;
+                                std::string et = e["type"].value("@type", "");
+                                json ej = {
+                                    {"offset", e.value("offset", 0)},
+                                    {"length", e.value("length", 0)},
+                                    {"type", et}
+                                };
+                                if (e["type"].contains("url")) ej["url"] = e["type"].value("url", "");
+                                entities.push_back(std::move(ej));
+                            }
+                        }
+                    }
+                    std::string ct = c.value("@type", "");
+                    auto read_thumb_dims = [&](const json& obj) {
+                        if (obj.contains("thumbnail") && obj["thumbnail"].is_object()) {
+                            thumb_w = obj["thumbnail"].value("width", 0);
+                            thumb_h = obj["thumbnail"].value("height", 0);
+                        }
+                    };
+                    if (ct == "messageVideo" && c.contains("video")) {
+                        const auto& v = c["video"];
+                        duration = v.value("duration", 0);
+                        media_w = v.value("width", 0);
+                        media_h = v.value("height", 0);
+                        read_thumb_dims(v);
+                    } else if (ct == "messageDocument" && c.contains("document")) {
+                        read_thumb_dims(c["document"]);
+                    } else if (ct == "messageAnimation" && c.contains("animation")) {
+                        const auto& a = c["animation"];
+                        duration = a.value("duration", 0);
+                        media_w = a.value("width", 0);
+                        media_h = a.value("height", 0);
+                        read_thumb_dims(a);
+                    } else if (ct == "messageAudio" && c.contains("audio")) {
+                        duration = c["audio"].value("duration", 0);
+                    } else if (ct == "messagePhoto" && c.contains("photo") && c["photo"].contains("sizes")) {
+                        const auto& sz = c["photo"]["sizes"];
+                        if (sz.is_array() && !sz.empty()) {
+                            thumb_w = sz.back().value("width", 0);
+                            thumb_h = sz.back().value("height", 0);
+                            media_w = thumb_w;
+                            media_h = thumb_h;
+                        }
+                    }
                 }
                 std::string ferr;
                 auto fi = extract_file_info(m, ferr);
@@ -1256,13 +1353,23 @@ public:
                     {"message_id", msg_id},
                     {"chat_id", pos_id},
                     {"date_unix", date_unix},
+                    {"edit_date", edit_date},
+                    {"views", views},
+                    {"reply_to_message_id", reply_to_mid},
+                    {"is_outgoing", m.value("is_outgoing", false)},
                     {"text", text},
+                    {"entities", entities},
                     {"has_media", fi.has_value()}
                 };
                 if (fi) {
                     item["file_name"] = fi->file_name;
                     item["mime_type"] = fi->mime_type;
                     item["file_size"] = fi->file_size;
+                    if (duration > 0) item["duration"] = duration;
+                    if (media_w > 0) item["media_width"] = media_w;
+                    if (media_h > 0) item["media_height"] = media_h;
+                    if (thumb_w > 0) item["thumbnail_width"] = thumb_w;
+                    if (thumb_h > 0) item["thumbnail_height"] = thumb_h;
                     item["stream_url"] = "/api/channel-browser/stream/" + std::to_string(pos_id) + "/" + std::to_string(msg_id) + "/" + fi->file_name;
                     item["download_url"] = "/api/channel-browser/download/" + std::to_string(pos_id) + "/" + std::to_string(msg_id) + "/" + fi->file_name;
                     item["thumbnail_url"] = "/api/channel-browser/thumbnail/" + std::to_string(pos_id) + "/" + std::to_string(msg_id);
@@ -1389,7 +1496,7 @@ public:
         else if (ct == "messagePhoto" && c.contains("photo") && c["photo"].contains("sizes")) {
             const auto& sz = c["photo"]["sizes"];
             if (sz.is_array() && !sz.empty()) {
-                const auto& mid = sz[sz.size() / 2];
+                const auto& mid = sz.back();
                 if (mid.contains("photo") && mid["photo"].is_object()) {
                     thumb_file_id = mid["photo"].value("id", 0);
                 }
@@ -1479,6 +1586,238 @@ public:
             if (!ok) { err = "browser stream chunk failed"; return false; }
         }
         return true;
+    }
+
+    // =========================================================================
+    // C++23 FIFO Upload Queue Manager (Live Progress + Cancel + TDLib Upload)
+    // =========================================================================
+    bool enqueue_upload(int64_t chat_id, const std::string& file_name, const std::string& local_path,
+                        const std::string& caption, const std::string& send_mode, int64_t total_bytes,
+                        json& out_job, std::string& err) {
+        if (!cfg_.userbot_mutate) {
+            err = "Uploads require USERBOT_ENABLE_MUTATIONS=true";
+            return false;
+        }
+        int64_t td_chat_id = resolve_td_chat_id(chat_id);
+        int64_t pos_id = to_positive_chat_id(td_chat_id);
+        if (!is_chat_allowed_for_browser(td_chat_id)) {
+            err = "chat_id is not in USERBOT_ALLOWED_CHATS";
+            return false;
+        }
+
+        UploadJob job;
+        {
+            std::lock_guard<std::mutex> lk(uploads_mu_);
+            uint64_t seq = ++upload_seq_;
+            job.seq = seq;
+            job.id = "up_" + std::to_string(seq);
+            job.chat_id = pos_id;
+            job.td_chat_id = td_chat_id;
+            job.file_name = file_name.empty() ? "upload.bin" : file_name;
+            job.local_path = local_path;
+            job.caption = caption;
+            job.send_mode = (send_mode == "media" || send_mode == "video") ? "media" : "document";
+            job.total_bytes = total_bytes;
+            job.uploaded_bytes = 0;
+            job.progress_pct = 0.0;
+            job.status = "queued";
+            job.created_at = std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            upload_jobs_.push_back(job);
+        }
+        out_job = job.to_json();
+        hub_.log("INFO", "Queued upload #" + std::to_string(job.seq) + ": " + job.file_name);
+        start_upload_worker_if_needed();
+        return true;
+    }
+
+    json uploads_snapshot_json() const {
+        std::lock_guard<std::mutex> lk(uploads_mu_);
+        int active_count = 0, queued_count = 0;
+        json jobs_arr = json::array();
+        json current = nullptr;
+        for (const auto& j : upload_jobs_) {
+            if (j.status == "uploading") {
+                ++active_count;
+                if (current.is_null()) current = j.to_json();
+            } else if (j.status == "queued") {
+                ++queued_count;
+                if (current.is_null()) current = j.to_json();
+            }
+            jobs_arr.push_back(j.to_json());
+        }
+        return json{
+            {"active_count", active_count},
+            {"queued_count", queued_count},
+            {"remaining_count", active_count + queued_count},
+            {"current", current},
+            {"jobs", jobs_arr}
+        };
+    }
+
+    bool cancel_upload(const std::string& job_id) {
+        int cid = browser_client_id();
+        bool found = false;
+        std::vector<int> files_to_cancel;
+        std::vector<std::pair<int64_t, int64_t>> msgs_to_delete;
+        std::vector<std::string> temp_files;
+        {
+            std::lock_guard<std::mutex> lk(uploads_mu_);
+            for (auto& j : upload_jobs_) {
+                if (job_id == "all" || j.id == job_id) {
+                    if (j.status == "queued" || j.status == "uploading") {
+                        j.status = "cancelled";
+                        j.error = "Cancelled by user";
+                        if (j.td_file_id > 0) files_to_cancel.push_back(j.td_file_id);
+                        if (j.td_message_id > 0) msgs_to_delete.emplace_back(j.td_chat_id, j.td_message_id);
+                        if (!j.local_path.empty()) temp_files.push_back(j.local_path);
+                        found = true;
+                    }
+                }
+            }
+        }
+        if (cid >= 0 && lib_.is_loaded()) {
+            for (int fid : files_to_cancel) {
+                lib_.send(cid, json{{"@type", "cancelDownloadFile"}, {"file_id", fid}, {"only_if_pending", false}}.dump());
+            }
+            for (auto [tcid, tmid] : msgs_to_delete) {
+                lib_.send(cid, json{{"@type", "deleteMessages"}, {"chat_id", tcid}, {"message_ids", json::array({tmid})}, {"revoke", true}}.dump());
+            }
+        }
+        std::error_code ec;
+        for (const auto& pth : temp_files) std::filesystem::remove(pth, ec);
+        return found;
+    }
+
+    void clear_finished_uploads() {
+        std::lock_guard<std::mutex> lk(uploads_mu_);
+        upload_jobs_.erase(
+            std::remove_if(upload_jobs_.begin(), upload_jobs_.end(),
+                           [](const UploadJob& j) {
+                               return j.status == "completed" || j.status == "cancelled" || j.status == "failed";
+                           }),
+            upload_jobs_.end());
+    }
+
+    void handle_upload_file_update(const json& file_obj) {
+        if (!file_obj.is_object()) return;
+        int fid = file_obj.value("id", 0);
+        if (fid <= 0) return;
+        std::string lpath = file_obj.contains("local") && file_obj["local"].is_object()
+                                ? file_obj["local"].value("path", "") : "";
+        int64_t uploaded = 0;
+        bool completed = false;
+        if (file_obj.contains("remote") && file_obj["remote"].is_object()) {
+            uploaded = file_obj["remote"].value("uploaded_size", int64_t{0});
+            completed = file_obj["remote"].value("is_uploading_completed", false);
+        }
+        int64_t expected = file_obj.value("size", file_obj.value("expected_size", int64_t{0}));
+        std::lock_guard<std::mutex> lk(uploads_mu_);
+        for (auto& j : upload_jobs_) {
+            if (j.status != "uploading") continue;
+            if ((j.td_file_id > 0 && j.td_file_id == fid) || (!lpath.empty() && lpath == j.local_path)) {
+                j.td_file_id = fid;
+                if (expected > 0) j.total_bytes = expected;
+                j.uploaded_bytes = uploaded;
+                if (j.total_bytes > 0) {
+                    j.progress_pct = std::clamp(100.0 * static_cast<double>(uploaded) / static_cast<double>(j.total_bytes), 0.0, 100.0);
+                }
+                if (completed) {
+                    j.uploaded_bytes = j.total_bytes;
+                    j.progress_pct = 100.0;
+                    j.status = "completed";
+                }
+                break;
+            }
+        }
+    }
+
+    void start_upload_worker_if_needed() {
+        if (upload_worker_running_.exchange(true)) return;
+        std::thread([this]() {
+            while (true) {
+                std::string cur_id;
+                UploadJob snapshot;
+                {
+                    std::lock_guard<std::mutex> lk(uploads_mu_);
+                    for (auto& j : upload_jobs_) {
+                        if (j.status == "queued") {
+                            j.status = "uploading";
+                            cur_id = j.id;
+                            snapshot = j;
+                            break;
+                        }
+                    }
+                }
+                if (cur_id.empty()) {
+                    upload_worker_running_.store(false);
+                    break;
+                }
+                int cid = browser_client_id();
+                if (cid < 0 || !lib_.is_loaded()) {
+                    std::lock_guard<std::mutex> lk(uploads_mu_);
+                    for (auto& j : upload_jobs_) {
+                        if (j.id == cur_id && j.status == "uploading") {
+                            j.status = "failed";
+                            j.error = "TDLib userbot not connected";
+                        }
+                    }
+                    continue;
+                }
+                json content;
+                if (snapshot.send_mode == "media") {
+                    content = {
+                        {"@type", "inputMessageVideo"},
+                        {"video", {{"@type", "inputFileLocal"}, {"path", snapshot.local_path}}},
+                        {"caption", {{"@type", "formattedText"}, {"text", snapshot.caption}}},
+                        {"supports_streaming", true}
+                    };
+                } else {
+                    content = {
+                        {"@type", "inputMessageDocument"},
+                        {"document", {{"@type", "inputFileLocal"}, {"path", snapshot.local_path}}},
+                        {"caption", {{"@type", "formattedText"}, {"text", snapshot.caption}}}
+                    };
+                }
+                auto res = send_sync(cid, {
+                    {"@type", "sendMessage"},
+                    {"chat_id", snapshot.td_chat_id},
+                    {"input_message_content", content}
+                }, 15000);
+                if (!res || res->value("@type", "") == "error") {
+                    std::string e = res ? res->value("message", "sendMessage failed") : "sendMessage timed out";
+                    std::lock_guard<std::mutex> lk(uploads_mu_);
+                    for (auto& j : upload_jobs_) {
+                        if (j.id == cur_id && j.status == "uploading") {
+                            j.status = "failed";
+                            j.error = e;
+                        }
+                    }
+                    continue;
+                }
+                int64_t tmid = res->value("id", int64_t{0});
+                {
+                    std::lock_guard<std::mutex> lk(uploads_mu_);
+                    for (auto& j : upload_jobs_) {
+                        if (j.id == cur_id) j.td_message_id = tmid;
+                    }
+                }
+                // Wait until updateFile marks completed, cancelled, or failed (max 30 min)
+                for (int ticks = 0; ticks < 9000; ++ticks) {
+                    std::string st;
+                    {
+                        std::lock_guard<std::mutex> lk(uploads_mu_);
+                        for (const auto& j : upload_jobs_) {
+                            if (j.id == cur_id) { st = j.status; break; }
+                        }
+                    }
+                    if (st != "uploading") break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                }
+                std::error_code ec;
+                std::filesystem::remove(snapshot.local_path, ec);
+            }
+        }).detach();
     }
 
     bool resolve_public_chat(const std::string& username, int64_t& out_chat_id, std::string& out_title, std::string& err) {
@@ -1589,6 +1928,8 @@ private:
             int cid = msg.value("@client_id", -1);
             if (type == "updateAuthorizationState" && cid >= 0) {
                 handle_auth_update(cid, msg["authorization_state"]);
+            } else if (type == "updateFile" && msg.contains("file")) {
+                handle_upload_file_update(msg["file"]);
             } else if (type == "updateNewMessage" && cid >= 0 && msg.contains("message")) {
                 json m = msg["message"];
                 std::thread([this, cid, m = std::move(m)]() {
@@ -1896,6 +2237,11 @@ private:
 
     mutable std::mutex chat_map_mu_;
     std::unordered_map<int64_t, int64_t> pos_to_td_chat_id_;
+
+    mutable std::mutex uploads_mu_;
+    std::vector<UploadJob> upload_jobs_;
+    uint64_t upload_seq_ = 0;
+    std::atomic<bool> upload_worker_running_{false};
 };
 
 } // namespace tsb

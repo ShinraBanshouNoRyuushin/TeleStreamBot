@@ -220,7 +220,7 @@ public:
             {"uptime_seconds", uptime_seconds()},
             {"gc_runs", 0},
             {"heap_objects", 0},
-            {"engine", "C++20 + TDLib"}
+            {"engine", "C++23 + TDLib"}
         };
     }
 

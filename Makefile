@@ -1,7 +1,7 @@
 CXX_LINUX ?= g++
 CXX_WIN   ?= x86_64-w64-mingw32-g++-posix
 WINDRES   ?= x86_64-w64-mingw32-windres
-CXXFLAGS  ?= -std=c++20 -O2 -Wall -Wextra -Wno-unused-parameter -Wno-cast-function-type -Wno-unknown-pragmas -Ithird_party
+CXXFLAGS  ?= -std=c++23 -O2 -Wall -Wextra -Wno-unused-parameter -Wno-cast-function-type -Wno-unknown-pragmas -Ithird_party
 
 .PHONY: all linux windows test clean
 

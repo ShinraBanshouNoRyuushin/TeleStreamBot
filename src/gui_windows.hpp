@@ -186,6 +186,15 @@ public:
         if (SUCCEEDED(controller->get_CoreWebView2(&wv)) && wv) {
             g_gui.webview = wv;
             g_gui.webview_ready = true;
+            // Disable native Edge/Chromium default right-click menu (Back/Refresh/Save as/Print/Inspect)
+            // while keeping DOM contextmenu events 100% registrable for custom app menus.
+            ICoreWebView2Settings* settings = nullptr;
+            if (SUCCEEDED(wv->get_Settings(&settings)) && settings) {
+                settings->put_AreDefaultContextMenusEnabled(FALSE);
+                settings->put_AreDevToolsEnabled(FALSE);
+                settings->put_IsStatusBarEnabled(FALSE);
+                settings->Release();
+            }
             RECT bounds{};
             GetClientRect(hwnd_, &bounds);
             controller->put_Bounds(bounds);
