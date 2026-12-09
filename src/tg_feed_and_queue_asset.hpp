@@ -6057,6 +6057,46 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     body.tsb-tg-v421 .topbar,
     body.tsb-tg-v421 header.header { display: none !important; }
 
+    /* Persistent Global Topbar with ☰ Menu Button for Dashboard & Settings */
+    #tsb-subpage-topbar {
+      position: sticky; top: 0; z-index: 900;
+      display: none; align-items: center; justify-content: space-between; gap: 14px;
+      height: 54px; padding: 0 18px;
+      background: #0f182c; border-bottom: 1px solid #1d2f52;
+      box-shadow: 0 2px 10px rgba(0,0,0,0.28);
+    }
+    #tsb-subpage-topbar.visible { display: flex !important; }
+    .tsb-subpage-left { display: flex; align-items: center; gap: 12px; }
+    #tsb-global-menu-btn {
+      width: 36px; height: 36px; border-radius: 10px;
+      background: #14223d; border: 1px solid #263c66; color: #e2e8f0;
+      font-size: 18px; display: inline-flex; align-items: center; justify-content: center;
+      cursor: pointer; transition: background 0.15s, border-color 0.15s;
+    }
+    #tsb-global-menu-btn:hover { background: #1e3154; border-color: var(--tsb-accent, #e11d48); color: #fff; }
+    #tsb-subpage-title {
+      font-size: 16px; font-weight: 800; color: #f8fafc; letter-spacing: 0.2px;
+    }
+    #tsb-subpage-back-chats {
+      background: var(--tsb-accent, #e11d48); color: #fff; border: none;
+      border-radius: 9px; padding: 7px 14px; font-size: 13px; font-weight: 700;
+      cursor: pointer; transition: opacity 0.15s;
+    }
+    #tsb-subpage-back-chats:hover { opacity: 0.9; }
+    body.tsb-tg-v421 #page-dashboard,
+    body.tsb-tg-v421 #view-dashboard,
+    body.tsb-tg-v421 #page-settings,
+    body.tsb-tg-v421 #view-settings,
+    body.tsb-tg-v421 .page-section:not(#page-channel):not(#view-channel-browser) {
+      padding: 20px 26px !important;
+    }
+    body.tsb-tg-v421 #page-dashboard > h1:first-child,
+    body.tsb-tg-v421 #view-dashboard > h1:first-child,
+    body.tsb-tg-v421 #page-settings > h1:first-child,
+    body.tsb-tg-v421 #view-settings > h1:first-child {
+      margin-top: 0 !important;
+    }
+
     /* Telegram Hamburger Drawer (folds Dashboard / Items List / Settings) */
     #tsb-tg-drawer-backdrop {
       position: fixed; inset: 0; z-index: 10025; display: none;
@@ -6730,7 +6770,72 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     }
   }
 
+  function openTelegramDrawer() {
+    ensureTelegramDrawer();
+    document.getElementById('tsb-tg-drawer-backdrop')?.classList.add('open');
+    document.getElementById('tsb-tg-drawer')?.classList.add('open');
+  }
+
+  function detectActiveSection() {
+    const ch = document.getElementById('page-channel') || document.getElementById('view-channel-browser') || document.querySelector('#channel-shell')?.parentElement;
+    if (ch && (ch.classList.contains('active') || getComputedStyle(ch).display !== 'none')) return 'channels';
+    const st = document.getElementById('page-settings') || document.getElementById('view-settings');
+    if (st && (st.classList.contains('active') || getComputedStyle(st).display !== 'none')) return 'settings';
+    return 'dashboard';
+  }
+
+  function syncSubpageTopbar(explicitNav) {
+    const nav = explicitNav || detectActiveSection();
+    const topbar = document.getElementById('tsb-subpage-topbar');
+    const titleEl = document.getElementById('tsb-subpage-title');
+    const shell = document.getElementById('tsb-tg-shell');
+    const dr = document.getElementById('tsb-tg-drawer');
+    if (dr) {
+      dr.querySelectorAll('.tsb-tg-drawer-item').forEach(b => b.classList.toggle('active', b.dataset.nav === nav));
+    }
+    if (shell) shell.style.display = (nav === 'channels') ? 'flex' : 'none';
+    if (topbar) {
+      topbar.classList.toggle('visible', nav !== 'channels');
+      if (titleEl) titleEl.textContent = nav === 'settings' ? 'Settings' : 'Dashboard';
+    }
+    document.body.classList.add('tsb-tg-v421');
+  }
+
+  function navigateViaTelegramDrawer(nav) {
+    const origNav = Array.from(document.querySelectorAll('.sidebar .nav-item, .sidebar button, nav button, nav a, [data-page], [data-view]')).find(el => {
+      if (el.closest('#tsb-tg-drawer') || el.closest('#tsb-subpage-topbar')) return false;
+      const t = (el.textContent || '').trim().toLowerCase();
+      const dp = (el.dataset.page || el.dataset.view || '').toLowerCase();
+      if (nav === 'dashboard') return dp === 'dashboard' || t.includes('dashboard');
+      if (nav === 'channels') return dp.includes('channel') || t.includes('items list');
+      return dp === 'settings' || t.includes('settings');
+    });
+    if (origNav) origNav.click();
+    syncSubpageTopbar(nav);
+    if (nav === 'channels') {
+      setTimeout(() => { syncBox8ChatsList(); syncBox3And5Header(); }, 50);
+    }
+  }
+
+  function ensureGlobalSubpageTopbar() {
+    if (document.getElementById('tsb-subpage-topbar')) return;
+    const host = document.querySelector('.main-content') || document.querySelector('main') || document.body;
+    const bar = document.createElement('div');
+    bar.id = 'tsb-subpage-topbar';
+    bar.innerHTML = `
+      <div class="tsb-subpage-left">
+        <button type="button" id="tsb-global-menu-btn" title="Menu (Dashboard / Items List / Settings)">☰</button>
+        <div id="tsb-subpage-title">Dashboard</div>
+      </div>
+      <button type="button" id="tsb-subpage-back-chats">💬 Items List (Chats)</button>
+    `;
+    host.insertBefore(bar, host.firstChild);
+    bar.querySelector('#tsb-global-menu-btn').addEventListener('click', openTelegramDrawer);
+    bar.querySelector('#tsb-subpage-back-chats').addEventListener('click', () => navigateViaTelegramDrawer('channels'));
+  }
+
   function ensureTelegramDrawer() {
+    ensureGlobalSubpageTopbar();
     if (document.getElementById('tsb-tg-drawer')) return;
     const bd = document.createElement('div');
     bd.id = 'tsb-tg-drawer-backdrop';
@@ -6741,8 +6846,8 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         <div class="tsb-tg-drawer-brand">TeleStream <span>Bot</span></div>
         <button type="button" class="tsb-sfb-icon-btn" id="tsb-tg-drawer-close">✕</button>
       </div>
+      <button type="button" class="tsb-tg-drawer-item" data-nav="channels">💬 Items List (Chats)</button>
       <button type="button" class="tsb-tg-drawer-item" data-nav="dashboard">📊 Dashboard</button>
-      <button type="button" class="tsb-tg-drawer-item active" data-nav="channels">💬 Items List (Chats)</button>
       <button type="button" class="tsb-tg-drawer-item" data-nav="settings">⚙️ Settings</button>
     `;
     document.body.appendChild(bd);
@@ -6753,19 +6858,8 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     dr.querySelectorAll('.tsb-tg-drawer-item').forEach(btn => {
       btn.addEventListener('click', () => {
         const nav = btn.dataset.nav;
-        dr.querySelectorAll('.tsb-tg-drawer-item').forEach(b => b.classList.toggle('active', b === btn));
         closeDr();
-        const origNav = Array.from(document.querySelectorAll('.sidebar .nav-item, nav button, nav a')).find(el => {
-          const t = el.textContent.trim().toLowerCase();
-          if (nav === 'dashboard') return t.includes('dashboard');
-          if (nav === 'channels') return t.includes('items list');
-          return t.includes('settings');
-        });
-        if (origNav) origNav.click();
-        const shell = document.getElementById('tsb-tg-shell');
-        if (shell) shell.style.display = (nav === 'channels') ? 'flex' : 'none';
-        if (nav !== 'channels') document.body.classList.remove('tsb-tg-v421');
-        else document.body.classList.add('tsb-tg-v421');
+        navigateViaTelegramDrawer(nav);
       });
     });
   }
@@ -6914,13 +7008,26 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     renderSpecialMessagesList();
   }
 
-  // Mount when Items List becomes active or on boot
-  setTimeout(mountTelegramV421Layout, 300);
+  // Mount on boot, default landing page = Items List (Telegram 2-column workspace), and keep ☰ topbar synced on ALL pages
+  let __tsbInitialAutoRouted = false;
+  function bootTelegramV421() {
+    ensureTelegramDrawer();
+    mountTelegramV421Layout();
+    if (!__tsbInitialAutoRouted) {
+      __tsbInitialAutoRouted = true;
+      navigateViaTelegramDrawer('channels');
+    } else {
+      syncSubpageTopbar();
+    }
+  }
+  setTimeout(bootTelegramV421, 250);
   setInterval(() => {
+    ensureTelegramDrawer();
     const chPage = document.getElementById('page-channel') || document.getElementById('view-channel-browser');
-    if (chPage && chPage.offsetParent && !document.getElementById('tsb-tg-shell')) {
+    if (chPage && !document.getElementById('tsb-tg-shell')) {
       mountTelegramV421Layout();
     }
+    syncSubpageTopbar();
     if (document.getElementById('tsb-tg-shell')) {
       syncBox3And5Header();
     }
