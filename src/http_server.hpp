@@ -1375,16 +1375,57 @@ private:
                 json body = json::parse(req.body);
                 int64_t chat_id = body.value("chat_id", int64_t{0});
                 std::string text = body.value("text", "");
+                json ents = body.contains("entities") && body["entities"].is_array() ? body["entities"] : json::array();
                 int64_t reply_to = body.value("reply_to", body.value("message_id", int64_t{0}));
                 std::string err;
                 bool sent_ok = (req.path == "/api/channel-browser/comment" && reply_to > 0)
-                ? td_.userbot_post_comment(chat_id, reply_to, text, err)
-                : td_.userbot_send_message(chat_id, text, reply_to, err);
+                ? td_.userbot_post_comment(chat_id, reply_to, text, err, ents)
+                : td_.userbot_send_message(chat_id, text, reply_to, err, ents);
             if (!sent_ok) {
                     send_json(fd, 400, {{"error", err}});
                 } else {
                     td_.invalidate_items_cache();
                     hub_.broadcast_event("tg_sync", {{"kind", req.path == "/api/channel-browser/comment" ? "comment" : "send"}, {"chat_id", chat_id}, {"reply_to", reply_to}});
+                    send_json(fd, 200, {{"ok", true}});
+                }
+            } catch (const std::exception& e) {
+                send_json(fd, 400, {{"error", e.what()}});
+            }
+            close_socket(fd);
+            return;
+        }
+
+
+        if (req.path == "/api/channel-browser/draft" && req.method == "GET") {
+            int64_t chat_id = 0;
+            try { chat_id = std::stoll(req.query.count("chat_id") ? req.query["chat_id"] : "0"); } catch (...) {}
+            if (chat_id == 0) {
+                send_json(fd, 400, {{"error", "invalid chat_id"}});
+                close_socket(fd);
+                return;
+            }
+            json draft;
+            std::string err;
+            if (!td_.userbot_get_chat_draft(chat_id, draft, err)) {
+                send_json(fd, 400, {{"error", err}});
+            } else {
+                send_json(fd, 200, draft);
+            }
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/channel-browser/draft" && req.method == "POST") {
+            try {
+                json body = json::parse(req.body);
+                int64_t chat_id = body.value("chat_id", int64_t{0});
+                int64_t reply_to = body.value("reply_to_message_id", body.value("reply_to", int64_t{0}));
+                std::string text = body.value("text", "");
+                json ents = body.contains("entities") && body["entities"].is_array() ? body["entities"] : json::array();
+                std::string err;
+                if (!td_.userbot_set_chat_draft(chat_id, reply_to, text, ents, err)) {
+                    send_json(fd, 400, {{"error", err}});
+                } else {
                     send_json(fd, 200, {{"ok", true}});
                 }
             } catch (const std::exception& e) {
@@ -1400,7 +1441,8 @@ private:
                 std::string err;
                 int64_t ech_id = body.value("chat_id", int64_t{0});
                 int64_t em_id = body.value("message_id", int64_t{0});
-                if (!td_.userbot_edit_message(ech_id, em_id, body.value("text", ""), err)) {
+                json ents = body.contains("entities") && body["entities"].is_array() ? body["entities"] : json::array();
+                if (!td_.userbot_edit_message(ech_id, em_id, body.value("text", ""), err, ents)) {
                     send_json(fd, 400, {{"error", err}});
                 } else {
                     td_.invalidate_items_cache();

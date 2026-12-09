@@ -1490,6 +1490,8 @@ public:
                 }
                 std::string ferr;
                 auto fi = extract_file_info(m, ferr);
+                // Skip empty/unsupported/service phantom messages that have neither text nor media
+                if (trim_copy(text).empty() && !fi.has_value()) continue;
                 json item = {
                     {"message_id", msg_id},
                     {"chat_id", pos_id},
@@ -1692,7 +1694,126 @@ public:
         return json{{"@type", "formattedText"}, {"text", plain}, {"entities", entities}};
     }
 
-    bool userbot_send_message(int64_t chat_id, const std::string& text, int64_t reply_to, std::string& err) {
+    static json make_formatted_text(const std::string& text, const json& client_entities) {
+        if (client_entities.is_array() && !client_entities.empty()) {
+            json ents = json::array();
+            for (const auto& e : client_entities) {
+                if (!e.is_object()) continue;
+                int64_t off = e.value("offset", int64_t{-1});
+                int64_t len = e.value("length", int64_t{0});
+                if (off < 0 || len <= 0) continue;
+                std::string et = e.contains("type") && e["type"].is_object()
+                    ? e["type"].value("@type", "")
+                    : e.value("type", "");
+                if (et.empty()) continue;
+                json etype = {{"@type", et}};
+                if (et == "textEntityTypeTextUrl") {
+                    std::string u = e.contains("type") && e["type"].is_object() ? e["type"].value("url", "") : e.value("url", "");
+                    if (u.empty()) continue;
+                    etype["url"] = u;
+                } else if (et == "textEntityTypePreCode") {
+                    std::string lang = e.contains("type") && e["type"].is_object() ? e["type"].value("language", "") : e.value("language", "");
+                    if (!lang.empty()) etype["language"] = lang;
+                }
+                ents.push_back({{"@type", "textEntity"}, {"offset", off}, {"length", len}, {"type", etype}});
+            }
+            return json{{"@type", "formattedText"}, {"text", text}, {"entities", ents}};
+        }
+        return build_tdlib_formatted_text(text);
+    }
+
+    static json parse_draft_json(const json& dm) {
+        if (!dm.is_object() || dm.value("@type", "") != "draftMessage") {
+            return json{{"has_draft", false}, {"text", ""}, {"entities", json::array()}, {"reply_to_message_id", 0}, {"date", 0}};
+        }
+        int64_t reply_mid = 0;
+        if (dm.contains("reply_to") && dm["reply_to"].is_object()) {
+            int64_t rtd = dm["reply_to"].value("message_id", int64_t{0});
+            if (rtd > 0) reply_mid = rtd >> 20;
+        }
+        std::string text;
+        json entities = json::array();
+        const json* ft = nullptr;
+        if (dm.contains("content") && dm["content"].is_object() && dm["content"].contains("text") && dm["content"]["text"].is_object()) {
+            ft = &dm["content"]["text"];
+        } else if (dm.contains("input_message_text") && dm["input_message_text"].is_object() && dm["input_message_text"].contains("text") && dm["input_message_text"]["text"].is_object()) {
+            ft = &dm["input_message_text"]["text"];
+        }
+        if (ft) {
+            text = ft->value("text", "");
+            if (ft->contains("entities") && (*ft)["entities"].is_array()) {
+                for (const auto& e : (*ft)["entities"]) {
+                    if (!e.is_object() || !e.contains("type")) continue;
+                    std::string et = e["type"].value("@type", "");
+                    json ej = {{"offset", e.value("offset", 0)}, {"length", e.value("length", 0)}, {"type", et}};
+                    if (e["type"].contains("url")) ej["url"] = e["type"].value("url", "");
+                    if (e["type"].contains("language")) ej["language"] = e["type"].value("language", "");
+                    entities.push_back(std::move(ej));
+                }
+            }
+        }
+        bool has_d = (!text.empty() || reply_mid > 0);
+        return json{
+            {"has_draft", has_d},
+            {"text", text},
+            {"entities", entities},
+            {"reply_to_message_id", reply_mid},
+            {"date", dm.value("date", 0)}
+        };
+    }
+
+    bool userbot_get_chat_draft(int64_t chat_id, json& out_draft, std::string& err) {
+        int cid = browser_client_id();
+        if (cid < 0) { err = "TDLib client not connected"; return false; }
+        int64_t td_chat_id = resolve_td_chat_id(chat_id);
+        if (!is_chat_allowed_for_browser(td_chat_id)) { err = "chat_id not allowed"; return false; }
+        auto gc = send_sync(cid, {{"@type", "getChat"}, {"chat_id", td_chat_id}}, 5000);
+        if (!gc || gc->value("@type", "") != "chat") {
+            err = gc ? gc->value("message", "getChat failed") : "getChat timed out";
+            return false;
+        }
+        out_draft = gc->contains("draft_message") ? parse_draft_json((*gc)["draft_message"]) : parse_draft_json(json(nullptr));
+        out_draft["chat_id"] = to_positive_chat_id(td_chat_id);
+        return true;
+    }
+
+    bool userbot_set_chat_draft(int64_t chat_id, int64_t reply_to_mid, const std::string& text, const json& entities, std::string& err) {
+        if (!cfg_.userbot_mutate) { err = "mutations disabled"; return false; }
+        int cid = browser_client_id();
+        if (cid < 0) { err = "TDLib client not connected"; return false; }
+        int64_t td_chat_id = resolve_td_chat_id(chat_id);
+        if (!is_chat_allowed_for_browser(td_chat_id)) { err = "chat_id not allowed"; return false; }
+        json req = {
+            {"@type", "setChatDraftMessage"},
+            {"chat_id", td_chat_id}
+        };
+        if (trim_copy(text).empty() && reply_to_mid <= 0) {
+            req["draft_message"] = nullptr;
+        } else {
+            int64_t now_s = std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            json dm = {
+                {"@type", "draftMessage"},
+                {"date", static_cast<int32_t>(now_s)},
+                {"content", {
+                    {"@type", "draftMessageContentText"},
+                    {"text", make_formatted_text(text, entities)}
+                }}
+            };
+            if (reply_to_mid > 0) {
+                dm["reply_to"] = {{"@type", "inputMessageReplyToMessage"}, {"message_id", reply_to_mid << 20}};
+            }
+            req["draft_message"] = std::move(dm);
+        }
+        auto res = send_sync(cid, req, 5000);
+        if (!res || res->value("@type", "") == "error") {
+            err = res ? res->value("message", "setChatDraftMessage failed") : "setChatDraftMessage timed out";
+            return false;
+        }
+        return true;
+    }
+
+    bool userbot_send_message(int64_t chat_id, const std::string& text, int64_t reply_to, std::string& err, const json& entities = json::array()) {
         if (!cfg_.userbot_mutate) { err = "mutations disabled (set USERBOT_ENABLE_MUTATIONS=true)"; return false; }
         int cid = browser_client_id();
         if (cid < 0) { err = "TDLib client not connected"; return false; }
@@ -1703,7 +1824,7 @@ public:
             {"chat_id", td_chat_id},
             {"input_message_content", {
                 {"@type", "inputMessageText"},
-                {"text", build_tdlib_formatted_text(text)}
+                {"text", make_formatted_text(text, entities)}
             }}
         };
         if (reply_to > 0) {
@@ -1717,7 +1838,7 @@ public:
         return true;
     }
 
-    bool userbot_edit_message(int64_t chat_id, int64_t msg_id, const std::string& text, std::string& err) {
+    bool userbot_edit_message(int64_t chat_id, int64_t msg_id, const std::string& text, std::string& err, const json& entities = json::array()) {
         if (!cfg_.userbot_mutate) { err = "mutations disabled (set USERBOT_ENABLE_MUTATIONS=true)"; return false; }
         int cid = browser_client_id();
         if (cid < 0) { err = "TDLib client not connected"; return false; }
@@ -1728,7 +1849,7 @@ public:
             {"message_id", msg_id << 20},
             {"input_message_content", {
                 {"@type", "inputMessageText"},
-                {"text", build_tdlib_formatted_text(text)}
+                {"text", make_formatted_text(text, entities)}
             }}
         };
         auto res = send_sync(cid, req, 10000);
@@ -1829,6 +1950,7 @@ public:
                         }
                     }
                     if (text.empty() && !caption.empty()) text = caption;
+                    if (trim_copy(text).empty() && !has_media) continue;
                     std::string sender_name = "Member";
                     if (m.contains("sender_id") && m["sender_id"].is_object()) {
                         std::string st = m["sender_id"].value("@type", "");
@@ -1893,7 +2015,7 @@ public:
         return true;
     }
 
-    bool userbot_post_comment(int64_t chat_id, int64_t message_id, const std::string& text, std::string& err) {
+    bool userbot_post_comment(int64_t chat_id, int64_t message_id, const std::string& text, std::string& err, const json& entities = json::array()) {
         if (!cfg_.userbot_mutate) { err = "mutations disabled (set USERBOT_ENABLE_MUTATIONS=true)"; return false; }
         int cid = browser_client_id();
         if (cid < 0) { err = "TDLib client not connected"; return false; }
@@ -1918,7 +2040,7 @@ public:
             {"reply_to", {{"@type", "inputMessageReplyToMessage"}, {"message_id", reply_td_id}}},
             {"input_message_content", {
                 {"@type", "inputMessageText"},
-                {"text", build_tdlib_formatted_text(text)}
+                {"text", make_formatted_text(text, entities)}
             }}
         };
         auto res = send_sync(cid, req, 10000);
@@ -3243,6 +3365,15 @@ private:
                 std::string em = (msg.contains("error") && msg["error"].is_object()) ? msg["error"].value("message", "Send failed") : "Send failed";
                 handle_upload_send_result(old_mid, false, em);
                 hub_.log("ERROR", "TDLib updateMessageSendFailed (old_mid=" + std::to_string(old_mid) + "): " + em);
+            } else if (type == "updateChatDraftMessage") {
+                int64_t ch_id = msg.value("chat_id", int64_t{0});
+                json dm = msg.contains("draft_message") ? msg["draft_message"] : json(nullptr);
+                hub_.broadcast_event("tg_sync", {
+                    {"kind", "draft_updated"},
+                    {"chat_id", to_positive_chat_id(ch_id)},
+                    {"td_chat_id", ch_id},
+                    {"draft", parse_draft_json(dm)}
+                });
             } else if (type == "updateMessageContent" || type == "updateMessageEdited" ||
                        type == "updateDeleteMessages" || type == "updateMessageInteractionInfo" ||
                        type == "updateMessageIsPinned") {

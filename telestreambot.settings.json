@@ -2,7 +2,12 @@
   "bot_rate_burst": 10,
   "bot_rate_rps": 10.0,
   "channel_multi_upload_mode": "queue",
-  "channel_order": [],
+  "channel_order": [
+    "-1004",
+    "-1001",
+    "-1002",
+    "-1003"
+  ],
   "default_group_by": "date",
   "default_send_mode": "document",
   "default_sort_by": "date-desc",
@@ -27,7 +32,7 @@
     "filter_other": true,
     "filter_text": true,
     "search_query": "",
-    "selected_channel": "",
+    "selected_channel": "-1003",
     "win_h": 820,
     "win_maximized": false,
     "win_w": 1280,
