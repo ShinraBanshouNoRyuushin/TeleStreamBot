@@ -2536,39 +2536,84 @@ public:
         return to_lower_copy(name.substr(dot + 1));
     }
 
-    static json build_tdlib_upload_content(const UploadJob& snapshot, const std::string& abs_path) {
+    // TDLib 1.8.65+ (including v1.8.71) wraps InputFile inside inputPhoto / inputVideo / inputAudio /
+    // inputAnimation / inputDocument (verified directly against td/generate/scheme/td_api.tl).
+    // Setting legacy_unwrapped=true emits the pre-1.8.65 unwrapped schema as an automatic compatibility fallback.
+    static json build_tdlib_upload_content(const UploadJob& snapshot, const std::string& abs_path, bool legacy_unwrapped = false) {
         const std::string ext = ext_lower_of(snapshot.file_name);
         json file_obj = {{"@type", "inputFileLocal"}, {"path", abs_path}};
         json cap_obj = {{"@type", "formattedText"}, {"text", snapshot.caption}};
 
         if (snapshot.send_mode == "media") {
             if (ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "webp" || ext == "bmp") {
+                if (legacy_unwrapped) {
+                    return json{
+                        {"@type", "inputMessagePhoto"},
+                        {"photo", file_obj},
+                        {"caption", cap_obj}
+                    };
+                }
                 return json{
                     {"@type", "inputMessagePhoto"},
-                    {"photo", file_obj},
+                    {"photo", {{"@type", "inputPhoto"}, {"photo", file_obj}}},
+                    {"caption", cap_obj}
+                };
+            }
+            if (ext == "gif") {
+                if (legacy_unwrapped) {
+                    return json{
+                        {"@type", "inputMessageAnimation"},
+                        {"animation", file_obj},
+                        {"caption", cap_obj}
+                    };
+                }
+                return json{
+                    {"@type", "inputMessageAnimation"},
+                    {"animation", {{"@type", "inputAnimation"}, {"animation", file_obj}}},
                     {"caption", cap_obj}
                 };
             }
             if (ext == "mp4" || ext == "mkv" || ext == "mov" || ext == "webm" || ext == "avi" || ext == "m4v") {
+                if (legacy_unwrapped) {
+                    return json{
+                        {"@type", "inputMessageVideo"},
+                        {"video", file_obj},
+                        {"caption", cap_obj},
+                        {"supports_streaming", true}
+                    };
+                }
                 return json{
                     {"@type", "inputMessageVideo"},
-                    {"video", file_obj},
-                    {"caption", cap_obj},
-                    {"supports_streaming", true}
+                    {"video", {{"@type", "inputVideo"}, {"video", file_obj}, {"supports_streaming", true}}},
+                    {"caption", cap_obj}
                 };
             }
             if (ext == "mp3" || ext == "flac" || ext == "ogg" || ext == "wav" || ext == "m4a" || ext == "aac" || ext == "opus") {
+                if (legacy_unwrapped) {
+                    return json{
+                        {"@type", "inputMessageAudio"},
+                        {"audio", file_obj},
+                        {"caption", cap_obj}
+                    };
+                }
                 return json{
                     {"@type", "inputMessageAudio"},
-                    {"audio", file_obj},
+                    {"audio", {{"@type", "inputAudio"}, {"audio", file_obj}}},
                     {"caption", cap_obj}
                 };
             }
         }
         // Default / non-media extensions (.txt, .apk, .pdf, .zip, etc.) ALWAYS use inputMessageDocument
+        if (legacy_unwrapped) {
+            return json{
+                {"@type", "inputMessageDocument"},
+                {"document", file_obj},
+                {"caption", cap_obj}
+            };
+        }
         return json{
             {"@type", "inputMessageDocument"},
-            {"document", file_obj},
+            {"document", {{"@type", "inputDocument"}, {"document", file_obj}, {"disable_content_type_detection", false}}},
             {"caption", cap_obj}
         };
     }
@@ -2677,19 +2722,30 @@ public:
                 // Ensure chat is loaded in TDLib cache before sendMessage
                 send_sync(cid, {{"@type", "getChat"}, {"chat_id", snapshot.td_chat_id}}, 5000);
 
-                json content = build_tdlib_upload_content(snapshot, abs_path);
-                json send_req = {
-                    {"@type", "sendMessage"},
-                    {"chat_id", snapshot.td_chat_id},
-                    {"input_message_content", content}
-                };
-                if (snapshot.reply_to_message_id > 0) {
-                    send_req["reply_to"] = {
-                        {"@type", "inputMessageReplyToMessage"},
-                        {"message_id", snapshot.reply_to_message_id << 20}
+                auto make_send_req = [&](bool legacy_unwrapped) {
+                    json req = {
+                        {"@type", "sendMessage"},
+                        {"chat_id", snapshot.td_chat_id},
+                        {"input_message_content", build_tdlib_upload_content(snapshot, abs_path, legacy_unwrapped)}
                     };
+                    if (snapshot.reply_to_message_id > 0) {
+                        req["reply_to"] = {
+                            {"@type", "inputMessageReplyToMessage"},
+                            {"message_id", snapshot.reply_to_message_id << 20}
+                        };
+                    }
+                    return req;
+                };
+                auto res = send_sync(cid, make_send_req(false), 20000);
+                if (res && res->value("@type", "") == "error") {
+                    std::string em = res->value("message", "");
+                    if (em.find("InputFile is not specified") != std::string::npos ||
+                        em.find("Unexpected type") != std::string::npos ||
+                        em.find("Failed to parse") != std::string::npos) {
+                        hub_.log("INFO", "Upload #" + std::to_string(snapshot.seq) + ": retrying with legacy pre-1.8.65 TDLib InputFile schema");
+                        res = send_sync(cid, make_send_req(true), 20000);
+                    }
                 }
-                auto res = send_sync(cid, send_req, 20000);
                 if (!res || res->value("@type", "") == "error") {
                     std::string e = res ? res->value("message", "sendMessage failed") : "sendMessage timed out";
                     schedule_retry_or_fail(e);
