@@ -141,7 +141,7 @@ private:
     }
 
     static void pipe_one_way(sock_t src, sock_t dst, std::atomic<uint64_t>* counter) {
-        std::vector<uint8_t> buf(32768);
+        std::vector<uint8_t> buf(65536);
         while (true) {
             int r = ::recv(src, reinterpret_cast<char*>(buf.data()), static_cast<int>(buf.size()), 0);
             if (r <= 0) break;
@@ -278,6 +278,13 @@ private:
             log_cb("TRACE", "[adapter_proxy] Routed TCP -> " + target_host + ":" + std::to_string(target_port) +
                             " via adapter '" + iface_copy.name + "' (" + iface_copy.ipv4 + ", bound=" + (bound ? "true" : "false") + ")");
         }
+
+        int nodelay = 1;
+        int sock_buf = 262144;
+        setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
+        setsockopt(rfd, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
+        setsockopt(cfd, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&sock_buf), sizeof(sock_buf));
+        setsockopt(rfd, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&sock_buf), sizeof(sock_buf));
 
         uint8_t ok[10] = {0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0};
         if (!send_all(cfd, ok, 10)) {

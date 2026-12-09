@@ -16,7 +16,7 @@ namespace tsb {
 
 using json = nlohmann::json;
 
-inline constexpr const char* kVersionString = "4.31.0-cpp23-tdlib";
+inline constexpr const char* kVersionString = "4.32.0-cpp23-tdlib";
 inline constexpr const char* kRuntimeSettingsFile = "telestreambot.settings.json";
 
 inline std::string trim_copy(std::string s) {
@@ -199,7 +199,15 @@ struct RuntimeSettings {
         userbot_allowed_chats = normalize_allowed_chats_csv(userbot_allowed_chats);
 
         std::string um = to_lower_copy(trim_copy(channel_multi_upload_mode));
-        if (um == "parallel4" || um == "parallel-4") {
+        if (um == "parallel8" || um == "parallel-8") {
+            channel_multi_upload_mode = "parallel8";
+        } else if (um == "parallel7" || um == "parallel-7") {
+            channel_multi_upload_mode = "parallel7";
+        } else if (um == "parallel6" || um == "parallel-6") {
+            channel_multi_upload_mode = "parallel6";
+        } else if (um == "parallel5" || um == "parallel-5") {
+            channel_multi_upload_mode = "parallel5";
+        } else if (um == "parallel4" || um == "parallel-4") {
             channel_multi_upload_mode = "parallel4";
         } else if (um == "parallel3" || um == "parallel-3") {
             channel_multi_upload_mode = "parallel3";
@@ -241,6 +249,10 @@ struct RuntimeSettings {
     }
 
     int effective_concurrent_uploads() const {
+        if (channel_multi_upload_mode == "parallel8") return 8;
+        if (channel_multi_upload_mode == "parallel7") return 7;
+        if (channel_multi_upload_mode == "parallel6") return 6;
+        if (channel_multi_upload_mode == "parallel5") return 5;
         if (channel_multi_upload_mode == "parallel4") return 4;
         if (channel_multi_upload_mode == "parallel3") return 3;
         if (channel_multi_upload_mode == "parallel2") return 2;

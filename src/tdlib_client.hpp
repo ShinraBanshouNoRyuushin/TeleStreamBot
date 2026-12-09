@@ -269,6 +269,7 @@ struct UploadJob {
     int retry_count = 0;
     int64_t next_retry_at = 0;
     int retry_interval_sec = 15;
+    std::string batch_id;
     std::string group_id;
     int group_index = 0;
     int group_total = 0;
@@ -304,6 +305,7 @@ struct UploadJob {
             {"retry_count", retry_count},
             {"next_retry_at", next_retry_at},
             {"retry_interval_sec", retry_interval_sec},
+            {"batch_id", batch_id.empty() ? group_id : batch_id},
             {"group_id", group_id},
             {"group_index", group_index},
             {"group_total", group_total},
@@ -2959,10 +2961,10 @@ public:
 
         auto rs = cfg_.get_runtime();
         int64_t chunk_sz = static_cast<int64_t>(normalize_chunk_size_kb(rs.stream_chunk_size_kb)) * 1024;
-        int64_t prefetch_mult = std::clamp(rs.stream_prefetch_chunks, 2, 8);
-        int64_t max_cache_sec = std::clamp(rs.stream_max_cache_seconds, 10, 3600);
-        int64_t time_cap_bytes = std::clamp(max_cache_sec * int64_t{256 * 1024}, int64_t{2 * 1024 * 1024}, int64_t{12 * 1024 * 1024});
-        int64_t lookahead_sz = std::min(std::clamp(chunk_sz * prefetch_mult, int64_t{2 * 1024 * 1024}, int64_t{8 * 1024 * 1024}), time_cap_bytes);
+        int64_t prefetch_mult = std::clamp(rs.stream_prefetch_chunks, 4, 16);
+        // Continuous sliding lookahead window (8-32 MB) so TDLib keeps parallel CDN connections saturated
+        int64_t lookahead_sz = std::clamp(chunk_sz * std::max<int64_t>(prefetch_mult, 8),
+                                          int64_t{8 * 1024 * 1024}, int64_t{32 * 1024 * 1024});
 
         struct StreamTrackGuard {
             TdEngine* self;
@@ -3039,82 +3041,114 @@ public:
         hub_.io_trace("STREAM", "stream_start", fi->file_name, (end - start + 1),
                       {{"chat_id", chat_id}, {"message_id", message_id}, {"file_id", fi->td_file_id}, {"start", start}, {"end", end}});
 
+        int64_t active_win_end = -1;
+        int64_t bytes_sent = 0;
+        std::string end_reason = "eof";
+
+        auto ensure_sliding_window = [&](int64_t from_pos, bool force_nudge) {
+            if (cancelled.load(std::memory_order_relaxed) || from_pos > end) return;
+            int64_t remaining = (end - from_pos) + 1;
+            int64_t win = std::min(lookahead_sz, remaining);
+            int64_t desired_end = from_pos + win;
+            if (!force_nudge && active_win_end >= from_pos + std::min<int64_t>(lookahead_sz / 2, remaining)) {
+                return;
+            }
+            std::lock_guard<std::mutex> file_lk(*file_mu);
+            if (cancelled.load(std::memory_order_relaxed)) return;
+            auto dl = send_sync(cid, {
+                {"@type", "downloadFile"},
+                {"file_id", fi->td_file_id},
+                {"priority", 32},
+                {"offset", from_pos},
+                {"limit", win},
+                {"synchronous", false}
+            }, 4000, &cancelled);
+            if (dl && dl->value("@type", "") == "file" && dl->contains("local")) {
+                std::string lp = (*dl)["local"].value("path", "");
+                if (!lp.empty()) cached_local_path = lp;
+            }
+            active_win_end = desired_end;
+        };
+
+        auto emit_stream_end = [&]() {
+            hub_.io_trace("STREAM", "stream_end", fi->file_name, bytes_sent,
+                          {{"chat_id", chat_id}, {"message_id", message_id}, {"file_id", fi->td_file_id},
+                           {"start", start}, {"end", end}, {"final_pos", pos}, {"reason", end_reason}});
+        };
+
+        constexpr int64_t kMinServeBytes = 65536; // Serve immediately once >= 64 KB is ready
+
         while (pos <= end && !cancelled.load(std::memory_order_relaxed)) {
-            int64_t lim = std::min(chunk_sz, (end - pos) + 1);
-            std::string chunk_buf;
-            bool ok = false;
+            int64_t remaining = (end - pos) + 1;
+            int64_t lim = std::min(chunk_sz, remaining);
+            int64_t min_needed = std::min(kMinServeBytes, remaining);
 
-            // Fast lock-free path: if TDLib already has this prefix cached locally (e.g., from lookahead or prior request)
-            int64_t ready_fast = get_prefix_ready(pos);
-            if (ready_fast >= lim || (ready_fast > 0 && pos + ready_fast > end)) {
-                int64_t to_read = std::min(lim, ready_fast);
-                ok = read_chunk_bytes(pos, to_read, chunk_buf);
-            }
+            // Keep TDLib's large sliding lookahead window continuously fed without ever shrinking it to 1 MB
+            ensure_sliding_window(pos, false);
 
-            // Serialized per-file_id download path: prevents concurrent Range requests (e.g. MP4 header + moov atom)
-            // from overwriting each other's active TDLib downloadFile(offset, limit) window.
-            if (!ok && !cancelled.load(std::memory_order_relaxed)) {
-                std::unique_lock<std::mutex> file_lk(*file_mu);
-                if (cancelled.load(std::memory_order_relaxed)) return false;
-
-                // Re-check prefix inside lock in case another waiter or lookahead already fetched it
-                int64_t ready_locked = get_prefix_ready(pos);
-                if (ready_locked >= lim || (ready_locked > 0 && pos + ready_locked > end)) {
-                    ok = read_chunk_bytes(pos, std::min(lim, ready_locked), chunk_buf);
-                }
-
-                if (!ok) {
-                    for (int attempt = 0; attempt < 2 && !cancelled.load(std::memory_order_relaxed); ++attempt) {
-                        auto dl = send_sync(cid, {
-                            {"@type", "downloadFile"},
-                            {"file_id", fi->td_file_id},
-                            {"priority", 32},
-                            {"offset", pos},
-                            {"limit", lim},
-                            {"synchronous", true}
-                        }, 25000, &cancelled);
-                        if (dl && dl->value("@type", "") == "file") {
-                            if (dl->contains("local")) {
-                                std::string lp = (*dl)["local"].value("path", "");
-                                if (!lp.empty()) cached_local_path = lp;
-                            }
-                            if (read_chunk_bytes(pos, lim, chunk_buf)) {
-                                ok = true;
-                                break;
-                            }
-                        }
-                        std::this_thread::sleep_for(std::chrono::milliseconds(150 * (attempt + 1)));
+            int64_t ready = get_prefix_ready(pos);
+            if (ready < min_needed && !cancelled.load(std::memory_order_relaxed)) {
+                // Wait smoothly for the active sliding window to deliver >= 64 KB (up to 35s stall tolerance)
+                auto wait_t0 = std::chrono::steady_clock::now();
+                auto last_nudge = wait_t0;
+                while (ready < min_needed && !cancelled.load(std::memory_order_relaxed)) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+                    ready = get_prefix_ready(pos);
+                    if (ready >= min_needed) break;
+                    auto now_tp = std::chrono::steady_clock::now();
+                    auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now_tp - wait_t0).count();
+                    if (elapsed_ms >= 35000) {
+                        end_reason = "stall_timeout";
+                        break;
+                    }
+                    if (std::chrono::duration_cast<std::chrono::milliseconds>(now_tp - last_nudge).count() >= 8000) {
+                        ensure_sliding_window(pos, true);
+                        last_nudge = now_tp;
                     }
                 }
-
-                // Trigger non-blocking lookahead for the next sequential window while we still own the lock
-                if (ok && !cancelled.load(std::memory_order_relaxed)) {
-                    int64_t next_pos = pos + static_cast<int64_t>(chunk_buf.size());
-                    if (next_pos <= end) {
-                        int64_t next_ready = get_prefix_ready(next_pos);
-                        if (next_ready < chunk_sz) {
-                            int64_t next_win = std::min(lookahead_sz, (end - next_pos) + 1);
-                            send_sync(cid, {
-                                {"@type", "downloadFile"},
-                                {"file_id", fi->td_file_id},
-                                {"priority", 16},
-                                {"offset", next_pos},
-                                {"limit", next_win},
-                                {"synchronous", false}
-                            }, 2500, &cancelled);
-                        }
-                    }
-                }
-                // file_lk unlocks here BEFORE sink() so socket backpressure never blocks other Range requests!
             }
 
-            if (!ok || chunk_buf.empty()) {
-                err = "browser stream chunk failed";
+            if (cancelled.load(std::memory_order_relaxed)) {
+                end_reason = "cancelled";
+                emit_stream_end();
                 return false;
             }
-            if (!sink(chunk_buf.data(), chunk_buf.size())) return false;
+            if (ready <= 0) {
+                err = "browser stream stalled waiting for TDLib download";
+                if (end_reason == "eof") end_reason = "stall_timeout";
+                emit_stream_end();
+                return false;
+            }
+
+            int64_t to_read = std::min(lim, ready);
+            std::string chunk_buf;
+            bool ok = read_chunk_bytes(pos, to_read, chunk_buf);
+            if (!ok || chunk_buf.empty()) {
+                // Refresh cached_local_path once via getFile in case TDLib finalized/moved the partial file
+                auto gf = send_sync(cid, {{"@type", "getFile"}, {"file_id", fi->td_file_id}}, 4000, &cancelled);
+                if (gf && gf->value("@type", "") == "file" && gf->contains("local")) {
+                    std::string lp = (*gf)["local"].value("path", "");
+                    if (!lp.empty()) cached_local_path = lp;
+                }
+                ok = read_chunk_bytes(pos, to_read, chunk_buf);
+            }
+            if (!ok || chunk_buf.empty()) {
+                err = "browser stream chunk read failed";
+                end_reason = "read_error";
+                emit_stream_end();
+                return false;
+            }
+
+            if (!sink(chunk_buf.data(), chunk_buf.size())) {
+                end_reason = "client_closed";
+                emit_stream_end();
+                return false;
+            }
             pos += static_cast<int64_t>(chunk_buf.size());
+            bytes_sent += static_cast<int64_t>(chunk_buf.size());
         }
+        if (cancelled.load(std::memory_order_relaxed)) end_reason = "cancelled";
+        emit_stream_end();
         return true;
     }
 
@@ -3427,6 +3461,7 @@ public:
             job.progress_pct = 0.0;
             job.status = "queued";
             job.group_id = group_id.empty() ? ("grp_" + std::to_string(++upload_group_seq_)) : group_id;
+            job.batch_id = job.group_id;
             job.group_index = group_index;
             job.group_total = group_total > 0 ? group_total : 1;
             job.group_media = group_media;
@@ -3502,6 +3537,7 @@ public:
             std::chrono::system_clock::now().time_since_epoch()).count();
         {
             std::lock_guard<std::mutex> lk(uploads_mu_);
+            const std::string bid = "batch_" + std::to_string(++upload_batch_seq_);
             for (size_t start = 0; start < valid.size(); start += kMaxAlbum) {
                 size_t end = std::min(valid.size(), start + kMaxAlbum);
                 size_t chunk_len = end - start;
@@ -3511,11 +3547,12 @@ public:
                     if (valid[i].send_mode == "media") has_media = true; else has_doc = true;
                 }
                 bool force_doc = (has_doc && has_media);
-                std::string gid = (chunk_len >= 2) ? ("grp_" + std::to_string(++upload_group_seq_)) : "";
+                std::string gid = (chunk_len >= 2) ? ("grp_" + std::to_string(++upload_group_seq_)) : ("sgl_" + std::to_string(++upload_group_seq_));
                 for (size_t i = start; i < end; ++i) {
                     UploadJob job;
                     uint64_t seq = ++upload_seq_;
                     job.seq = seq;
+                    job.batch_id = bid;
                     job.id = "up_" + std::to_string(seq);
                     job.chat_id = pos_id;
                     job.td_chat_id = td_chat_id;
@@ -3665,6 +3702,41 @@ public:
 
     // Point 2: Group-aware Clear Done — NEVER remove done items of a group still uploading/queued/retrying/failed;
     // ONLY remove single done items, cancelled items, or groups where ALL members are finished!
+    void force_clear_all_uploads() {
+        upload_cancel_gen_.fetch_add(1);
+        int cid = browser_client_id();
+        std::vector<int> files_to_cancel;
+        std::vector<std::pair<int64_t, int64_t>> msgs_to_delete;
+        std::vector<std::string> temp_files;
+        size_t cleared_count = 0;
+        {
+            std::lock_guard<std::mutex> lk(uploads_mu_);
+            cleared_count = upload_jobs_.size();
+            for (const auto& j : upload_jobs_) {
+                if (j.status == "uploading" || j.status == "queued" || j.status == "retrying") {
+                    if (j.td_file_id > 0) files_to_cancel.push_back(j.td_file_id);
+                    if (j.td_message_id > 0 && j.td_chat_id != 0) msgs_to_delete.push_back({j.td_chat_id, j.td_message_id});
+                    if (j.is_staged_temp && !j.local_path.empty()) temp_files.push_back(j.local_path);
+                }
+            }
+            upload_jobs_.clear();
+        }
+        if (cid >= 0 && lib_.is_loaded()) {
+            for (int fid : files_to_cancel) {
+                lib_.send(cid, json{{"@type", "cancelPreliminaryUploadFile"}, {"file_id", fid}}.dump());
+                lib_.send(cid, json{{"@type", "deleteFile"}, {"file_id", fid}}.dump());
+            }
+            for (const auto& cm : msgs_to_delete) {
+                lib_.send(cid, json{{"@type", "deleteMessages"}, {"chat_id", cm.first}, {"message_ids", json::array({cm.second})}, {"revoke", true}}.dump());
+            }
+        }
+        for (const auto& tf : temp_files) remove_file_with_retry(utf8_to_fs_path(tf));
+        hub_.io_trace("UPLOAD", "uploads_force_cleared", "all", static_cast<int64_t>(cleared_count),
+                      {{"cancelled_files", files_to_cancel.size()}, {"deleted_msgs", msgs_to_delete.size()}});
+        hub_.log("INFO", "Force-cancelled and cleared entire upload queue (" + std::to_string(cleared_count) + " item(s)).");
+        broadcast_upload_sync(true);
+    }
+
     void clear_finished_uploads() {
         {
             std::lock_guard<std::mutex> lk(uploads_mu_);
@@ -3733,11 +3805,46 @@ public:
         int64_t now = std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
 
+        // Auto-detect adapter DHCP IPv4 changes (e.g. APIPA 169.254.x.x -> 10.x.x.x on Phone USB Tethering)
+        {
+            static std::atomic<int64_t> last_iface_check_sec{0};
+            int64_t prev_chk = last_iface_check_sec.load(std::memory_order_relaxed);
+            if ((now - prev_chk) >= 10) {
+                last_iface_check_sec.store(now, std::memory_order_relaxed);
+                auto scanned = scan_network_interfaces();
+                bool need_rebind = false;
+                auto check_px = [&](const LocalAdapterSocks5Proxy& px) {
+                    if (!px.is_running()) return;
+                    auto bi = px.bound_interface();
+                    for (const auto& cur : scanned) {
+                        if ((cur.id == bi.id || cur.name == bi.name) && !cur.ipv4.empty() && cur.ipv4 != bi.ipv4) {
+                            if (cur.ipv4.rfind("169.254.", 0) != 0) {
+                                hub_.log("INFO", "Adapter IP Monitor: '" + bi.name + "' IPv4 changed " + bi.ipv4 + " -> " + cur.ipv4 + "; auto-rebinding SOCKS5 relay.");
+                                need_rebind = true;
+                            }
+                            break;
+                        }
+                    }
+                };
+                check_px(download_proxy_);
+                check_px(upload_proxy_);
+                check_px(general_proxy_);
+                if (need_rebind) {
+                    apply_network_adapter_routing();
+                }
+            }
+        }
+
         std::vector<std::pair<int, std::string>> to_evict;
+        bool any_active_stream = false;
         {
             std::lock_guard<std::mutex> lk(stream_cache_mu_);
             for (auto it = stream_cache_map_.begin(); it != stream_cache_map_.end(); ) {
-                if (it->second.active_readers <= 0 && (now - it->second.last_access_sec) >= max_sec) {
+                if (it->second.active_readers > 0) {
+                    any_active_stream = true;
+                    it->second.last_access_sec = now;
+                    ++it;
+                } else if ((now - it->second.last_access_sec) >= max_sec) {
                     to_evict.emplace_back(it->first, it->second.file_name);
                     it = stream_cache_map_.erase(it);
                 } else {
@@ -3749,9 +3856,10 @@ public:
             send_sync(cid, {{"@type", "deleteFile"}, {"file_id", fid}}, 4000);
             hub_.log("INFO", "Stream Cache Evictor: deleted expired cache for " + fname + " (file_id=" + std::to_string(fid) + ", max_age=" + std::to_string(max_sec) + "s)");
         }
+        // NEVER run TDLib optimizeStorage while any video stream is actively playing (prevents 60s mid-playback eviction stalls!)
         int64_t last_opt = last_storage_opt_sec_.load(std::memory_order_relaxed);
         int opt_iv = std::max(15, max_sec / 2);
-        if ((now - last_opt) >= opt_iv) {
+        if (!any_active_stream && (now - last_opt) >= opt_iv) {
             last_storage_opt_sec_.store(now, std::memory_order_relaxed);
             send_sync(cid, {
                 {"@type", "optimizeStorage"},
@@ -4190,86 +4298,93 @@ public:
             send_sync(cid, {{"@type", "getMessage"}, {"chat_id", td_chat_id}, {"message_id", rtd}}, 3000);
         }
 
-        // v4.30.0 Item 6 Fix: True simultaneous multi-file upload inside albums via TDLib preliminaryUploadFile!
+        // v4.32.0 Point 2 & 3 Fix: Strict FIFO Simultaneous Multi-File Upload (1..8 slots, zero scrambling!)
+        // Launches preliminaryUploadFile deterministically in exact index order (0, 1, 2, ...) with strictly
+        // descending TDLib priorities (32, 31, 30, ...) so Item 1..N ALWAYS upload in exact queue order!
+        const uint64_t my_cancel_gen = upload_cancel_gen_.load();
         {
             auto rs_grp = cfg_.get_runtime();
             int grp_conc = std::clamp(rs_grp.effective_concurrent_uploads(), 1, 8);
-            if (grp_conc >= 2 && group_snaps.size() >= 2) {
-                std::atomic<size_t> next_idx{0};
-                std::atomic<bool> pre_aborted{false};
-                int num_workers = std::min<int>(grp_conc, static_cast<int>(group_snaps.size()));
-                std::vector<std::thread> workers;
-                workers.reserve(num_workers);
-                for (int w = 0; w < num_workers; ++w) {
-                    workers.emplace_back([&]() {
-                        while (!pre_aborted.load()) {
-                            size_t idx = next_idx.fetch_add(1);
-                            if (idx >= group_snaps.size()) break;
-                            const auto& item = group_snaps[idx];
-                            std::string ftype = "fileTypeDocument";
-                            if (item.send_mode == "media") {
-                                std::string ext = ext_lower_of(item.file_name);
-                                if (ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "webp" || ext == "bmp")
-                                    ftype = "fileTypePhoto";
-                                else
-                                    ftype = "fileTypeVideo";
-                            }
-                            auto t_pre0 = std::chrono::steady_clock::now();
-                            json pre_req = {
-                                {"@type", "preliminaryUploadFile"},
-                                {"file", {{"@type", "inputFileLocal"}, {"path", abs_paths[idx]}}},
-                                {"file_type", {{"@type", ftype}}},
-                                {"priority", 32}
-                            };
-                            auto pre_res = send_sync(cid, pre_req, 15000);
-                            auto pre_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t_pre0).count();
-                            hub_.io_trace("UPLOAD", "tdlib_pre_upload", item.file_name, item.total_bytes,
-                                          {{"worker", w}, {"idx", idx}, {"grp_conc", grp_conc}, {"duration_ms", pre_ms},
-                                           {"td_type", pre_res ? pre_res->value("@type", "") : "timeout"},
-                                           {"td_error", (pre_res && pre_res->value("@type", "") == "error") ? pre_res->value("message", "") : ""}});
-                            if (!pre_res || pre_res->value("@type", "") != "file") {
-                                break;
-                            }
-                            int pfid = pre_res->value("id", 0);
-                            if (pfid <= 0) break;
-                            {
-                                std::lock_guard<std::mutex> lk(uploads_mu_);
-                                for (auto& j : upload_jobs_) {
-                                    if (j.id == item.id) {
-                                        j.td_file_id = pfid;
-                                        break;
-                                    }
-                                }
-                            }
-                            bool already_up = pre_res->contains("remote") && (*pre_res)["remote"].is_object() &&
-                                              (*pre_res)["remote"].value("is_uploading_completed", false);
-                            if (already_up) continue;
-                            for (int wt = 0; wt < 7200; ++wt) {
-                                bool done_or_cancelled = false;
-                                {
-                                    std::lock_guard<std::mutex> lk(uploads_mu_);
-                                    for (const auto& j : upload_jobs_) {
-                                        if (j.id == item.id) {
-                                            if (j.status != "uploading") {
-                                                done_or_cancelled = true;
-                                                pre_aborted.store(true);
-                                            } else if (j.progress_pct >= 99.0 && j.uploaded_bytes >= j.total_bytes && j.total_bytes > 0) {
-                                                done_or_cancelled = true;
-                                            }
-                                            break;
-                                        }
-                                    }
-                                }
-                                if (done_or_cancelled || pre_aborted.load()) break;
-                                std::this_thread::sleep_for(std::chrono::milliseconds(250));
-                            }
+            if (grp_conc >= 1 && group_snaps.size() >= 2) {
+                size_t next_idx = 0;
+                std::vector<size_t> active_indices;
+                bool pre_aborted = false;
+                bool pre_failed = false;
+
+                auto start_one_fifo = [&](size_t idx) -> bool {
+                    const auto& item = group_snaps[idx];
+                    std::string ftype = "fileTypeDocument";
+                    if (item.send_mode == "media") {
+                        std::string ext = ext_lower_of(item.file_name);
+                        if (ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "webp" || ext == "bmp")
+                            ftype = "fileTypePhoto";
+                        else
+                            ftype = "fileTypeVideo";
+                    }
+                    int prio = std::max(1, 32 - static_cast<int>(idx));
+                    auto t_pre0 = std::chrono::steady_clock::now();
+                    json pre_req = {
+                        {"@type", "preliminaryUploadFile"},
+                        {"file", {{"@type", "inputFileLocal"}, {"path", abs_paths[idx]}}},
+                        {"file_type", {{"@type", ftype}}},
+                        {"priority", prio}
+                    };
+                    auto pre_res = send_sync(cid, pre_req, 15000);
+                    auto pre_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t_pre0).count();
+                    hub_.io_trace("UPLOAD", "tdlib_pre_upload", item.file_name, item.total_bytes,
+                                  {{"fifo_idx", idx}, {"priority", prio}, {"grp_conc", grp_conc}, {"duration_ms", pre_ms},
+                                   {"td_type", pre_res ? pre_res->value("@type", "") : "timeout"},
+                                   {"td_error", (pre_res && pre_res->value("@type", "") == "error") ? pre_res->value("message", "") : ""}});
+                    if (!pre_res || pre_res->value("@type", "") != "file") return false;
+                    int pfid = pre_res->value("id", 0);
+                    if (pfid <= 0) return false;
+                    {
+                        std::lock_guard<std::mutex> lk(uploads_mu_);
+                        for (auto& j : upload_jobs_) {
+                            if (j.id == item.id) { j.td_file_id = pfid; break; }
                         }
-                    });
+                    }
+                    bool already_up = pre_res->contains("remote") && (*pre_res)["remote"].is_object() &&
+                                      (*pre_res)["remote"].value("is_uploading_completed", false);
+                    if (!already_up) active_indices.push_back(idx);
+                    return true;
+                };
+
+                while (!pre_aborted && !pre_failed && (next_idx < group_snaps.size() || !active_indices.empty())) {
+                    if (upload_cancel_gen_.load() != my_cancel_gen) { pre_aborted = true; break; }
+                    // Fill up to grp_conc active slots in STRICT FIFO order (0, 1, 2, ...)
+                    while (static_cast<int>(active_indices.size()) < grp_conc && next_idx < group_snaps.size()) {
+                        if (upload_cancel_gen_.load() != my_cancel_gen) { pre_aborted = true; break; }
+                        if (!start_one_fifo(next_idx)) { pre_failed = true; break; }
+                        next_idx++;
+                    }
+                    if (pre_aborted || pre_failed || active_indices.empty()) break;
+
+                    // Poll active slots every 200ms and retire completed ones
+                    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                    std::vector<size_t> still_active;
+                    {
+                        std::lock_guard<std::mutex> lk(uploads_mu_);
+                        for (size_t aidx : active_indices) {
+                            const auto& aid = group_snaps[aidx].id;
+                            bool found = false;
+                            for (const auto& j : upload_jobs_) {
+                                if (j.id == aid) {
+                                    found = true;
+                                    if (j.status != "uploading") {
+                                        pre_aborted = true;
+                                    } else if (!(j.progress_pct >= 99.0 && j.uploaded_bytes >= j.total_bytes && j.total_bytes > 0)) {
+                                        still_active.push_back(aidx);
+                                    }
+                                    break;
+                                }
+                            }
+                            if (!found) pre_aborted = true;
+                        }
+                    }
+                    active_indices = std::move(still_active);
                 }
-                for (auto& th : workers) {
-                    if (th.joinable()) th.join();
-                }
-                if (pre_aborted.load()) return;
+                if (pre_aborted || upload_cancel_gen_.load() != my_cancel_gen) return;
             }
         }
 
@@ -4405,6 +4520,15 @@ public:
                     int avail = max_slots - active_upload_slots_.load();
                     std::unordered_set<std::string> seen_groups;
 
+                    // v4.32.0 Point 2 Fix: STRICT FIFO QUEUE ORDER — never scramble across groups or jump ahead!
+                    // If an album chunk is currently active, wait for it to finish before launching the next chunk.
+                    bool any_group_active = false;
+                    for (const auto& j : upload_jobs_) {
+                        if (j.status == "uploading" && !j.group_id.empty() && j.group_media && j.group_total >= 2) {
+                            any_group_active = true;
+                            break;
+                        }
+                    }
                     for (auto& j : upload_jobs_) {
                         bool is_ready = (j.status == "queued") || (j.status == "retrying" && now >= j.next_retry_at);
                         if (j.status == "retrying" && now < j.next_retry_at) {
@@ -4416,9 +4540,12 @@ public:
                         if (avail <= 0) break;
 
                         if (!j.group_id.empty() && j.group_media && j.group_total >= 2) {
+                            // Strictly ONE album chunk at a time so Chunk 1 (Items 1..10) finishes before Chunk 2 (Items 11..15)
+                            if (any_group_active || active_upload_slots_.load() > 0 || !groups_to_launch.empty() || !single_to_launch.empty()) {
+                                break;
+                            }
                             if (seen_groups.count(j.group_id)) continue;
                             seen_groups.insert(j.group_id);
-                            // Check if all group_total items arrived (for multipart fallback, wait up to 3s)
                             std::vector<UploadJob*> members;
                             bool any_active = false;
                             int64_t newest_ts = 0;
@@ -4431,9 +4558,9 @@ public:
                                     }
                                 }
                             }
-                            if (any_active) continue;
+                            if (any_active) break;
                             if (j.group_total > 1 && static_cast<int>(members.size()) < j.group_total && (now - newest_ts) < 3) {
-                                continue; // Wait briefly for remaining multipart members
+                                break;
                             }
                             std::sort(members.begin(), members.end(), [](const UploadJob* a, const UploadJob* b) {
                                 return a->group_index < b->group_index || (a->group_index == b->group_index && a->seq < b->seq);
@@ -4446,9 +4573,11 @@ public:
                             }
                             if (!snaps.empty()) {
                                 groups_to_launch.push_back(std::move(snaps));
-                                avail -= 1;
+                                any_group_active = true;
+                                break;
                             }
                         } else {
+                            if (any_group_active || !groups_to_launch.empty()) break;
                             j.status = "uploading";
                             j.retry_interval_sec = retry_iv;
                             single_to_launch.push_back(j);
@@ -4960,6 +5089,8 @@ private:
     std::vector<UploadJob> upload_jobs_;
     uint64_t upload_seq_ = 0;
     uint64_t upload_group_seq_ = 0;
+    uint64_t upload_batch_seq_ = 0;
+    std::atomic<uint64_t> upload_cancel_gen_{0};
     std::atomic<bool> upload_worker_running_{false};
     std::atomic<int> active_upload_slots_{0};
     LocalAdapterSocks5Proxy upload_proxy_;

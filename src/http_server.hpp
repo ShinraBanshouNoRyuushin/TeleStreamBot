@@ -529,6 +529,25 @@ private:
     }
 
     void handle_stream(socket_t fd, const HttpRequest& req, const std::vector<std::string>& parts) {
+        if (req.method == "OPTIONS") {
+            const std::string opt_hdr =
+                "HTTP/1.1 204 No Content\r\n"
+                "Allow: GET, HEAD, OPTIONS\r\n"
+                "Accept-Ranges: bytes\r\n"
+                "Content-Length: 0\r\n"
+                "Connection: close\r\n\r\n";
+            send_all(fd, opt_hdr.data(), opt_hdr.size());
+            return;
+        }
+        if (req.method != "GET" && req.method != "HEAD") {
+            const std::string mna_hdr =
+                "HTTP/1.1 405 Method Not Allowed\r\n"
+                "Allow: GET, HEAD, OPTIONS\r\n"
+                "Content-Length: 0\r\n"
+                "Connection: close\r\n\r\n";
+            send_all(fd, mna_hdr.data(), mna_hdr.size());
+            return;
+        }
         if (parts.size() < 2) {
             send_json(fd, 400, {{"error", "missing messageID"}});
             return;
@@ -729,6 +748,25 @@ private:
     }
 
     void handle_channel_browser_stream(socket_t fd, const HttpRequest& req, const std::vector<std::string>& parts, bool force_download) {
+        if (req.method == "OPTIONS") {
+            const std::string opt_hdr =
+                "HTTP/1.1 204 No Content\r\n"
+                "Allow: GET, HEAD, OPTIONS\r\n"
+                "Accept-Ranges: bytes\r\n"
+                "Content-Length: 0\r\n"
+                "Connection: close\r\n\r\n";
+            send_all(fd, opt_hdr.data(), opt_hdr.size());
+            return;
+        }
+        if (req.method != "GET" && req.method != "HEAD") {
+            const std::string mna_hdr =
+                "HTTP/1.1 405 Method Not Allowed\r\n"
+                "Allow: GET, HEAD, OPTIONS\r\n"
+                "Content-Length: 0\r\n"
+                "Connection: close\r\n\r\n";
+            send_all(fd, mna_hdr.data(), mna_hdr.size());
+            return;
+        }
         if (parts.size() < 5) {
             send_json(fd, 400, {{"error", "missing chatID or messageID"}});
             return;
@@ -1792,6 +1830,13 @@ private:
 
         if (req.path == "/api/channel-browser/uploads/clear" && req.method == "POST") {
             td_.clear_finished_uploads();
+            send_json(fd, 200, {{"ok", true}, {"queue", td_.uploads_snapshot_json()}});
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/channel-browser/uploads/clear-all" && req.method == "POST") {
+            td_.force_clear_all_uploads();
             send_json(fd, 200, {{"ok", true}, {"queue", td_.uploads_snapshot_json()}});
             close_socket(fd);
             return;

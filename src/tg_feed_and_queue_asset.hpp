@@ -382,7 +382,9 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     .tsb-uq-hdr-actions { display: flex; align-items: center; gap: 8px; }
     .tsb-uq-clear { background: #1c2c52; color: #cbd5e1; border: 1px solid #2e4273; border-radius: 6px; padding: 4px 10px; font-size: 12px; font-weight: 600; cursor: pointer; }
     .tsb-uq-clear:hover { background: #263b6d; color: #fff; }
-    .tsb-uq-list { padding: 14px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+    .tsb-uq-clear-all { background: rgba(225, 29, 72, 0.18); color: #fda4af; border: 1px solid rgba(225, 29, 72, 0.55); border-radius: 6px; padding: 4px 10px; font-size: 12px; font-weight: 700; cursor: pointer; transition: background 0.14s, color 0.14s; }
+    .tsb-uq-clear-all:hover { background: #e11d48; border-color: #e11d48; color: #fff; }
+    .tsb-uq-list { flex: 1 1 auto; min-height: 0; padding: 14px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; scrollbar-width: thin; scrollbar-color: #334e80 #0d152a; }
     .tsb-uq-empty { text-align: center; color: #8ea6cb; padding: 28px 12px; font-size: 13px; }
     .tsb-uq-item { background: #0e172f; border: 1px solid rgba(100, 181, 246, 0.22); border-radius: 10px; padding: 10px 12px; display: flex; align-items: center; gap: 12px; }
     .tsb-uq-thumb { position: relative; width: 72px; height: 42px; min-width: 72px; border-radius: 7px; overflow: hidden; background: #081022; border: 1px solid rgba(255,255,255,0.1); display: flex; align-items: center; justify-content: center; font-size: 18px; color: #7191bf; flex-shrink: 0; }
@@ -2908,7 +2910,8 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           <span class="tsb-up-stat-fail" id="tsb-uq-hdr-fail">✕ 0 failed</span>
         </h3>
         <div class="tsb-uq-hdr-actions">
-          <button type="button" class="tsb-uq-clear" id="tsb-uq-clear">Clear Done</button>
+          <button type="button" class="tsb-uq-clear" id="tsb-uq-clear" title="Remove completed/cancelled items">Clear Done</button>
+          <button type="button" class="tsb-uq-clear-all" id="tsb-uq-clear-all" title="Force-cancel all uploads right away and clear entire queue">Clear Queue</button>
           <button type="button" class="tsb-uq-close" id="tsb-uq-close" title="Close (Esc)">${SVG_X}</button>
         </div>
       </div>
@@ -2939,6 +2942,19 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       });
       await fetch('/api/channel-browser/uploads/clear', { method: 'POST' });
       await pollUploadQueue();
+    } catch (_) {}
+  });
+  document.getElementById('tsb-uq-clear-all').addEventListener('click', async () => {
+    try {
+      window.__tsbLocalUploadQueue = [];
+      const r = await fetch('/api/channel-browser/uploads/clear-all', { method: 'POST' });
+      if (r.ok) {
+        const d = await r.json();
+        if (d && d.queue) renderUploadQueue(d.queue);
+        else await pollUploadQueue();
+      } else {
+        await pollUploadQueue();
+      }
     } catch (_) {}
   });
   document.addEventListener('click', async (e) => {
@@ -3113,10 +3129,47 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       return parts.join(' • ');
     };
 
+    // Group jobs chronologically by batch_id (single user batch stays ONE group even if >10 files!)
+    const groups = [];
+    const groupMap = new Map();
+    jobs.forEach((j, idx) => {
+      const bKey = (j.batch_id && String(j.batch_id).trim()) ? String(j.batch_id)
+                 : ((j.group_id && String(j.group_id).trim()) ? String(j.group_id) : ('single_' + String(j.id || idx)));
+      if (!groupMap.has(bKey)) {
+        const grp = { key: bKey, replyToId: Number(j.reply_to_message_id || 0), replyCaption: String(j.reply_to_caption || '').trim(), items: [] };
+        groupMap.set(bKey, grp);
+        groups.push(grp);
+      }
+      const grp = groupMap.get(bKey);
+      if (!grp.replyCaption && j.reply_to_caption) grp.replyCaption = String(j.reply_to_caption).trim();
+      if (!grp.replyToId && j.reply_to_message_id) grp.replyToId = Number(j.reply_to_message_id);
+      grp.items.push(j);
+    });
+
+    const calcGroupSummary = (items) => {
+      let done = 0, activeSpeedSum = 0, remainingBytes = 0, activeCount = 0;
+      items.forEach(x => {
+        if (x.status === 'completed') { done++; return; }
+        if (x.status === 'cancelled' || x.status === 'failed') return;
+        const tot = Math.max(0, Number(x.total_bytes || 0));
+        const up = Math.max(0, Number(x.uploaded_bytes || 0));
+        remainingBytes += Math.max(0, tot - up);
+        if (x.status === 'uploading') {
+          activeCount++;
+          const sp = Number(x.speed_bps || 0);
+          if (sp > 0) activeSpeedSum += sp;
+        }
+      });
+      const speedText = activeSpeedSum > 0 ? `Avg: ${fmtSpeed(activeSpeedSum)}` : (activeCount > 0 ? 'Avg: calculating…' : '');
+      const etaText = (activeSpeedSum > 0 && remainingBytes > 0) ? fmtEta(remainingBytes / activeSpeedSum) : (activeCount > 0 && remainingBytes === 0 ? 'ETA <1s' : '');
+      const metricsText = [speedText, etaText].filter(Boolean).join(' • ');
+      return { done, total: items.length, metricsText };
+    };
+
     const existingIds = Array.from(listEl.querySelectorAll('.tsb-uq-item')).map(el => el.getAttribute('data-job-id')).join('|');
     const nextIds = jobs.map(j => String(j.id)).join('|');
     if (existingIds === nextIds && nextIds.length > 0 && listEl.querySelector('.tsb-uq-group')) {
-      // In-place update so buttons are NEVER detached/destroyed mid-click during progress ticks!
+      // In-place update preserves scroll position & button click stability during progress ticks!
       jobs.forEach(j => {
         const row = Array.from(listEl.querySelectorAll('.tsb-uq-item')).find(el => el.getAttribute('data-job-id') === String(j.id));
         if (!row) return;
@@ -3133,24 +3186,20 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           if (actWrap) actWrap.outerHTML = buildActionsHtml(j);
         }
       });
+      groups.forEach(grp => {
+        const gEl = Array.from(listEl.querySelectorAll('.tsb-uq-group')).find(el => el.getAttribute('data-group-key') === grp.key);
+        if (!gEl) return;
+        const sm = calcGroupSummary(grp.items);
+        const spEl = gEl.querySelector('.tsb-uq-group-speed');
+        if (spEl) {
+          spEl.textContent = sm.metricsText;
+          spEl.style.display = sm.metricsText ? 'inline-block' : 'none';
+        }
+        const stEl = gEl.querySelector('.tsb-uq-group-stat');
+        if (stEl) stEl.textContent = `${sm.done}/${sm.total} done`;
+      });
       return;
     }
-
-    // Group jobs chronologically by group_id (or standalone fallback key)
-    const groups = [];
-    const groupMap = new Map();
-    jobs.forEach((j, idx) => {
-      const gKey = (j.group_id && String(j.group_id).trim()) ? String(j.group_id) : ('single_' + String(j.id || idx));
-      if (!groupMap.has(gKey)) {
-        const grp = { key: gKey, replyToId: Number(j.reply_to_message_id || 0), replyCaption: String(j.reply_to_caption || '').trim(), items: [] };
-        groupMap.set(gKey, grp);
-        groups.push(grp);
-      }
-      const grp = groupMap.get(gKey);
-      if (!grp.replyCaption && j.reply_to_caption) grp.replyCaption = String(j.reply_to_caption).trim();
-      if (!grp.replyToId && j.reply_to_message_id) grp.replyToId = Number(j.reply_to_message_id);
-      grp.items.push(j);
-    });
 
     listEl.innerHTML = groups.map((grp, gIdx) => {
       const gNum = gIdx + 1;
@@ -3158,7 +3207,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       const grpTitle = hasReply
         ? `Group ${gNum}: <span class="tsb-uq-grp-reply">${escHtml(grp.replyCaption)}</span>`
         : `Group ${gNum}`;
-      const doneInGrp = grp.items.filter(x => x.status === 'completed').length;
+      const sm = calcGroupSummary(grp.items);
       const itemsHtml = grp.items.map((j, itemIdx) => {
         const pct = Math.round(Number(j.progress_pct || 0));
         return `
@@ -3187,7 +3236,10 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         <div class="tsb-uq-group" data-group-key="${escHtml(grp.key)}">
           <div class="tsb-uq-group-hdr">
             <div class="tsb-uq-group-title">${grpTitle}</div>
-            <span class="tsb-uq-group-stat">${doneInGrp}/${grp.items.length} done</span>
+            <div class="tsb-uq-group-metrics">
+              <span class="tsb-uq-group-speed" style="${sm.metricsText ? '' : 'display:none;'}">${escHtml(sm.metricsText)}</span>
+              <span class="tsb-uq-group-stat">${sm.done}/${sm.total} done</span>
+            </div>
           </div>
           <div class="tsb-uq-group-items">${itemsHtml}</div>
         </div>
@@ -7033,24 +7085,40 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     }
     .tsb-type-subchip:hover { background: #172746; }
     .tsb-type-subchip.active { background: #2563eb; border-color: #3b82f6; color: #fff; }
-    /* v4.30.0 Item 3 Grouped Hierarchical Upload Queue */
+    /* v4.32.0 Grouped Hierarchical Upload Queue (Scrollable Groups + Avg Speed & ETA) */
     .tsb-uq-group {
       background: #0d172b; border: 1px solid #1f3358; border-radius: 10px;
-      margin-bottom: 10px; overflow: hidden;
+      margin-bottom: 4px; flex-shrink: 0; display: flex; flex-direction: column; overflow: hidden;
     }
     .tsb-uq-group-hdr {
-      display: flex; align-items: center; justify-content: space-between; gap: 8px;
-      padding: 8px 12px; background: #132240; border-bottom: 1px solid #1f3358;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 8px 12px; background: #132240; border-bottom: 1px solid #1f3358; flex-shrink: 0;
     }
     .tsb-uq-group-title {
-      font-size: 13px; font-weight: 800; color: #f8fafc; word-break: break-word;
+      font-size: 13px; font-weight: 800; color: #f8fafc; word-break: break-word; min-width: 0; flex: 1;
     }
     .tsb-uq-grp-reply { font-weight: 600; color: #93c5fd; }
+    .tsb-uq-group-metrics {
+      display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; flex-shrink: 0;
+    }
+    .tsb-uq-group-speed {
+      font-size: 11px; font-weight: 700; color: #38bdf8; white-space: nowrap;
+      background: rgba(14, 165, 233, 0.14); border: 1px solid rgba(56, 189, 248, 0.32);
+      padding: 2px 8px; border-radius: 99px;
+    }
     .tsb-uq-group-stat {
       font-size: 11px; font-weight: 700; color: #94a3b8; white-space: nowrap;
       background: #0b1324; padding: 2px 8px; border-radius: 99px;
     }
-    .tsb-uq-group-items { padding: 6px 10px; display: flex; flex-direction: column; gap: 6px; }
+    .tsb-uq-group-items {
+      padding: 6px 10px; display: flex; flex-direction: column; gap: 6px;
+      max-height: 300px; overflow-y: auto; overscroll-behavior: contain;
+      scrollbar-width: thin; scrollbar-color: #334e80 #0a1222;
+    }
+    .tsb-uq-group-items::-webkit-scrollbar { width: 7px; }
+    .tsb-uq-group-items::-webkit-scrollbar-track { background: #0a1222; border-radius: 4px; }
+    .tsb-uq-group-items::-webkit-scrollbar-thumb { background: #334e80; border-radius: 4px; }
+    .tsb-uq-group-items::-webkit-scrollbar-thumb:hover { background: #4b6fb0; }
     .tsb-uq-tree-item {
       padding: 7px 10px !important; border-left: 2px solid #2a4577 !important;
       background: #0a1222 !important; border-radius: 6px !important; margin: 0 !important;
@@ -9301,8 +9369,28 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bootTelegramV421);
   else bootTelegramV421();
+  function upgradeMultiUploadSelect() {
+    const sel = document.getElementById('channel-multi-upload-mode');
+    if (!sel || sel.dataset.tsbV432Upgraded === '1') return;
+    sel.dataset.tsbV432Upgraded = '1';
+    const prevVal = sel.value || 'queue';
+    const opts = [
+      ['queue', 'Sequential Queue (1 file at a time — safest)'],
+      ['parallel2', 'Parallel mode (2 simultaneous uploads — strict FIFO)'],
+      ['parallel3', 'Parallel mode (3 simultaneous uploads — strict FIFO)'],
+      ['parallel4', 'Parallel mode (4 simultaneous uploads — balanced FIFO)'],
+      ['parallel5', 'Parallel mode (5 simultaneous uploads — high bandwidth)'],
+      ['parallel6', 'Parallel mode (6 simultaneous uploads — high bandwidth)'],
+      ['parallel7', 'Parallel mode (7 simultaneous uploads — aggressive)'],
+      ['parallel8', 'Parallel mode (8 simultaneous uploads — Telegram Desktop max)']
+    ];
+    sel.innerHTML = opts.map(([v, t]) => `<option value="${v}">${t}</option>`).join('');
+    if (opts.some(([v]) => v === prevVal)) sel.value = prevVal;
+  }
+
   setInterval(() => {
     ensureTelegramDrawer();
+    upgradeMultiUploadSelect();
     const chPage = document.getElementById('page-channel') || document.getElementById('view-channel-browser');
     if (chPage && !document.getElementById('tsb-tg-shell')) {
       mountTelegramV421Layout();
