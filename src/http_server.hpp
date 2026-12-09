@@ -1517,7 +1517,7 @@ private:
                     std::string bytes, mime, terr;
                     if (td_.userbot_download_thumbnail(ch_id, m_id, bytes, mime, terr)) {
                         send_response(fd, 200, "OK", mime, bytes.data(), bytes.size(),
-                                      {{"Cache-Control", "public, max-age=3600"}}, head_only);
+                                      {{"Cache-Control", "public, max-age=86400, immutable"}}, head_only);
                         close_socket(fd);
                         return;
                     }

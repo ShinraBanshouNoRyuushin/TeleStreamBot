@@ -325,22 +325,13 @@ inline LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         }
         return 0;
 
-    case WM_SYSCOMMAND: {
-        UINT cmd = static_cast<UINT>(wParam & 0xFFF0);
-        if (cmd == SC_MOVE || cmd == SC_SIZE || cmd == SC_MAXIMIZE) {
-            return 0; // Permanently maximized — block un-maximize/move/resize
+    case WM_GETMINMAXINFO: {
+        auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
+        if (mmi) {
+            mmi->ptMinTrackSize.x = 760;
+            mmi->ptMinTrackSize.y = 540;
         }
-        if (cmd == SC_RESTORE) {
-            // When restoring from minimized taskbar state, restore straight to full work area
-            RECT wa{};
-            if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0)) {
-                ShowWindow(hwnd, SW_SHOWNORMAL);
-                SetWindowPos(hwnd, nullptr, wa.left, wa.top, wa.right - wa.left, wa.bottom - wa.top,
-                             SWP_NOZORDER | SWP_FRAMECHANGED);
-            }
-            return 0;
-        }
-        break;
+        return 0;
     }
 
     case WM_CLOSE:
@@ -485,22 +476,42 @@ inline void run_windows_gui(const AppConfig& cfg, ConsoleHub& hub) {
     wc.lpszClassName = L"TeleStreamBotWindowClass";
     RegisterClassExW(&wc);
 
-    RECT wa{};
-    int x = 0, y = 0, width = GetSystemMetrics(SM_CXSCREEN), height = GetSystemMetrics(SM_CYSCREEN);
-    if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0)) {
-        x = wa.left;
-        y = wa.top;
-        width = wa.right - wa.left;
-        height = wa.bottom - wa.top;
-    }
-    bool start_maximized = false;
-    (void)start_maximized;
+    int screen_w = GetSystemMetrics(SM_CXSCREEN);
+    int screen_h = GetSystemMetrics(SM_CYSCREEN);
+    int width = 1280, height = 820;
+    int x = std::max(0, (screen_w - width) / 2);
+    int y = std::max(0, (screen_h - height) / 2);
+    bool start_maximized = true;
+    try {
+        auto ui_st = cfg.get_runtime().ui_state;
+        if (ui_st.is_object()) {
+            if (ui_st.contains("win_w") && ui_st["win_w"].is_number_integer()) {
+                int w = ui_st["win_w"].get<int>();
+                if (w >= 760 && w <= screen_w) width = w;
+            }
+            if (ui_st.contains("win_h") && ui_st["win_h"].is_number_integer()) {
+                int h = ui_st["win_h"].get<int>();
+                if (h >= 540 && h <= screen_h) height = h;
+            }
+            if (ui_st.contains("win_x") && ui_st["win_x"].is_number_integer()) {
+                int sx = ui_st["win_x"].get<int>();
+                if (sx >= -40 && sx < screen_w - 200) x = sx;
+            }
+            if (ui_st.contains("win_y") && ui_st["win_y"].is_number_integer()) {
+                int sy = ui_st["win_y"].get<int>();
+                if (sy >= -20 && sy < screen_h - 120) y = sy;
+            }
+            if (ui_st.contains("win_maximized") && ui_st["win_maximized"].is_boolean()) {
+                start_maximized = ui_st["win_maximized"].get<bool>();
+            }
+        }
+    } catch (...) {}
 
     HWND hwnd = CreateWindowExW(
         0,
         L"TeleStreamBotWindowClass",
         L"TeleStream Bot",
-        (WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX),
+        WS_OVERLAPPEDWINDOW,
         x, y, width, height,
         nullptr, nullptr, hInst, nullptr);
     g_gui.hwnd = hwnd;
@@ -524,7 +535,7 @@ inline void run_windows_gui(const AppConfig& cfg, ConsoleHub& hub) {
 
     // Initialize WebView2; if unavailable, hide empty frame and launch Edge app-mode window
     if (init_webview2(hwnd, hub)) {
-        ShowWindow(hwnd, SW_SHOWNORMAL);
+        ShowWindow(hwnd, start_maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL);
         UpdateWindow(hwnd);
     } else {
         ShowWindow(hwnd, SW_HIDE);

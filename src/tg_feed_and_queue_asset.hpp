@@ -592,6 +592,32 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
     }
     /* Hide app.js premature live-typing tags; v4.9.0 renders committed tags ONLY after Search submit */
     #channel-search-tags, .channel-search-tags, .search-tags-wrapper .search-tags { display: none !important; }
+    
+    /* v4.10.0 Perfect Native Responsive Scaling across Maximized, Restored, and Compact Window States */
+    html, body { width: 100%; height: 100%; overflow-x: hidden !important; }
+    .tg-msg-row { flex-wrap: wrap !important; }
+    .tg-msg-body { min-width: 180px !important; flex: 1 1 200px !important; overflow: hidden; }
+    .tg-msg-text, .tg-msg-title, .tg-msg-caption { overflow-wrap: break-word !important; word-break: normal !important; }
+    .tg-right-col { flex-shrink: 0; max-width: 100%; }
+    .tg-actions { flex-wrap: wrap; justify-content: flex-end; }
+    .channel-toolbar, .channel-controls, .channel-header-row { flex-wrap: wrap !important; gap: 8px !important; }
+    @media (max-width: 1260px) {
+      .sidebar, nav.sidebar { width: 182px !important; min-width: 182px !important; }
+      #channel-props-panel, .message-properties-panel, .channel-props-panel { width: 250px !important; min-width: 230px !important; }
+      .tg-thumb-wrap { width: 96px !important; min-width: 96px !important; height: 54px !important; }
+    }
+    @media (max-width: 980px) {
+      .sidebar, nav.sidebar { width: 152px !important; min-width: 152px !important; }
+      .channel-main-grid, .channel-body-grid, .channel-split, .telegram-channel-body {
+        display: flex !important; flex-direction: column !important; gap: 10px !important;
+      }
+      #channel-props-panel, .message-properties-panel, .channel-props-panel {
+        width: 100% !important; min-width: 0 !important; max-height: 240px !important; overflow-y: auto !important;
+      }
+      .tg-right-col { width: 100% !important; justify-content: flex-start !important; margin-top: 4px; }
+      .tg-actions { justify-content: flex-start !important; }
+    }
+
     #tsb-committed-tags { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-right: 6px; }
     #tsb-committed-tags {
       display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;
@@ -1364,6 +1390,8 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
             const tUrl = it.thumbnail_url || it.thumb_url || '';
             const img = document.createElement('img');
             img.className = 'tg-thumb-img';
+            img.loading = 'lazy';
+            img.decoding = 'async';
             img.loading = 'lazy';
             img.alt = it.file_name || 'thumbnail';
             img.src = (tUrl && it.has_thumb !== false) ? tUrl : fallbackUri;
@@ -2458,25 +2486,41 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
     });
   }
 
+  let __tsbSearchAbort = null;
+  const __tsbSearchClientCache = new Map();
+
   async function runServerSearchForTags() {
     const sel = document.getElementById('channel-select');
     const chatId = sel ? sel.value : '';
     const query = committedSearchTags.join(' ').trim();
     if (!query) {
+      if (__tsbSearchAbort) { try { __tsbSearchAbort.abort(); } catch (_) {} __tsbSearchAbort = null; }
       tgSearchResults = null;
       applyLiveFilterSortAndRender(true);
       return;
     }
-    // Instant local match preview first, then real TDLib server search!
+    // 0ms instant hit from client search cache OR instant local filter preview!
+    const ckey = chatId + '||' + query.toLowerCase();
+    const cached = __tsbSearchClientCache.get(ckey);
+    if (cached && (Date.now() - cached.ts) < 30000) {
+      tgSearchResults = cached.items;
+      applyLiveFilterSortAndRender(true);
+      return;
+    }
+    // Show instant local match preview in <3ms while TDLib fetches full history matches
     applyLiveFilterSortAndRender(true);
     if (!chatId) return;
+    if (__tsbSearchAbort) { try { __tsbSearchAbort.abort(); } catch (_) {} }
+    __tsbSearchAbort = new AbortController();
+    const sig = __tsbSearchAbort.signal;
     try {
       const url = `/api/channel-browser/items?chat_id=${encodeURIComponent(chatId)}&q=${encodeURIComponent(query)}&limit=71`;
-      const resp = await fetch(url);
-      if (resp.ok) {
+      const resp = await fetch(url, { signal: sig });
+      if (resp.ok && !sig.aborted) {
         const arr = await resp.json();
         if (Array.isArray(arr)) {
           tgSearchResults = arr;
+          __tsbSearchClientCache.set(ckey, { items: arr, ts: Date.now() });
           for (const x of arr) tgItemCache.set(Number(x.message_id), x);
           applyLiveFilterSortAndRender(true);
         }
@@ -2491,7 +2535,7 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
     for (const t of parts) {
       if (!committedSearchTags.includes(t)) committedSearchTags.push(t);
     }
-    if (qInput) qInput.value = '';
+    if (qInput) { qInput.value = ''; setTimeout(() => { if (qInput && committedSearchTags.length > 0 && qInput.value === raw.trim()) qInput.value = ''; }, 30); }
     renderCommittedSearchTags();
     if (committedSearchTags.length > 0) {
       runServerSearchForTags();

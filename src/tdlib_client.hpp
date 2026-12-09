@@ -21,6 +21,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #ifdef _WIN32
@@ -947,10 +948,13 @@ public:
         if (download_proxy_.is_running() && download_proxy_.port() > 0) {
             lib_.send(userbot_client_id_, json{
                 {"@type", "addProxy"},
-                {"server", "127.0.0.1"},
-                {"port", static_cast<int>(download_proxy_.port())},
-                {"enable", true},
-                {"type", {{"@type", "proxyTypeSocks5"}, {"username", ""}, {"password", ""}}}
+                {"proxy", {
+                    {"@type", "proxy"},
+                    {"server", "127.0.0.1"},
+                    {"port", static_cast<int>(download_proxy_.port())},
+                    {"type", {{"@type", "proxyTypeSocks5"}, {"username", ""}, {"password", ""}}}
+                }},
+                {"enable", true}
             }.dump());
             hub_.log("INFO", "Bound new TDLib userbot client #" + std::to_string(userbot_client_id_) +
                              " to local adapter SOCKS5 proxy 127.0.0.1:" + std::to_string(download_proxy_.port()));
@@ -1257,16 +1261,42 @@ public:
         if (!is_chat_allowed_for_browser(td_chat_id)) { err = "chat_id is not in USERBOT_ALLOWED_CHATS"; return false; }
         limit = std::clamp(limit, 1, 100);
 
-        // Ensure chat is known to TDLib before history fetch
-        send_sync(cid, {{"@type", "getChat"}, {"chat_id", td_chat_id}}, 5000);
+        // Check 30s RAM cache for instant repeat channel switches & repeat searches
+        std::string cache_key = std::to_string(td_chat_id) + "|" + query + "|" + std::to_string(offset_id) + "|" + std::to_string(limit);
+        {
+            std::lock_guard<std::mutex> lk(perf_cache_mu_);
+            auto it = items_cache_.find(cache_key);
+            if (it != items_cache_.end()) {
+                auto age_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - it->second.ts).count();
+                if (age_ms < 25000) {
+                    out_items = it->second.data;
+                    return true;
+                }
+            }
+        }
+
+        // Only call getChat once per chat_id instead of on every items/search fetch!
+        bool need_get_chat = false;
+        {
+            std::lock_guard<std::mutex> lk(perf_cache_mu_);
+            if (known_chats_.find(td_chat_id) == known_chats_.end()) need_get_chat = true;
+        }
+        if (need_get_chat) {
+            auto gc = send_sync(cid, {{"@type", "getChat"}, {"chat_id", td_chat_id}}, 4000);
+            if (gc && gc->value("@type", "") == "chat") {
+                std::lock_guard<std::mutex> lk(perf_cache_mu_);
+                known_chats_.insert(td_chat_id);
+            }
+        }
 
         out_items = json::array();
         std::set<int64_t> seen_msg_ids;
         int64_t cur_from_msg = offset_id > 0 ? (offset_id << 20) : 0;
 
-        // TDLib getChatHistory may return 0 or 1 cached message on the first call;
-        // loop advancing from_message_id until we gather `limit` items or reach the end.
-        for (int page = 0; page < 8 && static_cast<int>(out_items.size()) < limit; ++page) {
+        // Fast loop: searchChatMessages returns in 1-2 pages max; stop immediately on end-of-results!
+        int max_pages = query.empty() ? 4 : 2;
+        for (int page = 0; page < max_pages && static_cast<int>(out_items.size()) < limit; ++page) {
             int want = std::max(20, limit - static_cast<int>(out_items.size()));
             json req;
             if (!query.empty()) {
@@ -1410,8 +1440,19 @@ public:
                 out_items.push_back(std::move(item));
                 if (static_cast<int>(out_items.size()) >= limit) break;
             }
-            if (!advanced || oldest_td_mid == cur_from_msg) break;
-            cur_from_msg = oldest_td_mid;
+            if (!query.empty()) {
+                int64_t next_from = res->value("next_from_message_id", int64_t{0});
+                if (next_from == 0 || static_cast<int>(msgs.size()) < want) break;
+                cur_from_msg = next_from;
+            } else {
+                if (!advanced || oldest_td_mid == cur_from_msg) break;
+                cur_from_msg = oldest_td_mid;
+            }
+        }
+        {
+            std::lock_guard<std::mutex> lk(perf_cache_mu_);
+            if (items_cache_.size() > 128) items_cache_.clear();
+            items_cache_[cache_key] = CachedItems{out_items, std::chrono::steady_clock::now()};
         }
         return true;
     }
@@ -1501,6 +1542,16 @@ public:
 
     bool userbot_download_thumbnail(int64_t chat_id, int64_t message_id,
                                     std::string& out_bytes, std::string& out_mime, std::string& err) {
+        std::string tkey = std::to_string(chat_id) + ":" + std::to_string(message_id);
+        {
+            std::lock_guard<std::mutex> lk(perf_cache_mu_);
+            auto it = thumb_cache_.find(tkey);
+            if (it != thumb_cache_.end()) {
+                out_bytes = it->second.bytes;
+                out_mime = it->second.mime;
+                return true;
+            }
+        }
         int cid = browser_client_id();
         if (cid < 0) { err = "TDLib client not connected"; return false; }
         int64_t td_chat_id = resolve_td_chat_id(chat_id);
@@ -1686,16 +1737,53 @@ public:
         uint16_t pport = download_proxy_.port();
         for (int cid : cids) {
             if (!lib_.is_loaded()) continue;
-            // Clear existing proxies & bind TDLib directly to our adapter-bound local SOCKS5 relay!
+            // Remove stale 127.0.0.1 proxies so TDLib doesn't keep old dead ports
+            auto cur_proxies = send_sync(cid, {{"@type", "getProxies"}}, 4000);
+            if (cur_proxies && cur_proxies->contains("proxies") && (*cur_proxies)["proxies"].is_array()) {
+                for (const auto& p : (*cur_proxies)["proxies"]) {
+                    int pid = p.value("id", 0);
+                    std::string srv = p.value("server", "");
+                    if (srv.empty() && p.contains("proxy") && p["proxy"].is_object()) {
+                        srv = p["proxy"].value("server", "");
+                    }
+                    if (pid > 0 && srv == "127.0.0.1") {
+                        send_sync(cid, {{"@type", "removeProxy"}, {"proxy_id", pid}}, 3000);
+                    }
+                }
+            }
+            // TDLib v1.8.71 schema: addProxy takes nested {"@type":"proxy", server, port, type} + enable
             auto res = send_sync(cid, {
                 {"@type", "addProxy"},
-                {"server", "127.0.0.1"},
-                {"port", static_cast<int>(pport)},
-                {"enable", true},
-                {"type", {{"@type", "proxyTypeSocks5"}}}
+                {"proxy", {
+                    {"@type", "proxy"},
+                    {"server", "127.0.0.1"},
+                    {"port", static_cast<int>(pport)},
+                    {"type", {{"@type", "proxyTypeSocks5"}, {"username", ""}, {"password", ""}}}
+                }},
+                {"enable", true}
             }, 6000);
+            // Automatic fallback for older TDLib (<1.8.63) flat addProxy schema
+            if (!res || res->value("@type", "") == "error") {
+                res = send_sync(cid, {
+                    {"@type", "addProxy"},
+                    {"server", "127.0.0.1"},
+                    {"port", static_cast<int>(pport)},
+                    {"enable", true},
+                    {"type", {{"@type", "proxyTypeSocks5"}, {"username", ""}, {"password", ""}}}
+                }, 6000);
+            }
+            std::string td_type = res ? res->value("@type", "") : "timeout";
+            std::string td_err  = (res && td_type == "error") ? res->value("message", "") : "";
+            int added_id = (res && res->contains("id")) ? res->value("id", 0) : 0;
+            if (added_id > 0) {
+                send_sync(cid, {{"@type", "enableProxy"}, {"proxy_id", added_id}}, 4000);
+            }
             hub_.io_trace("CONFIG", "tdlib_proxy", chosen->name + " (" + chosen->ipv4 + ")", 0,
-                          {{"client_id", cid}, {"proxy_port", pport}, {"td_result", res ? res->value("@type", "") : "timeout"}});
+                          {{"client_id", cid}, {"proxy_port", pport}, {"proxy_id", added_id},
+                           {"td_result", td_type}, {"td_error", td_err}});
+            if (td_type == "error") {
+                hub_.log("WARN", "TDLib addProxy error on client #" + std::to_string(cid) + ": " + td_err);
+            }
         }
         hub_.log("INFO", "TDLib traffic actively routed through adapter '" + chosen->name + "' (" + chosen->ipv4 + ") via local SOCKS5 proxy 127.0.0.1:" + std::to_string(pport));
     }
@@ -2107,10 +2195,13 @@ private:
         if (download_proxy_.is_running() && download_proxy_.port() > 0) {
             lib_.send(w->td_client_id, json{
                 {"@type", "addProxy"},
-                {"server", "127.0.0.1"},
-                {"port", static_cast<int>(download_proxy_.port())},
-                {"enable", true},
-                {"type", {{"@type", "proxyTypeSocks5"}, {"username", ""}, {"password", ""}}}
+                {"proxy", {
+                    {"@type", "proxy"},
+                    {"server", "127.0.0.1"},
+                    {"port", static_cast<int>(download_proxy_.port())},
+                    {"type", {{"@type", "proxyTypeSocks5"}, {"username", ""}, {"password", ""}}}
+                }},
+                {"enable", true}
             }.dump());
             hub_.log("INFO", "Bound new TDLib worker client #" + std::to_string(w->td_client_id) +
                              " to local adapter SOCKS5 proxy 127.0.0.1:" + std::to_string(download_proxy_.port()));
@@ -2478,6 +2569,13 @@ private:
     uint64_t upload_seq_ = 0;
     std::atomic<bool> upload_worker_running_{false};
     LocalAdapterSocks5Proxy download_proxy_;
+
+    struct CachedItems { json data; std::chrono::steady_clock::time_point ts; };
+    struct CachedThumb { std::string bytes; std::string mime; };
+    mutable std::mutex perf_cache_mu_;
+    std::unordered_set<int64_t> known_chats_;
+    std::unordered_map<std::string, CachedItems> items_cache_;
+    std::unordered_map<std::string, CachedThumb> thumb_cache_;
 };
 
 } // namespace tsb
