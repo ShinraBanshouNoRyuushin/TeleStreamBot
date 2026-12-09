@@ -16,7 +16,7 @@ namespace tsb {
 
 using json = nlohmann::json;
 
-inline constexpr const char* kVersionString = "4.1.0-cpp-tdlib";
+inline constexpr const char* kVersionString = "4.2.0-cpp-tdlib";
 inline constexpr const char* kRuntimeSettingsFile = "telestreambot.settings.json";
 
 inline std::string trim_copy(std::string s) {
@@ -243,6 +243,103 @@ struct AppConfig {
     bool ui_preview = false;
     std::vector<int64_t> allowed_users;
     std::string settings_path = kRuntimeSettingsFile;
+    std::string env_path = "telestreambot.env";
+
+    bool has_login_info() const {
+        return api_id > 0 && !api_hash.empty() && !bot_token.empty();
+    }
+
+    bool save_env_file(std::string& err) const {
+        try {
+            // Preserve any existing comments/unknown keys while updating managed keys
+            std::vector<std::string> lines;
+            std::unordered_map<std::string, size_t> key_line;
+            {
+                std::ifstream ifs(env_path);
+                if (ifs) {
+                    std::string line;
+                    while (std::getline(ifs, line)) {
+                        std::string t = trim_copy(line);
+                        if (!t.empty() && t[0] != '#') {
+                            auto eq = t.find('=');
+                            if (eq != std::string::npos) {
+                                key_line[trim_copy(t.substr(0, eq))] = lines.size();
+                            }
+                        }
+                        lines.push_back(line);
+                    }
+                }
+            }
+
+            if (lines.empty()) {
+                lines.push_back("# TeleStream Bot (C++20 + TDLib) Environment Configuration");
+                lines.push_back("# Auto-saved by TeleStream Bot Account Connect & Login");
+            }
+
+            auto set_kv = [&](const std::string& k, const std::string& v) {
+                std::string entry = k + "=" + v;
+                auto it = key_line.find(k);
+                if (it != key_line.end()) {
+                    lines[it->second] = entry;
+                } else {
+                    key_line[k] = lines.size();
+                    lines.push_back(entry);
+                }
+            };
+
+            set_kv("API_ID", std::to_string(api_id));
+            set_kv("API_HASH", api_hash);
+            set_kv("BOT_TOKEN", bot_token);
+            if (log_channel_id != 0) set_kv("LOG_CHANNEL", std::to_string(log_channel_id));
+            if (!allowed_users.empty()) {
+                std::string au;
+                for (size_t i = 0; i < allowed_users.size(); ++i) {
+                    if (i > 0) au += ",";
+                    au += std::to_string(allowed_users[i]);
+                }
+                set_kv("ALLOWED_USERS", au);
+            }
+            set_kv("PORT", std::to_string(port));
+            if (!host.empty()) set_kv("HOST", host);
+            set_kv("HASH_LENGTH", std::to_string(hash_length));
+            set_kv("GUI", std::to_string(gui));
+            set_kv("WEB_PLAYBACK", std::to_string(web_playback));
+            set_kv("USERBOT_ENABLED", userbot_enabled ? "true" : "false");
+            set_kv("USERBOT_ENABLE_MUTATIONS", userbot_mutate ? "true" : "false");
+
+            std::string tmp_path = env_path + ".tmp";
+            {
+                std::ofstream ofs(tmp_path, std::ios::out | std::ios::trunc);
+                if (!ofs) {
+                    err = "failed to open " + tmp_path + " for writing";
+                    return false;
+                }
+                for (const auto& l : lines) ofs << l << "\n";
+                ofs.flush();
+                if (!ofs.good()) {
+                    err = "failed flushing " + tmp_path;
+                    return false;
+                }
+            }
+            std::error_code ec;
+            std::filesystem::rename(tmp_path, env_path, ec);
+            if (ec) {
+                // Fallback direct write on Windows if rename collides
+                std::ofstream ofs(env_path, std::ios::out | std::ios::trunc);
+                if (!ofs) {
+                    err = "failed to write " + env_path;
+                    return false;
+                }
+                for (const auto& l : lines) ofs << l << "\n";
+                ofs.flush();
+                std::filesystem::remove(tmp_path, ec);
+            }
+            return true;
+        } catch (const std::exception& e) {
+            err = e.what();
+            return false;
+        }
+    }
 
     mutable std::mutex settings_mu;
     RuntimeSettings runtime;
@@ -271,7 +368,8 @@ struct AppConfig {
         }
     }
 
-    void load_from_env_and_file(const std::string& env_path = "telestreambot.env") {
+    void load_from_env_and_file(const std::string& env_file = "telestreambot.env") {
+        env_path = env_file;
         std::unordered_map<std::string, std::string> env_map;
         std::vector<std::string> multi_tokens;
 

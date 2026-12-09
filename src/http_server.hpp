@@ -3,6 +3,7 @@
 #include "console_hub.hpp"
 #include "crypto_utils.hpp"
 #include "embedded_assets.hpp"
+#include "auth_wizard_asset.hpp"
 #include "tdlib_client.hpp"
 #include "../third_party/json.hpp"
 
@@ -786,11 +787,23 @@ private:
         if (req.path == "/ui") {
             auto asset = assets::find_asset("control_room.html");
             if (asset) {
+                std::string html(reinterpret_cast<const char*>(asset->data), asset->size);
+                auto pos = html.rfind("</body>");
+                const std::string tag = "<script src=\"/static/auth_wizard.js\"></script>\n";
+                if (pos != std::string::npos) html.insert(pos, tag);
+                else html += tag;
                 send_response(fd, 200, "OK", std::string(asset->content_type),
-                              reinterpret_cast<const char*>(asset->data), asset->size, kNoStore, head_only);
+                              html.data(), html.size(), kNoStore, head_only);
             } else {
                 send_json(fd, 404, {{"error", "UI asset missing"}});
             }
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/static/auth_wizard.js") {
+            send_response(fd, 200, "OK", "application/javascript; charset=utf-8",
+                          assets::kAuthWizardJs.data(), assets::kAuthWizardJs.size(), kNoStore, head_only);
             close_socket(fd);
             return;
         }
@@ -822,6 +835,99 @@ private:
                                   content.data(), content.size(), {}, head_only);
                 }
             }
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/auth/status" && req.method == "GET") {
+            send_json(fd, 200, td_.auth_status_json());
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/auth/setup-bot" && req.method == "POST") {
+            try {
+                json body = json::parse(req.body);
+                int32_t api_id = body.value("api_id", 0);
+                std::string api_hash = body.value("api_hash", "");
+                std::string bot_token = body.value("bot_token", "");
+                int64_t log_ch = 0;
+                if (body.contains("log_channel")) {
+                    if (body["log_channel"].is_number()) log_ch = body["log_channel"].get<int64_t>();
+                    else if (body["log_channel"].is_string()) {
+                        std::string lcs = trim_copy(body["log_channel"].get<std::string>());
+                        if (!lcs.empty()) { try { log_ch = std::stoll(lcs); } catch (...) {} }
+                    }
+                }
+                std::string allowed_users = body.value("allowed_users", "");
+                bool ub_en = body.value("userbot_enabled", false);
+                bool ub_mut = body.value("userbot_mutate", false);
+                json out;
+                std::string err;
+                if (!td_.save_and_connect_bot(api_id, api_hash, bot_token, log_ch, allowed_users, ub_en, ub_mut, out, err)) {
+                    send_json(fd, 400, {{"error", err}});
+                } else {
+                    send_json(fd, 200, out);
+                }
+            } catch (const std::exception& e) {
+                send_json(fd, 400, {{"error", e.what()}});
+            }
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/auth/userbot/phone" && req.method == "POST") {
+            try {
+                json body = json::parse(req.body);
+                std::string err;
+                if (!td_.userbot_begin_login(body.value("phone", ""), err)) {
+                    send_json(fd, 400, {{"error", err}, {"status", td_.auth_status_json()}});
+                } else {
+                    send_json(fd, 200, {{"ok", true}, {"status", td_.auth_status_json()}});
+                }
+            } catch (const std::exception& e) {
+                send_json(fd, 400, {{"error", e.what()}});
+            }
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/auth/userbot/code" && req.method == "POST") {
+            try {
+                json body = json::parse(req.body);
+                std::string err;
+                if (!td_.userbot_submit_code(body.value("code", ""), err)) {
+                    send_json(fd, 400, {{"error", err}, {"status", td_.auth_status_json()}});
+                } else {
+                    send_json(fd, 200, {{"ok", true}, {"status", td_.auth_status_json()}});
+                }
+            } catch (const std::exception& e) {
+                send_json(fd, 400, {{"error", e.what()}});
+            }
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/auth/userbot/password" && req.method == "POST") {
+            try {
+                json body = json::parse(req.body);
+                std::string err;
+                if (!td_.userbot_submit_password(body.value("password", ""), err)) {
+                    send_json(fd, 400, {{"error", err}, {"status", td_.auth_status_json()}});
+                } else {
+                    send_json(fd, 200, {{"ok", true}, {"status", td_.auth_status_json()}});
+                }
+            } catch (const std::exception& e) {
+                send_json(fd, 400, {{"error", e.what()}});
+            }
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/auth/userbot/logout" && req.method == "POST") {
+            std::string err;
+            td_.userbot_logout(err);
+            send_json(fd, 200, {{"ok", true}, {"status", td_.auth_status_json()}});
             close_socket(fd);
             return;
         }

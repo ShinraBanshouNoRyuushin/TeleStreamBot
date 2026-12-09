@@ -303,6 +303,12 @@ public:
             hub_.log("INFO", "Worker pool initialized: " + std::to_string(sync_res.active) + " active (" +
                      std::to_string(sync_res.started) + " extra started)");
         }
+        // Auto-reconnect saved TDLib userbot session if enabled and session directory exists
+        if (cfg_.userbot_enabled && std::filesystem::exists("tdlib_db/userbot")) {
+            std::string uerr;
+            ensure_userbot_client_started(uerr);
+        }
+        save_session_metadata();
         return true;
     }
 
@@ -647,6 +653,380 @@ public:
         return workers_.front()->td_client_id;
     }
 
+    int browser_client_id() const {
+        {
+            std::lock_guard<std::mutex> lk(userbot_mu_);
+            if (userbot_client_id_ >= 0 && userbot_auth_state_ == "ready") {
+                return userbot_client_id_;
+            }
+        }
+        return primary_client_id();
+    }
+
+    void save_session_metadata() const {
+        std::error_code ec;
+        std::filesystem::create_directories("cache", ec);
+        std::string bot_user;
+        int64_t bot_id = 0;
+        {
+            std::lock_guard<std::mutex> lk(workers_mu_);
+            if (!workers_.empty()) {
+                bot_user = workers_.front()->username;
+                bot_id = workers_.front()->self_id;
+            }
+        }
+        std::string ub_state, ub_user, ub_phone;
+        int64_t ub_id = 0;
+        {
+            std::lock_guard<std::mutex> lk(userbot_mu_);
+            ub_state = userbot_auth_state_;
+            ub_user = userbot_username_;
+            ub_phone = userbot_phone_;
+            ub_id = userbot_self_id_;
+        }
+        json meta = {
+            {"version", kVersionString},
+            {"env_file", cfg_.env_path},
+            {"bot_session_dir", "tdlib_db/main"},
+            {"bot_connected", !bot_user.empty() || primary_client_id() >= 0},
+            {"bot_username", bot_user},
+            {"bot_id", bot_id},
+            {"userbot_session_dir", "tdlib_db/userbot"},
+            {"userbot_auth_state", ub_state},
+            {"userbot_username", ub_user},
+            {"userbot_id", ub_id},
+            {"userbot_phone_masked", ub_phone.size() > 4 ? (std::string("***") + ub_phone.substr(ub_phone.size() - 4)) : ""}
+        };
+        std::ofstream ofs("cache/session_meta.json", std::ios::out | std::ios::trunc);
+        if (ofs) {
+            ofs << meta.dump(2) << "\n";
+            ofs.flush();
+        }
+    }
+
+    json auth_status_json() const {
+        std::string bot_user, bot_err;
+        bool bot_conn = false;
+        {
+            std::lock_guard<std::mutex> lk(workers_mu_);
+            if (!workers_.empty() && workers_.front()->ready.load()) {
+                bot_conn = true;
+                bot_user = workers_.front()->username;
+            }
+        }
+        {
+            std::lock_guard<std::mutex> lk(auth_mu_);
+            bot_err = bot_last_error_;
+        }
+        std::string ub_state, ub_user, ub_phone, ub_hint, ub_err;
+        {
+            std::lock_guard<std::mutex> lk(userbot_mu_);
+            ub_state = userbot_auth_state_;
+            ub_user = userbot_username_;
+            ub_phone = userbot_phone_;
+            ub_hint = userbot_password_hint_;
+            ub_err = userbot_auth_error_;
+        }
+        std::string au_csv;
+        for (size_t i = 0; i < cfg_.allowed_users.size(); ++i) {
+            if (i > 0) au_csv += ",";
+            au_csv += std::to_string(cfg_.allowed_users[i]);
+        }
+        std::error_code ec;
+        bool env_exists = std::filesystem::exists(cfg_.env_path, ec);
+        bool ub_session_exists = std::filesystem::exists("tdlib_db/userbot", ec);
+        return json{
+            {"needs_setup", !cfg_.has_login_info()},
+            {"bot_configured", cfg_.has_login_info()},
+            {"bot_connected", bot_conn},
+            {"bot_username", bot_user},
+            {"bot_error", bot_err},
+            {"tdlib_loaded", lib_.is_loaded()},
+            {"tdlib_version", tdlib_version_},
+            {"env_file_exists", env_exists},
+            {"env_file_path", cfg_.env_path},
+            {"userbot_enabled", cfg_.userbot_enabled},
+            {"userbot_session_exists", ub_session_exists},
+            {"userbot_auth_state", ub_state},
+            {"userbot_username", ub_user},
+            {"userbot_phone", ub_phone},
+            {"userbot_password_hint", ub_hint},
+            {"userbot_error", ub_err},
+            {"prefill", {
+                {"api_id", cfg_.api_id > 0 ? std::to_string(cfg_.api_id) : ""},
+                {"api_hash_set", !cfg_.api_hash.empty()},
+                {"bot_token_set", !cfg_.bot_token.empty()},
+                {"log_channel", cfg_.log_channel_id != 0 ? std::to_string(cfg_.log_channel_id) : ""},
+                {"allowed_users", au_csv},
+                {"port", cfg_.port},
+                {"userbot_enabled", cfg_.userbot_enabled},
+                {"userbot_mutate", cfg_.userbot_mutate}
+            }}
+        };
+    }
+
+    bool save_and_connect_bot(int32_t api_id, const std::string& api_hash, const std::string& bot_token,
+                              int64_t log_channel_raw, const std::string& allowed_users_csv,
+                              bool userbot_enabled, bool userbot_mutate,
+                              json& out_result, std::string& err) {
+        if (api_id <= 0) { err = "API_ID must be a positive integer (get it from my.telegram.org)"; return false; }
+        std::string h = trim_copy(api_hash);
+        if (h.empty()) h = cfg_.api_hash;
+        if (h.empty()) { err = "API_HASH is required (get it from my.telegram.org)"; return false; }
+        std::string tok = trim_copy(bot_token);
+        if (tok.empty()) tok = cfg_.bot_token;
+        if (tok.empty() || tok.find(':') == std::string::npos) {
+            err = "Valid BOT_TOKEN is required (format: 123456:ABC-DEF from @BotFather)";
+            return false;
+        }
+
+        cfg_.api_id = api_id;
+        cfg_.api_hash = h;
+        cfg_.bot_token = tok;
+        if (log_channel_raw != 0) cfg_.log_channel_id = normalize_log_channel_id(log_channel_raw);
+        cfg_.userbot_enabled = userbot_enabled;
+        cfg_.userbot_mutate = userbot_mutate;
+        cfg_.allowed_users.clear();
+        {
+            std::string cur;
+            auto flush_u = [&]() {
+                std::string t = trim_copy(cur);
+                cur.clear();
+                if (!t.empty()) { try { cfg_.allowed_users.push_back(std::stoll(t)); } catch (...) {} }
+            };
+            for (char c : allowed_users_csv) {
+                if (c == ',' || c == ' ' || c == ';' || c == '\n' || c == '\r') flush_u();
+                else cur.push_back(c);
+            }
+            flush_u();
+        }
+
+        std::string save_err;
+        if (!cfg_.save_env_file(save_err)) {
+            err = "Failed to save " + cfg_.env_path + ": " + save_err;
+            return false;
+        }
+        hub_.log("INFO", "Saved credentials to " + cfg_.env_path);
+        hub_.trace("auth", "env_saved", {{"env_path", cfg_.env_path}, {"api_id", api_id}});
+
+        bool connected = false;
+        std::string connect_note;
+
+        // Ensure TDLib is loaded and receive loop is running
+        std::string td_err;
+        if (!lib_.is_loaded()) {
+            if (lib_.load(td_err)) {
+                tdlib_version_ = lib_.version();
+                lib_.execute({{"@type", "setLogVerbosityLevel"}, {"new_verbosity_level", 1}});
+                if (!running_.exchange(true)) {
+                    recv_thread_ = std::thread([this]() { receive_loop(); });
+                }
+            }
+        } else if (!running_.exchange(true)) {
+            recv_thread_ = std::thread([this]() { receive_loop(); });
+        }
+
+        if (lib_.is_loaded() && !cfg_.ui_preview) {
+            // Close previous primary worker if any
+            {
+                std::lock_guard<std::mutex> lk(workers_mu_);
+                for (auto& w : workers_) {
+                    if (w->td_client_id >= 0) lib_.send(w->td_client_id, json{{"@type", "close"}}.dump());
+                }
+                workers_.clear();
+            }
+            std::string werr;
+            auto main_w = start_bot_worker(cfg_.bot_token, true, "tdlib_db/main", werr);
+            if (main_w) {
+                {
+                    std::lock_guard<std::mutex> lk(workers_mu_);
+                    workers_.push_back(main_w);
+                }
+                {
+                    std::lock_guard<std::mutex> lk(auth_mu_);
+                    bot_last_error_.clear();
+                }
+                connected = true;
+                connect_note = "Connected as @" + main_w->username;
+                hub_.log("INFO", "Bot login succeeded: @" + main_w->username + " (session saved in tdlib_db/main)");
+            } else {
+                {
+                    std::lock_guard<std::mutex> lk(auth_mu_);
+                    bot_last_error_ = werr;
+                }
+                connect_note = "Credentials saved to " + cfg_.env_path + ", but Telegram bot login failed: " + werr;
+                hub_.log("WARN", connect_note);
+            }
+        } else {
+            connect_note = "Credentials saved to " + cfg_.env_path + " (TDLib native library will connect automatically when tdjson.dll is present).";
+        }
+
+        save_session_metadata();
+        out_result = {
+            {"ok", true},
+            {"connected", connected},
+            {"env_saved", true},
+            {"env_path", cfg_.env_path},
+            {"session_dir", "tdlib_db/main"},
+            {"message", connect_note},
+            {"status", auth_status_json()}
+        };
+        return true;
+    }
+
+    bool ensure_userbot_client_started(std::string& err) {
+        if (cfg_.api_id <= 0 || cfg_.api_hash.empty()) {
+            err = "Please save API_ID and API_HASH first in the Bot & Core tab.";
+            return false;
+        }
+        if (!lib_.is_loaded()) {
+            std::string lerr;
+            if (!lib_.load(lerr)) {
+                err = "TDLib native library not loaded (" + lerr + ")";
+                return false;
+            }
+            tdlib_version_ = lib_.version();
+            lib_.execute({{"@type", "setLogVerbosityLevel"}, {"new_verbosity_level", 1}});
+        }
+        if (!running_.exchange(true)) {
+            recv_thread_ = std::thread([this]() { receive_loop(); });
+        }
+        std::lock_guard<std::mutex> lk(userbot_mu_);
+        if (userbot_client_id_ >= 0 && userbot_auth_state_ != "idle" && userbot_auth_state_ != "error") {
+            return true;
+        }
+        std::error_code ec;
+        std::filesystem::create_directories("tdlib_db/userbot", ec);
+        userbot_client_id_ = lib_.create_client_id();
+        userbot_auth_state_ = "connecting";
+        userbot_auth_error_.clear();
+        lib_.send(userbot_client_id_, json{{"@type", "getOption"}, {"name", "version"}}.dump());
+        hub_.log("INFO", "Started TDLib userbot auth session (tdlib_db/userbot)");
+        return true;
+    }
+
+    bool userbot_begin_login(const std::string& phone, std::string& err) {
+        std::string ph = trim_copy(phone);
+        if (ph.size() < 6) { err = "Enter a valid phone number with country code (e.g. +919876543210)"; return false; }
+        if (!ensure_userbot_client_started(err)) return false;
+
+        int cid = -1;
+        bool send_now = false;
+        {
+            std::lock_guard<std::mutex> lk(userbot_mu_);
+            userbot_phone_ = ph;
+            userbot_pending_phone_ = ph;
+            userbot_auth_error_.clear();
+            cid = userbot_client_id_;
+            send_now = (userbot_auth_state_ == "wait_phone");
+        }
+        if (send_now && cid >= 0) {
+            auto res = send_sync(cid, {
+                {"@type", "setAuthenticationPhoneNumber"},
+                {"phone_number", ph}
+            }, 12000);
+            if (res && res->value("@type", "") == "error") {
+                err = res->value("message", "setAuthenticationPhoneNumber failed");
+                std::lock_guard<std::mutex> lk(userbot_mu_);
+                userbot_auth_error_ = err;
+                return false;
+            }
+        }
+        // Wait up to 6s for state transition out of connecting/wait_phone
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(6);
+        while (std::chrono::steady_clock::now() < deadline) {
+            {
+                std::lock_guard<std::mutex> lk(userbot_mu_);
+                if (userbot_auth_state_ == "wait_code" || userbot_auth_state_ == "wait_password" || userbot_auth_state_ == "ready") {
+                    return true;
+                }
+                if (!userbot_auth_error_.empty()) {
+                    err = userbot_auth_error_;
+                    return false;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        }
+        return true;
+    }
+
+    bool userbot_submit_code(const std::string& code, std::string& err) {
+        std::string c = trim_copy(code);
+        if (c.empty()) { err = "Verification code is required"; return false; }
+        int cid = -1;
+        {
+            std::lock_guard<std::mutex> lk(userbot_mu_);
+            cid = userbot_client_id_;
+            userbot_auth_error_.clear();
+        }
+        if (cid < 0) { err = "Userbot login session is not active"; return false; }
+        auto res = send_sync(cid, {{"@type", "checkAuthenticationCode"}, {"code", c}}, 12000);
+        if (!res || res->value("@type", "") == "error") {
+            err = res ? res->value("message", "Invalid verification code") : "checkAuthenticationCode timed out";
+            std::lock_guard<std::mutex> lk(userbot_mu_);
+            userbot_auth_error_ = err;
+            return false;
+        }
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(6);
+        while (std::chrono::steady_clock::now() < deadline) {
+            {
+                std::lock_guard<std::mutex> lk(userbot_mu_);
+                if (userbot_auth_state_ == "wait_password" || userbot_auth_state_ == "ready") return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        }
+        return true;
+    }
+
+    bool userbot_submit_password(const std::string& password, std::string& err) {
+        if (password.empty()) { err = "2FA cloud password is required"; return false; }
+        int cid = -1;
+        {
+            std::lock_guard<std::mutex> lk(userbot_mu_);
+            cid = userbot_client_id_;
+            userbot_auth_error_.clear();
+        }
+        if (cid < 0) { err = "Userbot login session is not active"; return false; }
+        auto res = send_sync(cid, {{"@type", "checkAuthenticationPassword"}, {"password", password}}, 12000);
+        if (!res || res->value("@type", "") == "error") {
+            err = res ? res->value("message", "Invalid 2FA password") : "checkAuthenticationPassword timed out";
+            std::lock_guard<std::mutex> lk(userbot_mu_);
+            userbot_auth_error_ = err;
+            return false;
+        }
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(6);
+        while (std::chrono::steady_clock::now() < deadline) {
+            {
+                std::lock_guard<std::mutex> lk(userbot_mu_);
+                if (userbot_auth_state_ == "ready") return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        }
+        return true;
+    }
+
+    bool userbot_logout(std::string& err) {
+        int cid = -1;
+        {
+            std::lock_guard<std::mutex> lk(userbot_mu_);
+            cid = userbot_client_id_;
+            userbot_auth_state_ = "idle";
+            userbot_username_.clear();
+            userbot_phone_.clear();
+            userbot_pending_phone_.clear();
+            userbot_self_id_ = 0;
+            userbot_client_id_ = -1;
+        }
+        if (cid >= 0 && lib_.is_loaded()) {
+            lib_.send(cid, json{{"@type", "logOut"}}.dump());
+        }
+        cfg_.userbot_enabled = false;
+        std::string serr;
+        cfg_.save_env_file(serr);
+        save_session_metadata();
+        return true;
+    }
+
     bool is_chat_allowed_for_browser(int64_t chat_id) const {
         auto rs = cfg_.get_runtime();
         if (rs.userbot_allowed_chats.empty()) return true;
@@ -680,11 +1060,11 @@ public:
     }
 
     json userbot_status_json() const {
-        bool ready = (primary_client_id() >= 0) && cfg_.userbot_enabled;
+        bool ready = (browser_client_id() >= 0) && cfg_.userbot_enabled;
         std::string reason;
         if (!cfg_.userbot_enabled) {
             reason = "Channel Browser disabled (set USERBOT_ENABLED=true in telestreambot.env)";
-        } else if (primary_client_id() < 0) {
+        } else if (browser_client_id() < 0) {
             reason = "TDLib client not yet connected (configure API_ID, API_HASH, BOT_TOKEN)";
         }
         json allowed = json::array();
@@ -712,7 +1092,7 @@ public:
     }
 
     bool userbot_list_channels(int limit, json& out_channels, std::string& err) {
-        int cid = primary_client_id();
+        int cid = browser_client_id();
         if (cid < 0) { err = "TDLib client not connected"; return false; }
         out_channels = json::array();
         auto chats_res = send_sync(cid, {{"@type", "getChats"}, {"limit", std::clamp(limit, 1, 200)}}, 10000);
@@ -761,7 +1141,7 @@ public:
 
     bool userbot_list_items(int64_t chat_id, const std::string& query, int limit, int64_t offset_id,
                             json& out_items, std::string& err) {
-        int cid = primary_client_id();
+        int cid = browser_client_id();
         if (cid < 0) { err = "TDLib client not connected"; return false; }
         if (!is_chat_allowed_for_browser(chat_id)) { err = "chat_id is not in USERBOT_ALLOWED_CHATS"; return false; }
         limit = std::clamp(limit, 1, 100);
@@ -852,7 +1232,7 @@ public:
 
     bool userbot_edit_message(int64_t chat_id, int64_t msg_id, const std::string& text, std::string& err) {
         if (!cfg_.userbot_mutate) { err = "mutations disabled (set USERBOT_ENABLE_MUTATIONS=true)"; return false; }
-        int cid = primary_client_id();
+        int cid = browser_client_id();
         if (cid < 0) { err = "TDLib client not connected"; return false; }
         json req = {
             {"@type", "editMessageText"},
@@ -873,7 +1253,7 @@ public:
 
     bool userbot_delete_message(int64_t chat_id, int64_t msg_id, std::string& err) {
         if (!cfg_.userbot_mutate) { err = "mutations disabled (set USERBOT_ENABLE_MUTATIONS=true)"; return false; }
-        int cid = primary_client_id();
+        int cid = browser_client_id();
         if (cid < 0) { err = "TDLib client not connected"; return false; }
         json req = {
             {"@type", "deleteMessages"},
@@ -890,7 +1270,7 @@ public:
     }
 
     std::optional<FileInfo> get_chat_message_file_info(int64_t chat_id, int64_t message_id, std::string& err) {
-        int cid = primary_client_id();
+        int cid = browser_client_id();
         if (cid < 0) { err = "TDLib client not connected"; return std::nullopt; }
         int64_t td_msg_id = message_id << 20;
         auto res = send_sync(cid, {
@@ -906,7 +1286,7 @@ public:
     }
 
     bool resolve_public_chat(const std::string& username, int64_t& out_chat_id, std::string& out_title, std::string& err) {
-        int cid = primary_client_id();
+        int cid = browser_client_id();
         if (cid < 0) { err = "TDLib client not connected"; return false; }
         std::string u = username;
         if (!u.empty() && u[0] == '@') u.erase(u.begin());
@@ -1030,6 +1410,83 @@ private:
     }
 
     void handle_auth_update(int cid, const json& state) {
+        // First check if this update belongs to the dedicated Userbot TDLib client
+        {
+            int ub_cid = -1;
+            {
+                std::lock_guard<std::mutex> lk(userbot_mu_);
+                ub_cid = userbot_client_id_;
+            }
+            if (cid == ub_cid && ub_cid >= 0) {
+                std::string st = state.value("@type", "");
+                if (st == "authorizationStateWaitTdlibParameters") {
+                    json params = {
+                        {"@type", "setTdlibParameters"},
+                        {"use_test_dc", false},
+                        {"database_directory", "tdlib_db/userbot"},
+                        {"files_directory", "tdlib_db/userbot/files"},
+                        {"database_encryption_key", ""},
+                        {"use_file_database", true},
+                        {"use_chat_info_database", true},
+                        {"use_message_database", true},
+                        {"use_secret_chats", false},
+                        {"api_id", cfg_.api_id},
+                        {"api_hash", cfg_.api_hash},
+                        {"system_language_code", "en"},
+                        {"device_model", "TeleStreamBot C++20 Userbot"},
+                        {"application_version", kVersionString}
+                    };
+                    lib_.send(cid, params.dump());
+                } else if (st == "authorizationStateWaitPhoneNumber") {
+                    std::string pending_ph;
+                    {
+                        std::lock_guard<std::mutex> lk(userbot_mu_);
+                        userbot_auth_state_ = "wait_phone";
+                        pending_ph = userbot_pending_phone_;
+                        userbot_pending_phone_.clear();
+                    }
+                    if (!pending_ph.empty()) {
+                        lib_.send(cid, json{{"@type", "setAuthenticationPhoneNumber"}, {"phone_number", pending_ph}}.dump());
+                    }
+                } else if (st == "authorizationStateWaitCode") {
+                    std::lock_guard<std::mutex> lk(userbot_mu_);
+                    userbot_auth_state_ = "wait_code";
+                } else if (st == "authorizationStateWaitPassword") {
+                    std::lock_guard<std::mutex> lk(userbot_mu_);
+                    userbot_auth_state_ = "wait_password";
+                    userbot_password_hint_ = state.value("password_hint", "");
+                } else if (st == "authorizationStateReady") {
+                    {
+                        std::lock_guard<std::mutex> lk(userbot_mu_);
+                        userbot_auth_state_ = "ready";
+                        userbot_auth_error_.clear();
+                    }
+                    std::thread([this, cid]() {
+                        auto me = send_sync(cid, {{"@type", "getMe"}}, 8000);
+                        if (me && me->value("@type", "") == "user") {
+                            std::lock_guard<std::mutex> lk(userbot_mu_);
+                            userbot_self_id_ = me->value("id", int64_t{0});
+                            if (me->contains("usernames") && (*me)["usernames"].contains("editable_username")) {
+                                userbot_username_ = (*me)["usernames"].value("editable_username", "");
+                            } else {
+                                userbot_username_ = me->value("first_name", "User");
+                            }
+                        }
+                        cfg_.userbot_enabled = true;
+                        std::string serr;
+                        cfg_.save_env_file(serr);
+                        save_session_metadata();
+                        hub_.log("INFO", "Telegram Userbot account connected! Session saved in tdlib_db/userbot/ and " + cfg_.env_path + " updated.");
+                    }).detach();
+                } else if (st == "authorizationStateClosed") {
+                    std::lock_guard<std::mutex> lk(userbot_mu_);
+                    userbot_auth_state_ = "idle";
+                    userbot_client_id_ = -1;
+                }
+                return;
+            }
+        }
+
         std::shared_ptr<WorkerInstance> w;
         {
             std::lock_guard<std::mutex> lk(clients_mu_);
@@ -1227,6 +1684,19 @@ private:
 
     mutable std::mutex workers_mu_;
     std::vector<std::shared_ptr<WorkerInstance>> workers_;
+
+    mutable std::mutex auth_mu_;
+    std::string bot_last_error_;
+
+    mutable std::mutex userbot_mu_;
+    int userbot_client_id_ = -1;
+    std::string userbot_auth_state_ = "idle";
+    std::string userbot_phone_;
+    std::string userbot_pending_phone_;
+    std::string userbot_username_;
+    int64_t userbot_self_id_ = 0;
+    std::string userbot_password_hint_;
+    std::string userbot_auth_error_;
 };
 
 } // namespace tsb
