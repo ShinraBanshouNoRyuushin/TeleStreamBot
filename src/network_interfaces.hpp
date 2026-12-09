@@ -279,4 +279,133 @@ inline bool bind_outbound_socket_to_interface(
     return false;
 }
 
+
+struct MtuApplyResult {
+    bool ok = false;
+    bool changed = false;
+    bool needs_admin = false;
+    std::string adapter_name;
+    uint32_t prev_ipv4_mtu = 0;
+    uint32_t prev_ipv6_mtu = 0;
+    int target_mtu = 1280;
+    std::string status; // "already_ok", "applied", "needs_admin", "not_found", "unsupported"
+    std::string detail;
+
+    json to_json() const {
+        return json{
+            {"ok", ok},
+            {"changed", changed},
+            {"needs_admin", needs_admin},
+            {"adapter_name", adapter_name},
+            {"prev_ipv4_mtu", prev_ipv4_mtu},
+            {"prev_ipv6_mtu", prev_ipv6_mtu},
+            {"target_mtu", target_mtu},
+            {"status", status},
+            {"detail", detail}
+        };
+    }
+};
+
+inline MtuApplyResult check_and_apply_adapter_mtu(const std::string& adapter_name, int target_mtu = 1280) {
+    MtuApplyResult res;
+    res.adapter_name = adapter_name;
+    res.target_mtu = std::clamp(target_mtu, 576, 1500);
+    if (adapter_name.empty() || adapter_name == "auto") {
+        res.status = "not_found";
+        res.detail = "No specific adapter selected";
+        return res;
+    }
+#ifdef _WIN32
+    auto ifaces = scan_network_interfaces();
+    uint32_t if_idx = 0;
+    std::string friendly_name = adapter_name;
+    for (const auto& it : ifaces) {
+        if (it.name == adapter_name || it.id == adapter_name) {
+            if_idx = it.if_index;
+            friendly_name = it.name;
+            break;
+        }
+    }
+    res.adapter_name = friendly_name;
+    if (if_idx == 0) {
+        res.status = "not_found";
+        res.detail = "Adapter not currently present or disconnected";
+        return res;
+    }
+
+    auto query_mtu = [&](ADDRESS_FAMILY fam) -> uint32_t {
+        MIB_IPINTERFACE_ROW row{};
+        InitializeIpInterfaceEntry(&row);
+        row.Family = fam;
+        row.InterfaceIndex = if_idx;
+        if (GetIpInterfaceEntry(&row) == NO_ERROR) {
+            return row.NlMtu;
+        }
+        return 0;
+    };
+    res.prev_ipv4_mtu = query_mtu(AF_INET);
+    res.prev_ipv6_mtu = query_mtu(AF_INET6);
+
+    const bool v4_ok = (res.prev_ipv4_mtu == 0 || res.prev_ipv4_mtu == static_cast<uint32_t>(res.target_mtu));
+    const bool v6_ok = (res.prev_ipv6_mtu == 0 || res.prev_ipv6_mtu == static_cast<uint32_t>(res.target_mtu));
+    if (v4_ok && v6_ok) {
+        res.ok = true;
+        res.changed = false;
+        res.status = "already_ok";
+        res.detail = "MTU already matches target (" + std::to_string(res.target_mtu) + ") — no netsh needed";
+        return res;
+    }
+
+    auto run_hidden_netsh = [](const std::string& args) -> DWORD {
+        std::string full = "netsh " + args;
+        int wlen = MultiByteToWideChar(CP_UTF8, 0, full.c_str(), static_cast<int>(full.size()), nullptr, 0);
+        std::wstring cmd(wlen, L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, full.c_str(), static_cast<int>(full.size()), cmd.data(), wlen);
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        si.dwFlags = STARTF_USESHOWWINDOW;
+        si.wShowWindow = SW_HIDE;
+        PROCESS_INFORMATION pi{};
+        if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+            return 9999;
+        }
+        WaitForSingleObject(pi.hProcess, 5000);
+        DWORD code = 1;
+        GetExitCodeProcess(pi.hProcess, &code);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return code;
+    };
+
+    DWORD rc4 = 0, rc6 = 0;
+    if (!v4_ok) {
+        rc4 = run_hidden_netsh("interface ipv4 set subinterface \"" + friendly_name +
+                               "\" mtu=" + std::to_string(res.target_mtu) + " store=active");
+    }
+    if (!v6_ok) {
+        rc6 = run_hidden_netsh("interface ipv6 set subinterface \"" + friendly_name +
+                               "\" mtu=" + std::to_string(res.target_mtu) + " store=persistent");
+    }
+    if (rc4 == 0 && rc6 == 0) {
+        res.ok = true;
+        res.changed = true;
+        res.status = "applied";
+        res.detail = "Applied MTU=" + std::to_string(res.target_mtu) + " on '" + friendly_name + "'";
+    } else {
+        res.ok = false;
+        res.needs_admin = true;
+        res.status = "needs_admin";
+        res.detail = "netsh exited with ipv4=" + std::to_string(rc4) + ", ipv6=" + std::to_string(rc6) +
+                     " (Run TeleStream Bot as Administrator to modify OS interface MTU)";
+    }
+    return res;
+#else
+    res.ok = true;
+    res.status = "unsupported";
+    res.detail = "Windows netsh MTU control is only active on Windows hosts";
+    return res;
+#endif
+}
+
 } // namespace tsb
+

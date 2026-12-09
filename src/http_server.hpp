@@ -1311,6 +1311,8 @@ private:
                 if (!td_.userbot_react_message(ch_id, m_id, emoji, err)) {
                     send_json(fd, 500, {{"error", err}});
                 } else {
+                    td_.invalidate_items_cache();
+                    hub_.broadcast_event("tg_sync", {{"kind", "react"}, {"chat_id", ch_id}, {"message_id", m_id}});
                     send_json(fd, 200, {{"ok", true}});
                 }
             } catch (const std::exception& e) {
@@ -1325,11 +1327,41 @@ private:
                 json body = json::parse(req.body);
                 int64_t ch_id = body.value("chat_id", int64_t{0});
                 int64_t m_id  = body.value("message_id", int64_t{0});
+                bool disable_notif = body.value("disable_notification", true);
+                bool only_self = body.value("only_for_self", false);
+                bool unpin = body.value("unpin", false);
                 std::string err;
-                if (!td_.userbot_pin_message(ch_id, m_id, err)) {
+                if (!td_.userbot_pin_message(ch_id, m_id, err, disable_notif, only_self, unpin)) {
                     send_json(fd, 500, {{"error", err}});
                 } else {
-                    send_json(fd, 200, {{"ok", true}});
+                    send_json(fd, 200, {{"ok", true}, {"unpinned", unpin}});
+                }
+            } catch (const std::exception& e) {
+                send_json(fd, 400, {{"error", e.what()}});
+            }
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/channel-browser/forward" && req.method == "POST") {
+            try {
+                json body = json::parse(req.body);
+                int64_t from_ch = body.value("from_chat_id", int64_t{0});
+                int64_t to_ch   = body.value("to_chat_id", int64_t{0});
+                bool send_copy  = body.value("send_copy", false);
+                std::vector<int64_t> mids;
+                if (body.contains("message_ids") && body["message_ids"].is_array()) {
+                    for (const auto& el : body["message_ids"]) {
+                        if (el.is_number_integer()) mids.push_back(el.get<int64_t>());
+                    }
+                } else if (body.contains("message_id")) {
+                    mids.push_back(body.value("message_id", int64_t{0}));
+                }
+                std::string err;
+                if (!td_.userbot_forward_messages(from_ch, to_ch, mids, send_copy, err)) {
+                    send_json(fd, 500, {{"error", err}});
+                } else {
+                    send_json(fd, 200, {{"ok", true}, {"forwarded", mids.size()}});
                 }
             } catch (const std::exception& e) {
                 send_json(fd, 400, {{"error", e.what()}});
@@ -1351,6 +1383,8 @@ private:
             if (!sent_ok) {
                     send_json(fd, 400, {{"error", err}});
                 } else {
+                    td_.invalidate_items_cache();
+                    hub_.broadcast_event("tg_sync", {{"kind", req.path == "/api/channel-browser/comment" ? "comment" : "send"}, {"chat_id", chat_id}, {"reply_to", reply_to}});
                     send_json(fd, 200, {{"ok", true}});
                 }
             } catch (const std::exception& e) {
@@ -1364,9 +1398,13 @@ private:
             try {
                 json body = json::parse(req.body);
                 std::string err;
-                if (!td_.userbot_edit_message(body.value("chat_id", int64_t{0}), body.value("message_id", int64_t{0}), body.value("text", ""), err)) {
+                int64_t ech_id = body.value("chat_id", int64_t{0});
+                int64_t em_id = body.value("message_id", int64_t{0});
+                if (!td_.userbot_edit_message(ech_id, em_id, body.value("text", ""), err)) {
                     send_json(fd, 400, {{"error", err}});
                 } else {
+                    td_.invalidate_items_cache();
+                    hub_.broadcast_event("tg_sync", {{"kind", "edit"}, {"chat_id", ech_id}, {"message_id", em_id}});
                     send_json(fd, 200, {{"ok", true}});
                 }
             } catch (const std::exception& e) {
@@ -1474,7 +1512,10 @@ private:
                     {"general", gn_if ? gn_if->to_json() : json(nullptr)}
                 }},
                 {"proxy", td_.adapter_proxy_status_json()},
-                {"proxies", td_.adapter_proxies_status_json()}
+                {"proxies", td_.adapter_proxies_status_json()},
+                {"mtu_auto_fix_enabled", rs.mtu_auto_fix_enabled},
+                {"mtu_target_value", rs.mtu_target_value},
+                {"mtu_check_interval_sec", rs.mtu_check_interval_sec}
             });
             close_socket(fd);
             return;
@@ -1496,6 +1537,12 @@ private:
                     rs.net_iface_download = body["download_interface"].get<std::string>();
                 if (body.contains("general_interface") && body["general_interface"].is_string())
                     rs.net_iface_general = body["general_interface"].get<std::string>();
+                if (body.contains("mtu_auto_fix_enabled") && body["mtu_auto_fix_enabled"].is_boolean())
+                    rs.mtu_auto_fix_enabled = body["mtu_auto_fix_enabled"].get<bool>();
+                if (body.contains("mtu_target_value") && body["mtu_target_value"].is_number())
+                    rs.mtu_target_value = std::clamp(body["mtu_target_value"].get<int>(), 576, 1500);
+                if (body.contains("mtu_check_interval_sec") && body["mtu_check_interval_sec"].is_number())
+                    rs.mtu_check_interval_sec = std::clamp(body["mtu_check_interval_sec"].get<int>(), 5, 600);
                 RuntimeSettings saved;
                 std::string serr;
                 if (!cfg_.save_runtime(rs, saved, serr)) {
@@ -1511,6 +1558,26 @@ private:
             } catch (const std::exception& e) {
                 send_json(fd, 400, {{"error", e.what()}});
             }
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/network/mtu-apply" && req.method == "POST") {
+            auto rs = cfg_.get_runtime();
+            std::string adapter = rs.net_iface_download;
+            int target_mtu = rs.mtu_target_value;
+            try {
+                if (!req.body.empty()) {
+                    json body = json::parse(req.body);
+                    if (body.contains("adapter") && body["adapter"].is_string() && !body["adapter"].get<std::string>().empty())
+                        adapter = body["adapter"].get<std::string>();
+                    if (body.contains("mtu") && body["mtu"].is_number())
+                        target_mtu = std::clamp(body["mtu"].get<int>(), 576, 1500);
+                }
+            } catch (...) {}
+            auto r = check_and_apply_adapter_mtu(adapter, target_mtu);
+            hub_.io_trace("NET", "mtu_apply", r.adapter_name, 0, r.to_json());
+            send_json(fd, 200, r.to_json());
             close_socket(fd);
             return;
         }
@@ -1698,11 +1765,21 @@ private:
         if (req.path == "/api/channel-browser/delete" && req.method == "POST") {
             try {
                 json body = json::parse(req.body);
+                int64_t ch_id = body.value("chat_id", int64_t{0});
+                bool revoke = body.value("revoke", true);
+                std::vector<int64_t> mids;
+                if (body.contains("message_ids") && body["message_ids"].is_array()) {
+                    for (const auto& el : body["message_ids"]) {
+                        if (el.is_number_integer()) mids.push_back(el.get<int64_t>());
+                    }
+                } else if (body.contains("message_id")) {
+                    mids.push_back(body.value("message_id", int64_t{0}));
+                }
                 std::string err;
-                if (!td_.userbot_delete_message(body.value("chat_id", int64_t{0}), body.value("message_id", int64_t{0}), err)) {
+                if (!td_.userbot_delete_messages(ch_id, mids, err, revoke)) {
                     send_json(fd, 400, {{"error", err}});
                 } else {
-                    send_json(fd, 200, {{"ok", true}});
+                    send_json(fd, 200, {{"ok", true}, {"deleted", mids.size()}});
                 }
             } catch (const std::exception& e) {
                 send_json(fd, 400, {{"error", e.what()}});

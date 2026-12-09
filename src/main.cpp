@@ -93,6 +93,25 @@ int main(int argc, char** argv) {
     // Start TDLib engine asynchronously on a background thread so GUI and HTTP never block.
     td.start_async();
 
+    // Smart Event-Driven / Periodic MTU Guard (runs ONLY when mtu_auto_fix_enabled=true; zero-op if MTU already matches)
+    std::atomic<bool> mtu_stop{false};
+    std::thread mtu_thread([&cfg, &hub, &mtu_stop]() {
+        while (!mtu_stop.load(std::memory_order_relaxed)) {
+            auto rs = cfg.get_runtime();
+            int sleep_sec = std::clamp(rs.mtu_check_interval_sec, 5, 600);
+            if (rs.mtu_auto_fix_enabled && !rs.net_iface_download.empty() && rs.net_iface_download != "auto") {
+                auto r = tsb::check_and_apply_adapter_mtu(rs.net_iface_download, rs.mtu_target_value);
+                if (r.changed || r.needs_admin) {
+                    hub.log(r.ok ? "INFO" : "WARN", "MTU Guard: " + r.detail);
+                }
+                hub.io_trace("NET", "mtu_guard", r.adapter_name, 0, r.to_json());
+            }
+            for (int i = 0; i < sleep_sec * 2 && !mtu_stop.load(std::memory_order_relaxed); ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            }
+        }
+    });
+
     hub.log("INFO", "Control Room UI ready at http://127.0.0.1:" + std::to_string(cfg.port) + "/ui");
     hub.log("INFO", "Disk log file: " + hub.log_file_path());
     hub.log("INFO", "Trace log file: " + hub.trace_file_path());
@@ -107,6 +126,8 @@ int main(int argc, char** argv) {
         tsb::run_windows_gui(cfg, hub);
 
         hub.log("INFO", "Shutting down TeleStream Bot...");
+        mtu_stop.store(true);
+        if (mtu_thread.joinable()) mtu_thread.join();
         server.stop();
         td.shutdown();
         if (http_thread.joinable()) http_thread.join();
@@ -115,6 +136,8 @@ int main(int argc, char** argv) {
 #endif
 
     server.serve_forever();
+    mtu_stop.store(true);
+    if (mtu_thread.joinable()) mtu_thread.join();
     td.shutdown();
     return 0;
 }

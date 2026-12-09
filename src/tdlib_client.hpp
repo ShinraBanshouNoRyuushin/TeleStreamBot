@@ -1492,6 +1492,7 @@ public:
                     {"views", views},
                     {"reply_to_message_id", reply_to_mid},
                     {"is_outgoing", m.value("is_outgoing", false)},
+                    {"is_pinned", m.value("is_pinned", false)},
                     {"text", text},
                     {"entities", entities},
                     {"has_media", fi.has_value()}
@@ -1781,41 +1782,96 @@ public:
         return true;
     }
 
-    bool userbot_pin_message(int64_t chat_id, int64_t message_id, std::string& err) {
+    void invalidate_items_cache() {
+        std::lock_guard<std::mutex> lk(perf_cache_mu_);
+        items_cache_.clear();
+    }
+
+    bool userbot_pin_message(int64_t chat_id, int64_t message_id, std::string& err,
+                             bool disable_notification = true, bool only_for_self = false, bool unpin = false) {
         if (!cfg_.userbot_mutate) { err = "mutations disabled (set USERBOT_ENABLE_MUTATIONS=true)"; return false; }
         int cid = browser_client_id();
         if (cid < 0) { err = "TDLib client not connected"; return false; }
         int64_t td_chat_id = resolve_td_chat_id(chat_id);
-        auto res = send_sync(cid, {
-            {"@type", "pinChatMessage"},
-            {"chat_id", td_chat_id},
-            {"message_id", message_id << 20},
-            {"disable_notification", true},
-            {"only_for_self", false}
-        }, 6000);
+        json req;
+        if (unpin) {
+            req = {
+                {"@type", "unpinChatMessage"},
+                {"chat_id", td_chat_id},
+                {"message_id", message_id << 20}
+            };
+        } else {
+            req = {
+                {"@type", "pinChatMessage"},
+                {"chat_id", td_chat_id},
+                {"message_id", message_id << 20},
+                {"disable_notification", disable_notification},
+                {"only_for_self", only_for_self}
+            };
+        }
+        auto res = send_sync(cid, req, 6000);
         if (!res || res->value("@type", "") == "error") {
-            err = res ? res->value("message", "pinChatMessage failed") : "pin timed out";
+            err = res ? res->value("message", unpin ? "unpinChatMessage failed" : "pinChatMessage failed") : "pin timed out";
             return false;
         }
+        invalidate_items_cache();
+        hub_.broadcast_event("tg_sync", {{"kind", unpin ? "unpin" : "pin"}, {"chat_id", chat_id}, {"message_id", message_id}});
         return true;
     }
 
-    bool userbot_delete_message(int64_t chat_id, int64_t msg_id, std::string& err) {
+    bool userbot_delete_message(int64_t chat_id, int64_t msg_id, std::string& err, bool revoke = true) {
+        return userbot_delete_messages(chat_id, {msg_id}, err, revoke);
+    }
+
+    bool userbot_delete_messages(int64_t chat_id, const std::vector<int64_t>& msg_ids, std::string& err, bool revoke = true) {
         if (!cfg_.userbot_mutate) { err = "mutations disabled (set USERBOT_ENABLE_MUTATIONS=true)"; return false; }
+        if (msg_ids.empty()) { err = "no message_ids provided"; return false; }
         int cid = browser_client_id();
         if (cid < 0) { err = "TDLib client not connected"; return false; }
         int64_t td_chat_id = resolve_td_chat_id(chat_id);
+        json ids_arr = json::array();
+        for (int64_t mid : msg_ids) ids_arr.push_back(mid << 20);
         json req = {
             {"@type", "deleteMessages"},
             {"chat_id", td_chat_id},
-            {"message_ids", json::array({msg_id << 20})},
-            {"revoke", true}
+            {"message_ids", ids_arr},
+            {"revoke", revoke}
         };
         auto res = send_sync(cid, req, 10000);
         if (!res || res->value("@type", "") == "error") {
             err = res ? res->value("message", "deleteMessages failed") : "deleteMessages timed out";
             return false;
         }
+        invalidate_items_cache();
+        hub_.broadcast_event("tg_sync", {{"kind", "delete"}, {"chat_id", chat_id}, {"count", msg_ids.size()}});
+        return true;
+    }
+
+    bool userbot_forward_messages(int64_t from_chat_id, int64_t to_chat_id,
+                                  const std::vector<int64_t>& msg_ids, bool send_copy, std::string& err) {
+        if (!cfg_.userbot_mutate) { err = "mutations disabled (set USERBOT_ENABLE_MUTATIONS=true)"; return false; }
+        if (msg_ids.empty()) { err = "no message_ids provided"; return false; }
+        int cid = browser_client_id();
+        if (cid < 0) { err = "TDLib client not connected"; return false; }
+        int64_t td_from = resolve_td_chat_id(from_chat_id);
+        int64_t td_to = resolve_td_chat_id(to_chat_id);
+        json ids_arr = json::array();
+        for (int64_t mid : msg_ids) ids_arr.push_back(mid << 20);
+        json req = {
+            {"@type", "forwardMessages"},
+            {"chat_id", td_to},
+            {"from_chat_id", td_from},
+            {"message_ids", ids_arr},
+            {"send_copy", send_copy},
+            {"remove_caption", false}
+        };
+        auto res = send_sync(cid, req, 12000);
+        if (!res || res->value("@type", "") == "error") {
+            err = res ? res->value("message", "forwardMessages failed") : "forwardMessages timed out";
+            return false;
+        }
+        invalidate_items_cache();
+        hub_.broadcast_event("tg_sync", {{"kind", "forward"}, {"chat_id", to_chat_id}, {"from_chat_id", from_chat_id}});
         return true;
     }
 
@@ -1900,6 +1956,9 @@ public:
         return !out_bytes.empty();
     }
 
+    // Continuous Sliding-Window Async Prefetch Pipeline (saturates download adapter with 0 extra worker bots)
+    // Eliminates stop-and-wait stalls by keeping a large async TDLib downloadFile window in-flight so TDLib's
+    // internal multi-connection MTProto FileDownloader pipelines parallel DC chunks continuously.
     bool stream_browser_range(int64_t chat_id, int64_t message_id, int64_t start, int64_t end,
                               const std::atomic<bool>& cancelled,
                               const std::function<bool(const char*, size_t)>& sink,
@@ -1912,25 +1971,89 @@ public:
 
         auto rs = cfg_.get_runtime();
         int64_t chunk_sz = static_cast<int64_t>(normalize_chunk_size_kb(rs.stream_chunk_size_kb)) * 1024;
+        int64_t prefetch_mult = std::clamp(rs.stream_prefetch_chunks, 4, 16);
+        int64_t window_sz = std::clamp(chunk_sz * prefetch_mult, int64_t{8 * 1024 * 1024}, int64_t{32 * 1024 * 1024});
+
         int64_t pos = start;
+        int64_t prefetched_until = start;
+        std::string cached_local_path = fi->local_path;
+
+        auto issue_sliding_prefetch = [&](int64_t from_pos) {
+            int64_t rem = (end - from_pos) + 1;
+            if (rem <= 0) return;
+            int64_t win = std::min(window_sz, rem);
+            auto dl = send_sync(cid, {
+                {"@type", "downloadFile"},
+                {"file_id", fi->td_file_id},
+                {"priority", 32},
+                {"offset", from_pos},
+                {"limit", win},
+                {"synchronous", false}
+            }, 4000, &cancelled);
+            if (dl && dl->value("@type", "") == "file" && dl->contains("local")) {
+                std::string lp = (*dl)["local"].value("path", "");
+                if (!lp.empty()) cached_local_path = lp;
+            }
+            prefetched_until = from_pos + win;
+        };
+
+        // Kick off initial full sliding window immediately
+        issue_sliding_prefetch(pos);
+
         while (pos <= end && !cancelled.load(std::memory_order_relaxed)) {
             int64_t lim = std::min(chunk_sz, (end - pos) + 1);
-            bool ok = false;
-            for (int attempt = 0; attempt < 3 && !cancelled.load(std::memory_order_relaxed); ++attempt) {
-                auto dl = send_sync(cid, {
-                    {"@type", "downloadFile"},
+            // Keep sliding window ahead whenever buffered-ahead drops below 50% of window_sz
+            if (prefetched_until < end + 1 && (prefetched_until - pos) < (window_sz / 2)) {
+                issue_sliding_prefetch(pos);
+            }
+
+            // Wait event-driven (via updateFile CV) until at least `lim` bytes are ready at `pos`
+            int64_t ready_bytes = 0;
+            auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(18);
+            while (!cancelled.load(std::memory_order_relaxed)) {
+                auto pfx = send_sync(cid, {
+                    {"@type", "getFileDownloadedPrefixSize"},
                     {"file_id", fi->td_file_id},
-                    {"priority", 32},
-                    {"offset", pos},
-                    {"limit", lim},
-                    {"synchronous", true}
-                }, 15000, &cancelled);
-                if (dl && dl->value("@type", "") == "file") {
+                    {"offset", pos}
+                }, 4000, &cancelled);
+                if (pfx && pfx->value("@type", "") == "fileDownloadedPrefixSize") {
+                    ready_bytes = pfx->value("count", int64_t{0});
+                }
+                if (ready_bytes >= lim || (ready_bytes > 0 && pos + ready_bytes > end)) {
+                    break;
+                }
+                if (std::chrono::steady_clock::now() >= deadline) {
+                    break;
+                }
+                std::unique_lock<std::mutex> lk(file_update_mu_);
+                file_update_cv_.wait_for(lk, std::chrono::milliseconds(60));
+            }
+
+            int64_t to_read = (ready_bytes > 0) ? std::min(lim, ready_bytes) : lim;
+            bool ok = false;
+
+            // Fast path: read directly from TDLib local file or readFilePart once prefix is ready
+            if (ready_bytes > 0) {
+                if (!cached_local_path.empty()) {
+                    std::ifstream f(cached_local_path, std::ios::binary);
+                    if (f) {
+                        f.seekg(pos);
+                        std::string buf(static_cast<size_t>(to_read), '\0');
+                        f.read(buf.data(), to_read);
+                        auto got = f.gcount();
+                        if (got > 0) {
+                            if (!sink(buf.data(), static_cast<size_t>(got))) return false;
+                            pos += got;
+                            ok = true;
+                        }
+                    }
+                }
+                if (!ok) {
                     auto rd = send_sync(cid, {
                         {"@type", "readFilePart"},
                         {"file_id", fi->td_file_id},
                         {"offset", pos},
-                        {"count", lim}
+                        {"count", to_read}
                     }, 8000, &cancelled);
                     if (rd && rd->value("@type", "") == "data" && rd->contains("data")) {
                         std::string raw = base64_decode(rd->value("data", ""));
@@ -1938,31 +2061,45 @@ public:
                             if (!sink(raw.data(), raw.size())) return false;
                             pos += static_cast<int64_t>(raw.size());
                             ok = true;
-                            break;
                         }
                     }
-                    std::string lpath = (*dl)["local"].value("path", "");
-                    if (!lpath.empty()) {
-                        std::ifstream f(lpath, std::ios::binary);
-                        if (f) {
-                            f.seekg(pos);
-                            std::string buf(static_cast<size_t>(lim), '\0');
-                            f.read(buf.data(), lim);
-                            auto got = f.gcount();
-                            if (got > 0) {
-                                if (!sink(buf.data(), static_cast<size_t>(got))) return false;
-                                pos += got;
+                }
+            }
+
+            // Fallback path: synchronous single-chunk fetch if async prefix timed out
+            if (!ok) {
+                for (int attempt = 0; attempt < 2 && !cancelled.load(std::memory_order_relaxed); ++attempt) {
+                    auto dl = send_sync(cid, {
+                        {"@type", "downloadFile"},
+                        {"file_id", fi->td_file_id},
+                        {"priority", 32},
+                        {"offset", pos},
+                        {"limit", lim},
+                        {"synchronous", true}
+                    }, 15000, &cancelled);
+                    if (dl && dl->value("@type", "") == "file") {
+                        if (dl->contains("local")) {
+                            std::string lp = (*dl)["local"].value("path", "");
+                            if (!lp.empty()) cached_local_path = lp;
+                        }
+                        auto rd = send_sync(cid, {
+                            {"@type", "readFilePart"},
+                            {"file_id", fi->td_file_id},
+                            {"offset", pos},
+                            {"count", lim}
+                        }, 8000, &cancelled);
+                        if (rd && rd->value("@type", "") == "data" && rd->contains("data")) {
+                            std::string raw = base64_decode(rd->value("data", ""));
+                            if (!raw.empty()) {
+                                if (!sink(raw.data(), raw.size())) return false;
+                                pos += static_cast<int64_t>(raw.size());
                                 ok = true;
                                 break;
                             }
                         }
                     }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(150 * (attempt + 1)));
                 }
-                if (rs.stream_adaptive_fallback && chunk_sz > 256 * 1024) {
-                    chunk_sz = (chunk_sz > 512 * 1024) ? (512 * 1024) : (256 * 1024);
-                    lim = std::min(chunk_sz, (end - pos) + 1);
-                }
-                std::this_thread::sleep_for(std::chrono::milliseconds(200 * (attempt + 1)));
             }
             if (!ok) { err = "browser stream chunk failed"; return false; }
         }
@@ -2034,6 +2171,14 @@ public:
             }
         }
         if (target_pid > 0) {
+            {
+                std::lock_guard<std::mutex> lk(proxy_status_mu_);
+                auto ait = active_proxy_id_per_client_.find(cid);
+                if (ait != active_proxy_id_per_client_.end() && ait->second == target_pid) {
+                    return; // Already active on this proxy — zero-cost no-op (prevents connection resets!)
+                }
+                active_proxy_id_per_client_[cid] = target_pid;
+            }
             send_sync(cid, {{"@type", "enableProxy"}, {"proxy_id", target_pid}}, 4000);
             hub_.io_trace("CONFIG", "tdlib_proxy_switch", resolved_role, 0,
                           {{"client_id", cid}, {"requested_role", role}, {"resolved_role", resolved_role}, {"proxy_id", target_pid}});
@@ -2106,6 +2251,7 @@ public:
             {
                 std::lock_guard<std::mutex> lk(proxy_status_mu_);
                 client_role_proxy_ids_.clear();
+                active_proxy_id_per_client_.clear();
             }
             hub_.log("INFO", "Network routing set to OS default (auto); all local adapter SOCKS5 proxies disabled.");
             return;
@@ -2138,6 +2284,7 @@ public:
             int added_id = (res && res->contains("id")) ? res->value("id", 0) : 0;
             if (enable_now && added_id > 0) {
                 send_sync(cid, {{"@type", "enableProxy"}, {"proxy_id", added_id}}, 4000);
+                { std::lock_guard<std::mutex> lk(proxy_status_mu_); active_proxy_id_per_client_[cid] = added_id; }
             }
             {
                 std::lock_guard<std::mutex> lk(proxy_status_mu_);
@@ -2174,6 +2321,7 @@ public:
             {
                 std::lock_guard<std::mutex> lk(proxy_status_mu_);
                 client_role_proxy_ids_[cid].clear();
+                active_proxy_id_per_client_.erase(cid);
             }
             const bool is_userbot = (cid == ub_cid);
             // Bot streaming workers default to Download proxy; Userbot defaults to General (or Download if General auto)
@@ -2670,11 +2818,25 @@ private:
                 handle_auth_update(cid, msg["authorization_state"]);
             } else if (type == "updateFile" && msg.contains("file")) {
                 handle_upload_file_update(msg["file"]);
+                file_update_cv_.notify_all();
             } else if (type == "updateNewMessage" && cid >= 0 && msg.contains("message")) {
                 json m = msg["message"];
+                int64_t ch_id = m.value("chat_id", int64_t{0});
+                int64_t mid = m.value("id", int64_t{0}) >> 20;
+                invalidate_items_cache();
+                hub_.broadcast_event("tg_sync", {{"kind", "new_message"}, {"chat_id", ch_id}, {"message_id", mid}});
                 std::thread([this, cid, m = std::move(m)]() {
                     handle_incoming_message(cid, m);
                 }).detach();
+            } else if (type == "updateMessageContent" || type == "updateMessageEdited" ||
+                       type == "updateDeleteMessages" || type == "updateMessageInteractionInfo" ||
+                       type == "updateMessageIsPinned" || type == "updateMessageSendSucceeded") {
+                int64_t ch_id = msg.value("chat_id", int64_t{0});
+                if (ch_id == 0 && msg.contains("message") && msg["message"].is_object()) {
+                    ch_id = msg["message"].value("chat_id", int64_t{0});
+                }
+                invalidate_items_cache();
+                hub_.broadcast_event("tg_sync", {{"kind", type}, {"chat_id", ch_id}});
             } else if (type == "error" && cid >= 0 && !msg.contains("@extra")) {
                 std::lock_guard<std::mutex> lk(clients_mu_);
                 auto it = clients_by_td_id_.find(cid);
@@ -2994,6 +3156,9 @@ private:
     mutable std::mutex proxy_status_mu_;
     std::unordered_map<std::string, RoleProxyStatus> role_proxy_status_;
     std::unordered_map<int, std::unordered_map<std::string, int>> client_role_proxy_ids_;
+    std::unordered_map<int, int> active_proxy_id_per_client_;
+    std::mutex file_update_mu_;
+    std::condition_variable file_update_cv_;
 
     struct CachedItems { json data; std::chrono::steady_clock::time_point ts; };
     struct CachedThumb { std::string bytes; std::string mime; };

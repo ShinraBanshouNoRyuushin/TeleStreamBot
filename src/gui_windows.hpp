@@ -123,11 +123,39 @@ inline void launch_fallback_browser(int port, ConsoleHub* hub) {
 
 inline void show_main_window() {
     if (!g_gui.hwnd) return;
-    if (!IsWindowVisible(g_gui.hwnd)) {
+    const bool was_hidden = !IsWindowVisible(g_gui.hwnd);
+    const bool was_minimized = (IsIconic(g_gui.hwnd) != FALSE);
+    if (was_hidden || was_minimized) {
+        // Restore cleanly even when minimized to taskbar (IsIconic=TRUE, IsWindowVisible=TRUE)
         ShowWindow(g_gui.hwnd, SW_RESTORE);
+    } else {
+        ShowWindow(g_gui.hwnd, SW_SHOW);
+    }
+    // Reliably bring to foreground across Windows focus-stealing restrictions
+    HWND fg = GetForegroundWindow();
+    DWORD fg_tid = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+    DWORD cur_tid = GetCurrentThreadId();
+    bool attached = false;
+    if (fg_tid != 0 && fg_tid != cur_tid) {
+        attached = (AttachThreadInput(fg_tid, cur_tid, TRUE) != FALSE);
+    }
+    BringWindowToTop(g_gui.hwnd);
+    SetForegroundWindow(g_gui.hwnd);
+    SetActiveWindow(g_gui.hwnd);
+    if (attached) {
+        AttachThreadInput(fg_tid, cur_tid, FALSE);
     }
     apply_titlebar_colors(g_gui.hwnd);
-    SetForegroundWindow(g_gui.hwnd);
+    if (g_gui.controller) {
+        RECT bounds{};
+        GetClientRect(g_gui.hwnd, &bounds);
+        g_gui.controller->put_Bounds(bounds);
+        g_gui.controller->put_IsVisible(TRUE);
+    }
+    if (g_gui.hub) {
+        g_gui.hub->io_trace("GUI", "tray_restore", "main_window", 0,
+                            {{"was_hidden", was_hidden}, {"was_minimized", was_minimized}});
+    }
 }
 
 inline void show_tray_menu(HWND hwnd) {
@@ -348,6 +376,7 @@ inline LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
     case WM_TRAYICON:
         switch (LOWORD(lParam)) {
         case WM_LBUTTONUP:
+        case WM_LBUTTONDBLCLK:
             if (g_gui.fallback_launched) {
                 open_in_browser(L"http://127.0.0.1:" + std::to_wstring(g_gui.port) + L"/ui");
             } else {

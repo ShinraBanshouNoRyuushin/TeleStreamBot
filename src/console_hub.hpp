@@ -71,6 +71,17 @@ public:
         broadcast_cb_ = std::move(cb);
     }
 
+    void broadcast_event(const std::string& type, const json& data) {
+        std::function<void(const std::string&)> cb;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            cb = broadcast_cb_;
+        }
+        if (cb) {
+            cb(json{{"type", type}, {"data", data}}.dump());
+        }
+    }
+
     std::string log_file_path() const {
         std::lock_guard<std::mutex> lk(mu_);
         return log_file_path_;

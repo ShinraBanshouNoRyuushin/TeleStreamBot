@@ -16,7 +16,7 @@ namespace tsb {
 
 using json = nlohmann::json;
 
-inline constexpr const char* kVersionString = "4.14.0-cpp23-tdlib";
+inline constexpr const char* kVersionString = "4.15.0-cpp23-tdlib";
 inline constexpr const char* kRuntimeSettingsFile = "telestreambot.settings.json";
 
 inline std::string trim_copy(std::string s) {
@@ -160,6 +160,9 @@ struct RuntimeSettings {
     std::string net_iface_upload = "auto";
     std::string net_iface_download = "auto";
     std::string net_iface_general = "auto";
+    bool mtu_auto_fix_enabled = false;       // Smart MTU guard for download adapter (only applies if MTU != target)
+    int mtu_target_value = 1280;             // Default 1280 for cellular USB tethering PMTUD stability
+    int mtu_check_interval_sec = 30;         // Check interval when enabled
     std::string log_level = "TRACE"; // Default ALWAYS TRACE (TRACE|DEBUG|INFO|WARN|ERROR)
     json ui_state = json{
         {"filter_all", true},
@@ -247,6 +250,9 @@ struct RuntimeSettings {
             {"net_iface_upload", net_iface_upload},
             {"net_iface_download", net_iface_download},
             {"net_iface_general", net_iface_general},
+            {"mtu_auto_fix_enabled", mtu_auto_fix_enabled},
+            {"mtu_target_value", mtu_target_value},
+            {"mtu_check_interval_sec", mtu_check_interval_sec},
             {"log_level", log_level},
             {"ui_state", ui_state},
         };
@@ -317,6 +323,12 @@ struct RuntimeSettings {
             base.net_iface_download = j["net_iface_download"].get<std::string>();
         if (j.contains("net_iface_general") && j["net_iface_general"].is_string())
             base.net_iface_general = j["net_iface_general"].get<std::string>();
+        if (j.contains("mtu_auto_fix_enabled") && j["mtu_auto_fix_enabled"].is_boolean())
+            base.mtu_auto_fix_enabled = j["mtu_auto_fix_enabled"].get<bool>();
+        if (j.contains("mtu_target_value") && j["mtu_target_value"].is_number())
+            base.mtu_target_value = std::clamp(j["mtu_target_value"].get<int>(), 576, 1500);
+        if (j.contains("mtu_check_interval_sec") && j["mtu_check_interval_sec"].is_number())
+            base.mtu_check_interval_sec = std::clamp(j["mtu_check_interval_sec"].get<int>(), 5, 600);
         if (j.contains("log_level") && j["log_level"].is_string())
             base.log_level = j["log_level"].get<std::string>();
         if (j.contains("ui_state") && j["ui_state"].is_object()) {
