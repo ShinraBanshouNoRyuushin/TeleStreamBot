@@ -438,6 +438,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     .tsb-up-cap { font-size: 10.5px; color: #9ab3d6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .tsb-up-bar-wrap { width: 100%; height: 4px; border-radius: 999px; background: rgba(255,255,255,0.1); overflow: hidden; }
     .tsb-up-bar-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #e94560, #ff758f); border-radius: 999px; transition: width 0.2s ease; }
+    .tsb-up-bar-fill.uploaded  { background: linear-gradient(90deg, #0ea5e9, #22d3ee) !important; }
     .tsb-up-bar-fill.completed { background: linear-gradient(90deg, #10b981, #34d399) !important; }
     .tsb-up-bar-fill.failed, .tsb-up-bar-fill.cancelled { background: linear-gradient(90deg, #ef4444, #f87171) !important; }
 
@@ -537,7 +538,13 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     .tsb-uq-badge { font-size: 10px; font-weight: 700; padding: 1px 7px; border-radius: 999px; text-transform: uppercase; }
     .tsb-uq-badge.uploading { background: rgba(233,69,96,0.2); color: #ff7a92; }
     .tsb-uq-badge.queued    { background: rgba(245,158,11,0.2); color: #fcd34d; }
+    .tsb-uq-badge.uploaded  { background: rgba(14,165,233,0.22); color: #38bdf8; }
     .tsb-uq-badge.completed { background: rgba(16,185,129,0.2); color: #6ee7b7; }
+    .tsb-uq-group-hdr { cursor: pointer; user-select: none; }
+    .tsb-uq-group-hdr:hover { background: rgba(56, 189, 248, 0.08); }
+    .tsb-uq-chevron { display: inline-block; width: 14px; font-size: 12px; color: #7dd3fc; transition: transform 0.16s ease; margin-right: 4px; }
+    .tsb-uq-group.collapsed .tsb-uq-chevron { transform: rotate(-90deg); }
+    .tsb-uq-group.collapsed .tsb-uq-group-items { display: none !important; }
     .tsb-uq-badge.cancelled, .tsb-uq-badge.failed { background: rgba(239,68,68,0.22); color: #fca5a5; }
 
     /* =========================================================================
@@ -2819,31 +2826,9 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           });
         });
 
-        const aid = String(it.media_album_id || '0');
-        const hasAlbum = (aid && aid !== '0');
-        if (hasAlbum) {
-          const prevEl = frag.lastElementChild;
-          if (prevEl && prevEl.classList && prevEl.classList.contains('tg-album-group') && prevEl.dataset.albumId === aid) {
-            prevEl.appendChild(row);
-            const cntEl = prevEl.querySelector('.tg-album-cnt');
-            if (cntEl) cntEl.textContent = String(prevEl.querySelectorAll('.tg-msg-row').length);
-          } else {
-            // Check if next visible item also shares this media_album_id before wrapping as a grouped album
-            const nextIt = tgVisibleItems[tgVisibleItems.indexOf(it) + 1];
-            if (nextIt && String(nextIt.media_album_id || '0') === aid) {
-              const grpWrap = document.createElement('div');
-              grpWrap.className = 'tg-album-group';
-              grpWrap.dataset.albumId = aid;
-              grpWrap.innerHTML = `<div class="tg-album-group-hdr"><span>📎 Grouped Album</span><span><span class="tg-album-cnt">1</span> items</span></div>`;
-              grpWrap.appendChild(row);
-              frag.appendChild(grpWrap);
-            } else {
-              frag.appendChild(row);
-            }
-          }
-        } else {
-          frag.appendChild(row);
-        }
+        // v4.46.0 Issue 1 Fix: Render every message bubble uniformly without spawning an inconsistent
+        // full-width .tg-album-group box on cache-miss re-renders (e.g. after reply-quote jump + send).
+        frag.appendChild(row);
       }
 
       // Preserve optimistic upload rows while patching feed incrementally
@@ -3307,24 +3292,45 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     };
     const wireBps = Math.max(0, Number((lastQueueSnap && lastQueueSnap.wire_tx_bps) || 0));
     const wireSent = Math.max(0, Number((lastQueueSnap && lastQueueSnap.wire_batch_tx_bytes) || 0));
-    const buildMetaText = (j) => {
+    if (!window.__tsbCollapsedUploadGroups) window.__tsbCollapsedUploadGroups = new Set();
+    const getDisplayState = (j) => {
       const tot = Math.max(0, Number(j.total_bytes || 0));
       const up = Math.max(0, Number(j.uploaded_bytes || 0));
       const rawPct = Math.round(Number(j.progress_pct || 0));
-      const pct = (j.status === 'uploading') ? Math.min(99, rawPct) : rawPct;
-      const parts = [`${pct}%`, `${fmtBytes(up)} / ${fmtBytes(tot)}`];
+      if (j.status === 'completed') return { cls: 'completed', label: 'DONE', pct: 100 };
       if (j.status === 'uploading') {
-        const sp = fmtSpeed(j.speed_bps);
         if (tot > 0 && up >= tot) {
-          parts.push('Finalizing on Telegram…');
-        } else if (sp) {
+          return { cls: 'uploaded', label: 'UPLOADED', pct: 100 };
+        }
+        const fid = Number(j.td_file_id || 0);
+        const sp = Number(j.speed_bps || 0);
+        if (up === 0 && fid === 0 && sp <= 0) {
+          return { cls: 'queued', label: 'QUEUED', pct: 0 };
+        }
+        return { cls: 'uploading', label: 'UPLOADING', pct: Math.min(99, rawPct) };
+      }
+      if (j.status === 'queued') return { cls: 'queued', label: 'QUEUED', pct: 0 };
+      return { cls: String(j.status || 'queued'), label: String(j.status || 'queued').toUpperCase(), pct: rawPct };
+    };
+    const buildMetaText = (j) => {
+      const tot = Math.max(0, Number(j.total_bytes || 0));
+      const up = Math.max(0, Number(j.uploaded_bytes || 0));
+      const ds = getDisplayState(j);
+      const parts = [`${ds.pct}%`, `${fmtBytes(up)} / ${fmtBytes(tot)}`];
+      if (ds.cls === 'completed') {
+        parts.push('Sent to Telegram');
+      } else if (ds.cls === 'uploaded') {
+        parts.push('Uploaded — waiting for album');
+      } else if (ds.cls === 'queued') {
+        parts.push('Queued for upload…');
+      } else if (ds.cls === 'uploading') {
+        const sp = fmtSpeed(j.speed_bps);
+        if (sp) {
           parts.push(sp);
           const eta = fmtEta(j.eta_sec);
           if (eta) parts.push(eta);
-        } else if (up > 0) {
-          parts.push('Uploading…');
         } else {
-          parts.push('Queued for upload…');
+          parts.push('Uploading…');
         }
       } else if (j.status === 'retrying' && j.retry_count) {
         parts.push(`Retry #${j.retry_count}`);
@@ -3351,7 +3357,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     });
 
     const calcGroupSummary = (items) => {
-      let done = 0, activeSpeedSum = 0, remainingBytes = 0, totalGroupBytes = 0, activeCount = 0;
+      let done = 0, uploadedWaiting = 0, activeSpeedSum = 0, remainingBytes = 0, totalGroupBytes = 0, activeCount = 0;
       items.forEach(x => {
         if (x.status === 'completed') { done++; return; }
         if (x.status === 'cancelled' || x.status === 'failed') return;
@@ -3360,9 +3366,13 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         totalGroupBytes += tot;
         remainingBytes += Math.max(0, tot - up);
         if (x.status === 'uploading') {
-          activeCount++;
-          const sp = Number(x.speed_bps || 0);
-          if (sp > 0) activeSpeedSum += sp;
+          if (tot > 0 && up >= tot) {
+            uploadedWaiting++;
+          } else {
+            activeCount++;
+            const sp = Number(x.speed_bps || 0);
+            if (sp > 0) activeSpeedSum += sp;
+          }
         }
       });
       let metricsText = '';
@@ -3387,23 +3397,26 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           metricsText = 'Avg: starting…';
         }
       }
-      return { done, total: items.length, metricsText };
+      const statText = (uploadedWaiting > 0)
+        ? (done > 0 ? `${done}/${items.length} done • ${uploadedWaiting} uploaded` : `${uploadedWaiting}/${items.length} uploaded`)
+        : `${done}/${items.length} done`;
+      return { done, uploadedWaiting, total: items.length, metricsText, statText };
     };
 
     const existingIds = Array.from(listEl.querySelectorAll('.tsb-uq-item')).map(el => el.getAttribute('data-job-id')).join('|');
     const nextIds = jobs.map(j => String(j.id)).join('|');
     if (existingIds === nextIds && nextIds.length > 0 && listEl.querySelector('.tsb-uq-group')) {
-      // In-place update preserves scroll position & button click stability during progress ticks!
+      // In-place update preserves scroll position, collapse state & button click stability during progress ticks!
       jobs.forEach(j => {
         const row = Array.from(listEl.querySelectorAll('.tsb-uq-item')).find(el => el.getAttribute('data-job-id') === String(j.id));
         if (!row) return;
-        const pct = Math.round(Number(j.progress_pct || 0));
+        const ds = getDisplayState(j);
         const prevSt = row.getAttribute('data-job-status') || '';
         const fill = row.querySelector('.tsb-up-bar-fill');
-        if (fill) { fill.className = 'tsb-up-bar-fill ' + j.status; fill.style.width = `${Math.min(100, pct)}%`; }
+        if (fill) { fill.className = 'tsb-up-bar-fill ' + ds.cls; fill.style.width = `${Math.min(100, ds.pct)}%`; }
         const metaSpans = row.querySelectorAll('.tsb-uq-meta > span');
         if (metaSpans[0]) metaSpans[0].textContent = buildMetaText(j);
-        if (metaSpans[1]) { metaSpans[1].className = 'tsb-uq-badge ' + j.status; metaSpans[1].textContent = j.status; }
+        if (metaSpans[1]) { metaSpans[1].className = 'tsb-uq-badge ' + ds.cls; metaSpans[1].textContent = ds.label; }
         if (prevSt !== String(j.status)) {
           row.setAttribute('data-job-status', String(j.status));
           const actWrap = row.querySelector('.tsb-uq-actions');
@@ -3413,6 +3426,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       groups.forEach(grp => {
         const gEl = Array.from(listEl.querySelectorAll('.tsb-uq-group')).find(el => el.getAttribute('data-group-key') === grp.key);
         if (!gEl) return;
+        gEl.classList.toggle('collapsed', window.__tsbCollapsedUploadGroups.has(grp.key));
         const sm = calcGroupSummary(grp.items);
         const spEl = gEl.querySelector('.tsb-uq-group-speed');
         if (spEl) {
@@ -3420,7 +3434,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           spEl.style.display = sm.metricsText ? 'inline-block' : 'none';
         }
         const stEl = gEl.querySelector('.tsb-uq-group-stat');
-        if (stEl) stEl.textContent = `${sm.done}/${sm.total} done`;
+        if (stEl) stEl.textContent = sm.statText;
       });
       return;
     }
@@ -3429,11 +3443,12 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       const gNum = gIdx + 1;
       const hasReply = grp.replyToId > 0 && grp.replyCaption.length > 0;
       const grpTitle = hasReply
-        ? `Group ${gNum}: <span class="tsb-uq-grp-reply">${escHtml(grp.replyCaption)}</span>`
-        : `Group ${gNum}`;
+        ? `<span class="tsb-uq-chevron">▾</span>Group ${gNum}: <span class="tsb-uq-grp-reply">${escHtml(grp.replyCaption)}</span>`
+        : `<span class="tsb-uq-chevron">▾</span>Group ${gNum}`;
       const sm = calcGroupSummary(grp.items);
+      const isCollapsed = window.__tsbCollapsedUploadGroups.has(grp.key);
       const itemsHtml = grp.items.map((j, itemIdx) => {
-        const pct = Math.round(Number(j.progress_pct || 0));
+        const ds = getDisplayState(j);
         return `
           <div class="tsb-uq-item tsb-uq-tree-item" data-job-id="${escHtml(j.id)}" data-job-status="${escHtml(j.status)}">
             <div class="tsb-uq-content" style="width:100%;">
@@ -3445,10 +3460,10 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
                 ${buildActionsHtml(j)}
               </div>
               <div class="tsb-uq-tree-sub">
-                <div class="tsb-up-bar-wrap"><div class="tsb-up-bar-fill ${escHtml(j.status)}" style="width:${Math.min(100, pct)}%;"></div></div>
+                <div class="tsb-up-bar-wrap"><div class="tsb-up-bar-fill ${escHtml(ds.cls)}" style="width:${Math.min(100, ds.pct)}%;"></div></div>
                 <div class="tsb-uq-meta">
                   <span>${escHtml(buildMetaText(j))}</span>
-                  <span class="tsb-uq-badge ${escHtml(j.status)}">${escHtml(j.status)}</span>
+                  <span class="tsb-uq-badge ${escHtml(ds.cls)}">${escHtml(ds.label)}</span>
                 </div>
               </div>
             </div>
@@ -3457,18 +3472,28 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       }).join('');
 
       return `
-        <div class="tsb-uq-group" data-group-key="${escHtml(grp.key)}">
-          <div class="tsb-uq-group-hdr">
+        <div class="tsb-uq-group${isCollapsed ? ' collapsed' : ''}" data-group-key="${escHtml(grp.key)}">
+          <div class="tsb-uq-group-hdr" title="Click to collapse or expand group">
             <div class="tsb-uq-group-title">${grpTitle}</div>
             <div class="tsb-uq-group-metrics">
               <span class="tsb-uq-group-speed" style="${sm.metricsText ? '' : 'display:none;'}">${escHtml(sm.metricsText)}</span>
-              <span class="tsb-uq-group-stat">${sm.done}/${sm.total} done</span>
+              <span class="tsb-uq-group-stat">${escHtml(sm.statText)}</span>
             </div>
           </div>
           <div class="tsb-uq-group-items">${itemsHtml}</div>
         </div>
       `;
     }).join('');
+    listEl.querySelectorAll('.tsb-uq-group-hdr').forEach(hdrEl => {
+      hdrEl.addEventListener('click', () => {
+        const gEl = hdrEl.closest('.tsb-uq-group');
+        if (!gEl) return;
+        const key = gEl.getAttribute('data-group-key') || '';
+        const nowCollapsed = gEl.classList.toggle('collapsed');
+        if (nowCollapsed) window.__tsbCollapsedUploadGroups.add(key);
+        else window.__tsbCollapsedUploadGroups.delete(key);
+      });
+    });
   }
 
   async function pollUploadQueue() {

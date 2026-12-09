@@ -1,103 +1,151 @@
 <div align="center">
 
-# TeleStream Bot
+<img src="docs/assets/hero-banner.svg" alt="TeleStream Bot Banner" width="100%"/>
 
-**High-Throughput Native C++23 & TDLib Media Uploader, Channel Browser & Streaming Workstation for Windows**
+<br/>
 
-[![CI Build & LBBDSA](https://github.com/EienNoRyu/TeleStreamBot/actions/workflows/ci_build_and_release.yml/badge.svg)](https://github.com/EienNoRyu/TeleStreamBot/actions/workflows/ci_build_and_release.yml)
-[![Latest Release](https://img.shields.io/github/v/release/EienNoRyu/TeleStreamBot?display_name=tag&color=2ea44f&label=Latest%20Release)](https://github.com/EienNoRyu/TeleStreamBot/releases/latest)
-[![C++23](https://img.shields.io/badge/Standard-C%2B%2B23-00599C?logo=cplusplus&logoColor=white)](Makefile)
-[![TDLib Patch](https://img.shields.io/badge/TDLib-Fair--Share%2032%20MiB-8A2BE2)](tdlib_patch/tdlib_fairshare_32mb_upload.patch)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D6?logo=windows&logoColor=white)](https://github.com/EienNoRyu/TeleStreamBot/releases/latest)
-[![Issues](https://img.shields.io/github/issues/EienNoRyu/TeleStreamBot)](https://github.com/EienNoRyu/TeleStreamBot/issues)
-[![Pull Requests](https://img.shields.io/github/issues-pr/EienNoRyu/TeleStreamBot)](https://github.com/EienNoRyu/TeleStreamBot/pulls)
-[![Dev Build Cache](https://img.shields.io/badge/Dev%20Cache-Single%20dev%20Branch-blue)](https://github.com/EienNoRyu/TeleStreamBot/tree/dev)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Latest Release](https://img.shields.io/github/v/release/EienNoRyu/TeleStreamBot?style=for-the-badge&color=e94560&label=Release)](https://github.com/EienNoRyu/TeleStreamBot/releases/latest)
+[![Native Windows CI](https://img.shields.io/github/actions/workflow/status/EienNoRyu/TeleStreamBot/ci_build_and_release.yml?branch=Master&style=for-the-badge&logo=githubactions&logoColor=white&label=Windows%20CI%20%2B%20LBBDSA)](https://github.com/EienNoRyu/TeleStreamBot/actions/workflows/ci_build_and_release.yml)
+[![C++23](https://img.shields.io/badge/C%2B%2B-23-00599C?style=for-the-badge&logo=cplusplus&logoColor=white)](https://isocpp.org/)
+[![TDLib 1.8.71](https://img.shields.io/badge/TDLib-1.8.71%20Fair--Share%2032MiB-26A5E4?style=for-the-badge&logo=telegram&logoColor=white)](tdlib_patch/tdlib_fairshare_32mb_upload.patch)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20Native-0078D6?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/EienNoRyu/TeleStreamBot/releases/latest)
+[![License](https://img.shields.io/github/license/EienNoRyu/TeleStreamBot?style=for-the-badge&color=10b981)](LICENSE)
+
+<p align="center">
+  <strong>Zero-compromise native C++23 Telegram Media Streamer, High-Speed Fair-Share Uploader &amp; Desktop Workspace for Windows.</strong><br/>
+  Built with a patched <strong>32 MiB Fair-Share TDLib 1.8.71</strong> engine, per-role local SOCKS5 NIC routing, native Win32 WebView2 UI, and automated Pseudo-Telegram LBBDSA verification.
+</p>
+
+[Quick Install (One-Liner)](#-one-liner-windows-installation) •
+[Key Features](#-key-features) •
+[Screenshots](#-interface-showcase) •
+[Architecture](#-architecture--32-mib-fair-share-engine) •
+[Configuration](#-configuration) •
+[LBBDSA Testing](#-pseudo-telegram-lbbdsa-verification)
 
 </div>
 
 ---
 
-**TeleStream Bot** is a zero-bloat, native **C++23** desktop application powered by a custom **Fair-Share 32 MiB TDLib (`tdjson.dll`)** engine and an embedded **Win32 WebView2** interface. Built to saturate high-bandwidth uplinks with deterministic, equal-speed simultaneous uploads across strict batches of 8 files, it pairs full Telegram channel browsing, album orchestration, and multi-NIC SOCKS5 adapter routing with a 100% cloud-automated GitHub Actions CI/CD pipeline.
+## 🎯 Purpose & Why TeleStream Bot Exists
 
-## Highlights
+Standard Telegram clients and stock TDLib builds (`tdjson.dll`) hardcode a **4 MiB upload resource ceiling** (`MAX_UPLOAD_RESOURCE_LIMIT`) with a greedy single-file allocator (`give = min(need, unused)`). On high-bandwidth connections (200+ Mbps) with typical 250–300 ms datacenter RTT, stock TDLib stalls at **1 active file (~13 MB/s)** and cannot saturate your uplink.
 
-- **Fair-Share 32 MiB Simultaneous Upload Engine (Option A)**: Patches TDLib's internal `FileUploadManager` and `ResourceManager` (`4 MiB` greedy bottleneck → `32 MiB` Fair-Share equal-split) so all **8 active files** in a batch upload simultaneously at identical speeds (`~1.02×` spread) while saturating `~98.7%` of a 200 Mbps uplink.
-- **Strict Batch-of-8 Barrier**: Dragging 16+ files immediately stages Items 1–8 together and holds Items 9–16 cleanly at `0 B` until the active batch finishes — zero scrambled scheduling, zero `tdlib_reupload_reset` stalls, and zero stale speed double-counting.
-- **Native C++23 + Win32 WebView2 UI**: Single self-contained executable (`tsb-cpp-.exe`) with embedded frontend assets, dark console hub, live per-item upload telemetry, ETA, and real-time queue controls.
-- **Multi-NIC SOCKS5 Adapter Proxy**: Bind Telegram traffic to a specific Windows network interface directly from the built-in adapter proxy (`src/adapter_proxy.hpp`).
-- **Perpetual Zero-Leak Logging**: Structured trace & runtime logs with strict bounded resource hygiene and zero handle leaks.
-- **100% Cloud CI/CD with Unlimited Permanent Cache**: GitHub Actions compiles and permanently caches the patched Fair-Share 32 MiB `tdjson.dll` in a rolling `tdlib-cache` pre-release keyed by patch SHA-256 — subsequent releases build in under 60 seconds and publish directly to **Permanent GitHub Releases**.
+**TeleStream Bot** solves this end-to-end in a single self-contained native Windows C++23 application:
 
-## Fair-Share 32 MiB Benchmark (LBBDSA Mock-DC Verified)
+- **Saturates 200+ Mbps uplinks** using a custom-patched **32 MiB Fair-Share `tdjson.dll`** paired with a **continuous 8-slot sliding-window scheduler** — zero preemption, zero byte loss, and instant slot refill the moment any file finishes.
+- **Streams & downloads large Telegram media** directly over HTTP Range requests (with multi-worker support and VLC/MPV/browser playback) without waiting for full downloads.
+- **Routes traffic per role across multiple NICs** via built-in local SOCKS5 relays — e.g., bind `upload` to Wi-Fi / Fiber while binding `download` to USB Tethering / Ethernet simultaneously.
+- **Delivers an authentic Telegram Desktop workspace** inside a native Win32 WebView2 window with zero-copy drag-and-drop, rich-text WYSIWYG editing, clickable reply quotes, drag-select bulk actions, and collapsible grouped upload queues.
 
-Every commit and release is automatically validated inside GitHub Actions using an isolated Linux Mock-DC harness (`tests/mock_tdlib_dc/`) simulating a 200 Mbps Telegram Data Center uplink across a 16 × 16 MiB album:
+---
 
-| Metric | Stock TDLib (`4 MiB` Greedy) | TeleStream Bot (`32 MiB` Fair-Share) |
-| :--- | :---: | :---: |
-| **Simultaneous Active Files** | `1 / 8` (Items 2–8 starved at `0%`) | **`8 / 8` simultaneous** |
-| **Per-File Upload Speed** | `13.29 MB/s` (1 file only) | **`2.91 – 2.97 MB/s` (`1.02×` spread)** |
-| **Aggregate Throughput** | `111.5 Mbps` (`55.8%` uplink) | **`197.3 Mbps` (`98.7%` uplink)** |
-| **Strict Batch-of-8 Barrier** | Scrambled / Starved | **Enforced (`Items 9–16 = 0 B` until Batch 1 done)** |
-| **Re-upload Resets (`tdlib_reupload_reset`)** | Frequent on parallel albums | **`0`** |
+## ⚡ One-Liner Windows Installation
 
-## Quick Start (Windows x64)
+Paste this single command into **Windows PowerShell** to download the latest permanent Windows x64 release, extract it directly into an unarchived `TeleStreamBot_v4_46_0` folder, and clean up the temporary archive automatically:
 
-### Option 1: Direct Permanent Release Download (Recommended)
-1. Download the latest `TeleStreamBot_v*_Cpp23_TDLib_Win64.zip` from [**Releases**](https://github.com/EienNoRyu/TeleStreamBot/releases/latest) (includes `tsb-cpp-.exe`, patched Fair-Share 32 MiB `tdjson.dll`, OpenSSL/zlib runtime DLLs, and `WebView2Loader.dll`).
-2. Verify integrity against the accompanying `SHA256SUMS.txt`.
-3. Extract the archive and launch **`tsb-cpp-.exe`** — the built-in Setup Wizard configures `telestreambot.env` on first run.
-
-### Option 2: Auto-Update via Single-Script Manager
-Keep your local installation synced to the latest Permanent GitHub Release (with SHA-256 verification and automatic preservation of your local `telestreambot.env`, `telestreambot.settings.json`, `tdlib_db/`, and `logs/`):
-
-```bash
-python tsb_github_sync.py status
-python tsb_github_sync.py pull-release --dest ./TeleStreamBot
+```powershell
+$d="$PWD\TeleStreamBot_v4_46_0"; $z="$env:TEMP\tsb_v4_46_0.zip"; Invoke-WebRequest -Uri "https://github.com/EienNoRyu/TeleStreamBot/releases/download/v4.46.0/TeleStreamBot_v4_46_0_Cpp23_TDLib_Win64.zip" -OutFile $z; Expand-Archive -Path $z -DestinationPath $d -Force; Remove-Item $z -Force; Write-Host "Ready: $d" -ForegroundColor Green; Get-ChildItem $d
 ```
 
-## Architecture & Repository Layout
+> **First Launch:** Double-click `tsb-cpp-.exe` inside the extracted folder. The built-in Auth Wizard walks you through connecting your Telegram API credentials (`API_ID`, `API_HASH`, `BOT_TOKEN`, and optional Userbot session). All secrets stay strictly local in `telestreambot.env` and `tdlib_db/`.
 
-```text
-TeleStreamBot/
-├── .github/workflows/ci_build_and_release.yml  # Cloud CI: LBBDSA tests, screenshots, tdlib-cache, Permanent Release
-├── src/
-│   ├── main.cpp                                # Entry point & CLI/GUI bootstrap
-│   ├── tdlib_client.hpp                        # Fair-Share TDLib orchestration & batch-of-8 upload queue
-│   ├── http_server.hpp                         # Local API & WebView2 backend server
-│   ├── gui_windows.hpp                         # Native Win32 WebView2 host window
-│   ├── adapter_proxy.hpp                       # Multi-NIC SOCKS5 proxy router
-│   ├── console_hub.hpp                         # Structured perpetual logging hub
-│   └── config.hpp                              # Version metadata & configuration loader
-├── tdlib_patch/
-│   ├── tdlib_fairshare_32mb_upload.patch       # Upstream TDLib Fair-Share 32 MiB patch
-│   └── build_fairshare_tdjson_win64.ps1        # Reproducible Win64 TDLib build script
-├── tests/
-│   ├── test_tsb_cpp.cpp                        # 11 C++23 core unit tests
-│   ├── test_github_sync_lbbdsa.py              # GitHub CI/CD sync manager tests
-│   └── mock_tdlib_dc/                          # Isolated Mock-DC LBBDSA test harness
-├── tsb_github_sync.py                          # All-in-one GitHub publish, status & auto-update CLI
-└── Makefile                                    # Linux native & MinGW-w64 Win64 cross-compile targets
+---
+
+## ✨ Key Features
+
+### 🚀 High-Throughput Upload Engine
+- **Patched 32 MiB Fair-Share `tdjson.dll`:** Replaces TDLib's 4 MiB greedy allocator with an 8× expanded 32 MiB round-robin Fair-Share budget (`tdlib_patch/tdlib_fairshare_32mb_upload.patch`).
+- **Continuous 8-Slot Sliding Window:** Up to 8 files upload simultaneously at equal speed; the instant any 1 file finishes, the next queued file starts immediately with zero batch-barrier idle time.
+- **Native 10-File Telegram Album Grouping:** Automatically preserves exact file order and `reply_to` threading across `sendMessageAlbum` chunks (up to 10 items per Telegram album).
+- **Zero-Copy Win32 WebView2 Native Drop:** Dropping 30+ multi-gigabyte MKV files resolves local disk paths directly without browser memory duplication.
+- **Collapsible Grouped Upload Queue:** Parent groups expand/collapse cleanly, distinguish **`QUEUED`** (amber), **`UPLOADING`** (crimson), **`UPLOADED`** (cyan-teal, waiting for album commit), and **`DONE`** (emerald, committed to Telegram), track accurate `done` & `uploaded` counters, and keep completed items visible until you click **Clear Done**.
+
+### 💬 Authentic Telegram Desktop Workspace
+- **Clickable Reply Quote Banners:** Replied media, albums, and text messages display Telegram-style reply quotes (with automatic parent preview resolution) that jump straight to the referenced message on click.
+- **Drag-Select Marquee & Top Action Bar:** Drag-select multiple messages to bulk **Forward** or **Delete** from the top bar (or use right-click context menus for Playlists, Pinning, Special Messages, and Comments).
+- **Rich-Text WYSIWYG Composer:** Full support for pasting formatted HTML directly from Telegram Desktop (`<b>`, `<i>`, `<u>`, `<s>`, `<code>`, `<pre>`, `<blockquote>`, `<a href>`, `<tg-spoiler>`) with live draft sync and duplicate-send protection.
+- **Special Messages & Live Search:** Pin reference tables and rich messages to the sidebar for instant access while uploading or browsing.
+
+### 🌐 Multi-Adapter SOCKS5 Routing & Media Streaming
+- **Per-Role Network Interface Binding:** Independently bind `upload`, `download`, and `general` TDLib traffic to specific Windows network adapters (Wi-Fi, Ethernet, USB Tethering) via built-in local SOCKS5 relays with live wire-level TX telemetry (`PROXY_LIVE_TX`).
+- **HTTP Range Streaming & Multi-Worker Downloads:** Stream MKV/MP4 files directly into VLC, MPV, or the integrated Watch Player with instant seeking.
+- **Perpetual Rotating Logs:** Writes both human-readable logs (`logs/telestreambot_log_*.log`) and structured JSONL trace logs (`logs/tsb_trace_*.log`) with automatic rotation and retention caps.
+
+---
+
+## 📸 Interface Showcase
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/assets/shot_chat_replies.png" alt="Reply Quote Banners and Chat Feed"/>
+      <p align="center"><strong>Reply Quote Banners &amp; 2-Column Telegram Feed</strong><br/>Clickable reply quotes on documents/media with Special Messages sidebar.</p>
+    </td>
+    <td width="50%">
+      <img src="docs/assets/shot_drag_select.png" alt="Drag-Select Bulk Action Bar"/>
+      <p align="center"><strong>Drag-Select Marquee &amp; Bulk Action Bar</strong><br/>Clean top selection bar with Forward, Delete &amp; Cancel + right-side checkmarks.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <img src="docs/assets/shot_rich_text_and_queue.png" alt="Rich-Text Formatting and Live Upload HUD" width="76%"/>
+      <p align="center"><strong>Telegram Rich-Text Paste &amp; Live Sliding-Window Upload Telemetry</strong><br/>Preserves Bold, Italic, Underline, and Code entities end-to-end with single-send lock &amp; live upload HUD.</p>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 🏗️ Architecture & 32 MiB Fair-Share Engine
+
+```mermaid
+flowchart LR
+    UI["Win32 WebView2 UI<br/>(/ui • WYSIWYG • Queue)"] <-->|HTTP / WebSocket| SRV["C++23 HTTP/WS Server<br/>(src/http_server.hpp)"]
+    SRV <--> TDC["TDLib Client &amp; Sliding-Window Scheduler<br/>(src/tdlib_client.hpp)"]
+    TDC <-->|C ABI| DLL["Patched tdjson.dll<br/>(TDLib 1.8.71 • 32 MiB Fair-Share)"]
+    DLL <-->|Upload Role| P1["Local SOCKS5 Relay<br/>(NIC A: e.g. Wi-Fi)"]
+    DLL <-->|Download Role| P2["Local SOCKS5 Relay<br/>(NIC B: e.g. USB Tether)"]
+    P1 <--> TG["Telegram DCs<br/>(MTProto 2.0)"]
+    P2 <--> TG
 ```
 
-## Building & Testing Locally (Linux / Cross-Compile)
+| Metric (300 ms DC RTT, 200 Mbps Uplink) | Stock TDLib (`tdjson.dll`) | TeleStream Bot (`32 MiB Fair-Share`) |
+|---|---|---|
+| Upload Resource Budget | `4 MiB` hardcoded | **`32 MiB` (8× expanded)** |
+| Allocation Strategy | Greedy (`1` file active at a time) | **Round-Robin Fair-Share (`8` active lanes)** |
+| Queue Refill Behavior | Sequential / Batch Stall | **Continuous 8-Slot Sliding Window** |
+| Peak Sustained Uplink | ~13 MB/s (~106 Mbps) | **~25+ MB/s (200+ Mbps saturated)** |
+| Unacknowledged Chunk Resets | High on rotation | **0 resets, 0 byte loss** |
 
-```bash
-# Run C++23 unit tests (11/11)
-make test
+---
 
-# Build Linux headless test binary
-make linux
+## ⚙️ Configuration
 
-# Cross-compile Win64 executable (requires g++-mingw-w64-x86-64-posix)
-make windows
-```
+TeleStream Bot creates `telestreambot.env` and `telestreambot.settings.json` alongside `tsb-cpp-.exe` (never committed to Git):
 
-## Privacy & CI Verification Guarantee
+| Setting | File | Description |
+|---|---|---|
+| `API_ID` / `API_HASH` | `telestreambot.env` | Telegram App credentials from [my.telegram.org](https://my.telegram.org) |
+| `BOT_TOKEN` | `telestreambot.env` | Bot token from `@BotFather` for streaming & worker tasks |
+| `USERBOT_ENABLED` | `telestreambot.env` | `true` to enable Items List (Chats), uploads, replies, and rich-text messaging |
+| `USERBOT_ALLOWED_CHATS` | `telestreambot.env` | Comma-separated chat IDs permitted for mutation actions |
+| `max_concurrent_uploads` | `telestreambot.settings.json` | Simultaneous upload window size (`1`–`8`, default `8`) |
+| `PORT` | `telestreambot.env` | Local Control Room HTTP/WS port (default `8080`) |
 
-- **Zero Secrets in Git**: `.gitignore` strictly blocks `.env`, `telestreambot.settings.json`, `tdlib_db/`, `logs/`, and token files.
-- **Anti-Spam Isolated CI**: GitHub Actions tests run exclusively against the local `libmock_tdjson.so` Mock-DC with synthetic dummy files, capture verification logs and a live UI screenshot, and immediately terminate the entire process tree (`0` lingering processes asserted) before publishing the release.
+---
 
-## License
+## 🧪 Pseudo-Telegram LBBDSA Verification
 
-Released under the [MIT License](LICENSE).
+Every commit to `Master` runs 100% natively on **`windows-latest`** via [GitHub Actions](.github/workflows/ci_build_and_release.yml) (zero Linux cross-compilation):
+
+1. **11 Native Windows C++23 Unit Tests** (`tests/test_tsb_cpp.cpp`) + **5 GitHub Sync Tests** (`tests/test_github_sync_lbbdsa.py`).
+2. **Stateful Pseudo-Telegram Server (`tests/mock_tdlib_dc/mock_tdjson.cpp`):** Compiled natively as `mock_tdjson.dll`, modeling TDLib 1.8.71 authorization, chat history, reply quotes, rich-text entities, `forwardMessages`, `deleteMessages`, and 32 MiB Fair-Share upload physics with zero real credentials.
+3. **Interactive Headless Browser CDP Suite (`tests/mock_tdlib_dc/run_ci_lbbdsa_win64.py`):** Drives the real `tsb-cpp-.exe` UI end-to-end, tallies every UI action 1:1 against Pseudo-Telegram's persisted server state, captures 3 live UI screenshots for pixel-to-pixel LBBDSA inspection, and enforces strict `taskkill /F /T` teardown (`0` lingering processes).
+4. **Unlimited Permanent Cache & Release:** Prebuilt `tdjson.dll` is cached permanently in the [`tdlib-cache`](https://github.com/EienNoRyu/TeleStreamBot/releases/tag/tdlib-cache) pre-release (keyed by patch SHA-256) and categorized MSVC/Win64 build objects are archived in the [`dev`](https://github.com/EienNoRyu/TeleStreamBot/tree/dev) branch (`tdlib-msvc-obj/`, `app-win64-build/`, `index/`).
+
+---
+
+<div align="center">
+  <sub>Built with C++23 &amp; TDLib 1.8.71 • Maintained by <a href="https://github.com/EienNoRyu">EienNoRyu</a> • <a href="LICENSE">MIT License</a></sub>
+</div>

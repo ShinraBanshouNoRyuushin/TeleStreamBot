@@ -301,6 +301,7 @@ struct UploadJob {
             {"speed_bps", speed_bps},
             {"eta_sec", eta_sec},
             {"status", status},
+            {"td_file_id", td_file_id},
             {"error", error},
             {"created_at", created_at},
             {"retry_count", retry_count},
@@ -4302,9 +4303,8 @@ public:
         }
         if (matched) {
             broadcast_upload_sync(true);
-            // v4.37.0 Observation 1 Fix: Automatically prune completed items/groups from the Upload Queue
-            // after a brief 2.5s visual confirmation window (preserving session completed_count in the header pill).
-            if (ok) schedule_auto_prune_completed_uploads();
+            // v4.46.0 Issue 4 Fix: Do NOT auto-prune completed items/groups from the Upload Queue!
+            // Keep completed 10-file album chunks visible in their Parent Group until the user clicks "Clear Done".
         } else {
             std::lock_guard<std::mutex> lk(uploads_mu_);
             if (early_send_results_.size() > 256) early_send_results_.clear();
