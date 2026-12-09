@@ -1510,7 +1510,7 @@ private:
                 std::string caption = body.value("caption", "");
                 json ents = body.contains("entities") && body["entities"].is_array() ? body["entities"] : json::array();
                 std::string send_mode = body.value("send_mode", "document");
-                int64_t reply_to = body.value("reply_to", int64_t{0});
+                int64_t reply_to = body.value("reply_to_message_id", body.value("reply_to", int64_t{0}));
                 int width = body.value("width", 0);
                 int height = body.value("height", 0);
                 int duration = body.value("duration", 0);
@@ -1535,6 +1535,44 @@ private:
                 } else {
                     send_json(fd, 200, {{"ok", true}, {"zero_copy", true}, {"job_id", out_job.value("id", "")}, {"job", out_job}});
                 }
+            } catch (const std::exception& e) {
+                send_json(fd, 400, {{"error", e.what()}});
+            }
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/channel-browser/upload-album" && req.method == "POST") {
+            try {
+                json body = json::parse(req.body);
+                int64_t chat_id = body.value("chat_id", int64_t{0});
+                int64_t reply_to = body.value("reply_to_message_id", body.value("reply_to", int64_t{0}));
+                json items = body.contains("items") && body["items"].is_array() ? body["items"] : json::array();
+                if (chat_id == 0 || items.empty()) {
+                    send_json(fd, 400, {{"error", "chat_id and non-empty items required"}});
+                    close_socket(fd);
+                    return;
+                }
+                json out_jobs;
+                std::string err;
+                if (!td_.enqueue_upload_group(chat_id, items, reply_to, out_jobs, err)) {
+                    send_json(fd, 400, {{"error", err}});
+                } else {
+                    send_json(fd, 200, {{"ok", true}, {"zero_copy", true}, {"jobs", out_jobs}, {"queue", td_.uploads_snapshot_json()}});
+                }
+            } catch (const std::exception& e) {
+                send_json(fd, 400, {{"error", e.what()}});
+            }
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/channel-browser/uploads/remove" && req.method == "POST") {
+            try {
+                json body = json::parse(req.body);
+                std::string jid = body.value("id", "");
+                bool ok = !jid.empty() && td_.remove_upload_job(jid);
+                send_json(fd, 200, {{"ok", ok}, {"queue", td_.uploads_snapshot_json()}});
             } catch (const std::exception& e) {
                 send_json(fd, 400, {{"error", e.what()}});
             }
@@ -1737,6 +1775,8 @@ private:
             std::string caption, send_mode = "document", file_name = "upload.bin", saved_path;
             int64_t total_bytes = 0;
             int width = 0, height = 0, duration = 0;
+            std::string group_id;
+            int group_index = 0, group_total = 0;
 
             auto cleanup_raw = [&]() {
                 if (!req.body_file_path.empty()) {
@@ -1830,6 +1870,12 @@ private:
                             try { height = std::stoi(trim_copy(read_range_str(data_start, std::min<uint64_t>(data_len, 32)))); } catch (...) {}
                         } else if (fname_attr == "duration") {
                             try { duration = std::stoi(trim_copy(read_range_str(data_start, std::min<uint64_t>(data_len, 32)))); } catch (...) {}
+                        } else if (fname_attr == "group_id") {
+                            group_id = trim_copy(read_range_str(data_start, std::min<uint64_t>(data_len, 64)));
+                        } else if (fname_attr == "group_index") {
+                            try { group_index = std::stoi(trim_copy(read_range_str(data_start, std::min<uint64_t>(data_len, 16)))); } catch (...) {}
+                        } else if (fname_attr == "group_total") {
+                            try { group_total = std::stoi(trim_copy(read_range_str(data_start, std::min<uint64_t>(data_len, 16)))); } catch (...) {}
                         } else if (fname_attr == "file") {
                             std::string fn = extract_attr("filename");
                             if (!fn.empty()) file_name = fn;
@@ -1888,7 +1934,7 @@ private:
             }
             json job;
             std::string uerr;
-            if (!td_.enqueue_upload(chat_id, file_name, saved_path, caption, send_mode, total_bytes, job, uerr, reply_to_message_id, width, height, duration)) {
+            if (!td_.enqueue_upload(chat_id, file_name, saved_path, caption, send_mode, total_bytes, job, uerr, reply_to_message_id, width, height, duration, true, json::array(), group_id, group_index, group_total, !group_id.empty())) {
                 send_json(fd, 400, {{"error", uerr}});
             } else {
                 send_json(fd, 200, {{"ok", true}, {"job", job}, {"queue", td_.uploads_snapshot_json()}});

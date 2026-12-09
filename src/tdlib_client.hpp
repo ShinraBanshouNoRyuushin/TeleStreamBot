@@ -269,6 +269,10 @@ struct UploadJob {
     int retry_count = 0;
     int64_t next_retry_at = 0;
     int retry_interval_sec = 15;
+    std::string group_id;
+    int group_index = 0;
+    int group_total = 0;
+    bool group_media = false;
 
     json to_json() const {
         return json{
@@ -290,7 +294,11 @@ struct UploadJob {
             {"created_at", created_at},
             {"retry_count", retry_count},
             {"next_retry_at", next_retry_at},
-            {"retry_interval_sec", retry_interval_sec}
+            {"retry_interval_sec", retry_interval_sec},
+            {"group_id", group_id},
+            {"group_index", group_index},
+            {"group_total", group_total},
+            {"group_media", group_media}
         };
     }
 };
@@ -3330,7 +3338,9 @@ public:
                         const std::string& caption, const std::string& send_mode, int64_t total_bytes,
                         json& out_job, std::string& err, int64_t reply_to_message_id = 0,
                         int width = 0, int height = 0, int duration = 0,
-                        bool is_staged_temp = true, const json& caption_entities = json::array()) {
+                        bool is_staged_temp = true, const json& caption_entities = json::array(),
+                        const std::string& group_id = "", int group_index = 0, int group_total = 0,
+                        bool group_media = false) {
         if (!cfg_.userbot_mutate) {
             err = "Uploads require USERBOT_ENABLE_MUTATIONS=true";
             return false;
@@ -3364,12 +3374,117 @@ public:
             job.uploaded_bytes = 0;
             job.progress_pct = 0.0;
             job.status = "queued";
+            job.group_id = group_id;
+            job.group_index = group_index;
+            job.group_total = group_total;
+            job.group_media = group_media;
             job.created_at = std::chrono::duration_cast<std::chrono::seconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
             upload_jobs_.push_back(job);
         }
         out_job = job.to_json();
         hub_.log("INFO", "Queued upload #" + std::to_string(job.seq) + ": " + job.file_name);
+        broadcast_upload_sync(true);
+        start_upload_worker_if_needed();
+        return true;
+    }
+
+    // Point 4: Atomic Telegram album/group enqueue (chunked <= 10 per td_api.tl sendMessageAlbum & tdesktop api_sending.cpp)
+    bool enqueue_upload_group(int64_t chat_id, const json& items_arr, int64_t reply_to_message_id,
+                              json& out_jobs, std::string& err) {
+        if (!cfg_.userbot_mutate) {
+            err = "Uploads require USERBOT_ENABLE_MUTATIONS=true";
+            return false;
+        }
+        int64_t td_chat_id = resolve_td_chat_id(chat_id);
+        int64_t pos_id = to_positive_chat_id(td_chat_id);
+        if (!is_chat_allowed_for_browser(td_chat_id)) {
+            err = "chat_id is not in USERBOT_ALLOWED_CHATS";
+            return false;
+        }
+        if (!items_arr.is_array() || items_arr.empty()) {
+            err = "items array is empty";
+            return false;
+        }
+        struct PendingItem {
+            std::string file_path, file_name, caption, send_mode;
+            json entities;
+            int64_t total_bytes = 0;
+            int width = 0, height = 0, duration = 0;
+        };
+        std::vector<PendingItem> valid;
+        for (const auto& it : items_arr) {
+            if (!it.is_object()) continue;
+            std::string fp = it.value("file_path", "");
+            if (fp.empty()) continue;
+            std::error_code ec;
+            std::filesystem::path p(fp);
+            if (!std::filesystem::is_regular_file(p, ec)) {
+                err = "File not found on disk: " + fp;
+                return false;
+            }
+            PendingItem pi;
+            pi.file_path = fp;
+            pi.file_name = it.value("file_name", "");
+            if (pi.file_name.empty()) pi.file_name = p.filename().string();
+            pi.caption = it.value("caption", "");
+            pi.entities = (it.contains("entities") && it["entities"].is_array()) ? it["entities"] : json::array();
+            std::string sm = it.value("send_mode", "document");
+            pi.send_mode = (sm == "media" || sm == "video") ? "media" : "document";
+            pi.total_bytes = static_cast<int64_t>(std::filesystem::file_size(p, ec));
+            pi.width = it.value("width", 0);
+            pi.height = it.value("height", 0);
+            pi.duration = it.value("duration", 0);
+            valid.push_back(std::move(pi));
+        }
+        if (valid.empty()) { err = "No valid files in group"; return false; }
+
+        out_jobs = json::array();
+        const size_t kMaxAlbum = 10; // Exact Telegram/TDLib limit (td_api.tl:13805, api_sending.cpp:758)
+        int64_t now_ts = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        {
+            std::lock_guard<std::mutex> lk(uploads_mu_);
+            for (size_t start = 0; start < valid.size(); start += kMaxAlbum) {
+                size_t end = std::min(valid.size(), start + kMaxAlbum);
+                size_t chunk_len = end - start;
+                // TDLib sendMessageAlbum cannot mix document with photo/video: unify to document if mixed
+                bool has_doc = false, has_media = false;
+                for (size_t i = start; i < end; ++i) {
+                    if (valid[i].send_mode == "media") has_media = true; else has_doc = true;
+                }
+                bool force_doc = (has_doc && has_media);
+                std::string gid = (chunk_len >= 2) ? ("grp_" + std::to_string(++upload_group_seq_)) : "";
+                for (size_t i = start; i < end; ++i) {
+                    UploadJob job;
+                    uint64_t seq = ++upload_seq_;
+                    job.seq = seq;
+                    job.id = "up_" + std::to_string(seq);
+                    job.chat_id = pos_id;
+                    job.td_chat_id = td_chat_id;
+                    job.file_name = valid[i].file_name;
+                    job.local_path = valid[i].file_path;
+                    job.caption = valid[i].caption;
+                    job.send_mode = force_doc ? "document" : valid[i].send_mode;
+                    job.total_bytes = valid[i].total_bytes;
+                    job.width = valid[i].width;
+                    job.height = valid[i].height;
+                    job.duration = valid[i].duration;
+                    job.reply_to_message_id = reply_to_message_id;
+                    job.is_staged_temp = false;
+                    job.caption_entities = valid[i].entities;
+                    job.group_id = gid;
+                    job.group_index = gid.empty() ? 0 : static_cast<int>(i - start);
+                    job.group_total = gid.empty() ? 0 : static_cast<int>(chunk_len);
+                    job.group_media = !gid.empty();
+                    job.status = "queued";
+                    job.created_at = now_ts;
+                    upload_jobs_.push_back(job);
+                    out_jobs.push_back(job.to_json());
+                }
+            }
+        }
+        hub_.log("INFO", "Queued album group (" + std::to_string(valid.size()) + " file(s), reply_to=" + std::to_string(reply_to_message_id) + ")");
         broadcast_upload_sync(true);
         start_upload_worker_if_needed();
         return true;
@@ -3449,28 +3564,68 @@ public:
         bool found = false;
         {
             std::lock_guard<std::mutex> lk(uploads_mu_);
+            std::string target_gid;
+            for (const auto& j : upload_jobs_) {
+                if (j.id == job_id && !j.group_id.empty()) { target_gid = j.group_id; break; }
+            }
             for (auto& j : upload_jobs_) {
-                if (job_id == "all" || j.id == job_id) {
-                    if (j.status == "retrying" || j.status == "failed") {
-                        j.status = "queued";
-                        j.next_retry_at = 0;
-                        j.error.clear();
-                        found = true;
-                    }
+                bool match = (job_id == "all" || j.id == job_id || (!target_gid.empty() && j.group_id == target_gid));
+                if (match && (j.status == "retrying" || j.status == "failed")) {
+                    j.status = "queued";
+                    j.next_retry_at = 0;
+                    j.error.clear();
+                    j.uploaded_bytes = 0;
+                    j.progress_pct = 0.0;
+                    found = true;
                 }
             }
         }
-        if (found) start_upload_worker_if_needed();
+        if (found) {
+            broadcast_upload_sync(true);
+            start_upload_worker_if_needed();
+        }
         return found;
     }
 
+    // Point 8: Remove a single finished (completed / failed / cancelled) item from the queue list
+    bool remove_upload_job(const std::string& job_id) {
+        bool removed = false;
+        {
+            std::lock_guard<std::mutex> lk(uploads_mu_);
+            auto it = std::remove_if(upload_jobs_.begin(), upload_jobs_.end(), [&](const UploadJob& j) {
+                if (j.id == job_id && (j.status == "completed" || j.status == "failed" || j.status == "cancelled")) {
+                    removed = true;
+                    return true;
+                }
+                return false;
+            });
+            if (it != upload_jobs_.end()) upload_jobs_.erase(it, upload_jobs_.end());
+        }
+        if (removed) broadcast_upload_sync(true);
+        return removed;
+    }
+
+    // Point 2: Group-aware Clear Done — NEVER remove done items of a group still uploading/queued/retrying/failed;
+    // ONLY remove single done items, cancelled items, or groups where ALL members are finished!
     void clear_finished_uploads() {
         {
             std::lock_guard<std::mutex> lk(uploads_mu_);
+            std::unordered_set<std::string> active_groups;
+            for (const auto& j : upload_jobs_) {
+                if (!j.group_id.empty() &&
+                    (j.status == "queued" || j.status == "uploading" || j.status == "retrying" || j.status == "failed")) {
+                    active_groups.insert(j.group_id);
+                }
+            }
             upload_jobs_.erase(
                 std::remove_if(upload_jobs_.begin(), upload_jobs_.end(),
-                               [](const UploadJob& j) {
-                                   return j.status == "completed" || j.status == "cancelled" || j.status == "failed";
+                               [&](const UploadJob& j) {
+                                   if (j.status == "cancelled") return true;
+                                   if (j.status == "completed") {
+                                       if (j.group_id.empty()) return true;
+                                       return active_groups.find(j.group_id) == active_groups.end();
+                                   }
+                                   return false;
                                }),
                 upload_jobs_.end());
         }
@@ -3721,6 +3876,313 @@ public:
         };
     }
 
+    static int64_t normalize_td_reply_id(int64_t reply_mid) {
+        if (reply_mid <= 0) return 0;
+        // Guard against double-shifting if already a TDLib message_id (>= 2^20)
+        return (reply_mid >= (int64_t{1} << 20)) ? reply_mid : (reply_mid << 20);
+    }
+
+    void run_single_upload_slot(UploadJob snapshot) {
+        auto now_sec = []() {
+            return std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+        };
+        const std::string cur_id = snapshot.id;
+        auto schedule_retry_or_fail = [&](const std::string& err_msg) {
+            auto rs = cfg_.get_runtime();
+            int retry_iv = std::clamp(rs.upload_retry_interval_sec, 3, 600);
+            int max_ret = std::clamp(rs.upload_max_retries, 0, 100);
+            std::lock_guard<std::mutex> lk(uploads_mu_);
+            for (auto& j : upload_jobs_) {
+                if (j.id == cur_id && j.status == "uploading") {
+                    j.retry_count += 1;
+                    j.retry_interval_sec = retry_iv;
+                    j.error = err_msg;
+                    if (max_ret > 0 && j.retry_count >= max_ret) {
+                        j.status = "failed";
+                        j.next_retry_at = 0;
+                        hub_.log("ERROR", "Upload #" + std::to_string(j.seq) + " (" + j.file_name + ") failed after " + std::to_string(j.retry_count) + " attempts: " + err_msg);
+                    } else {
+                        j.status = "retrying";
+                        j.next_retry_at = now_sec() + retry_iv;
+                        hub_.log("WARN", "Upload #" + std::to_string(j.seq) + " (" + j.file_name + ") failed (" + err_msg + "); retrying in " + std::to_string(retry_iv) + "s");
+                    }
+                    break;
+                }
+            }
+            broadcast_upload_sync(true);
+        };
+
+        int cid = browser_client_id();
+        if (cid < 0 || !lib_.is_loaded()) {
+            schedule_retry_or_fail("TDLib userbot not connected");
+            return;
+        }
+        std::error_code ec;
+        std::filesystem::path fpath(snapshot.local_path);
+        if (!fpath.is_absolute()) fpath = std::filesystem::absolute(fpath, ec);
+        std::string abs_path = fpath.string();
+        if (!std::filesystem::exists(fpath, ec) || std::filesystem::file_size(fpath, ec) == 0) {
+            schedule_retry_or_fail("Local staged file missing or empty: " + abs_path);
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lk(uploads_mu_);
+            for (auto& j : upload_jobs_) { if (j.id == cur_id) j.local_path = abs_path; }
+        }
+        if (upload_proxy_.is_running()) activate_role_proxy_on_client(cid, "upload");
+        send_sync(cid, {{"@type", "getChat"}, {"chat_id", snapshot.td_chat_id}}, 5000);
+        int64_t rtd = normalize_td_reply_id(snapshot.reply_to_message_id);
+        if (rtd > 0) {
+            // Warm TDLib message cache so reply_to is never silently dropped
+            send_sync(cid, {{"@type", "getMessage"}, {"chat_id", snapshot.td_chat_id}, {"message_id", rtd}}, 3000);
+        }
+
+        auto make_send_req = [&](bool legacy_unwrapped) {
+            json req = {
+                {"@type", "sendMessage"},
+                {"chat_id", snapshot.td_chat_id},
+                {"input_message_content", build_tdlib_upload_content(snapshot, abs_path, legacy_unwrapped)}
+            };
+            if (rtd > 0) {
+                req["reply_to"] = {
+                    {"@type", "inputMessageReplyToMessage"},
+                    {"message_id", rtd}
+                };
+            }
+            return req;
+        };
+        auto res = send_sync(cid, make_send_req(false), 20000);
+        if (res && res->value("@type", "") == "error") {
+            std::string em = res->value("message", "");
+            if (em.find("InputFile is not specified") != std::string::npos ||
+                em.find("Unexpected type") != std::string::npos ||
+                em.find("Failed to parse") != std::string::npos) {
+                res = send_sync(cid, make_send_req(true), 20000);
+            }
+        }
+        if (!res || res->value("@type", "") == "error") {
+            schedule_retry_or_fail(res ? res->value("message", "sendMessage failed") : "sendMessage timed out");
+            return;
+        }
+        int64_t tmid = res->value("id", int64_t{0});
+        std::string ferr_tmp;
+        auto sent_fi = extract_file_info(*res, ferr_tmp);
+        int sent_fid = sent_fi ? sent_fi->td_file_id : 0;
+        bool already_sent = !res->contains("sending_state");
+        {
+            std::lock_guard<std::mutex> lk(uploads_mu_);
+            for (auto& j : upload_jobs_) {
+                if (j.id == cur_id) {
+                    j.td_message_id = tmid;
+                    if (sent_fid > 0) j.td_file_id = sent_fid;
+                    if (already_sent) {
+                        j.uploaded_bytes = j.total_bytes;
+                        j.progress_pct = 100.0;
+                        j.status = "completed";
+                    }
+                }
+            }
+        }
+        hub_.io_trace("UPLOAD", "tdlib_send_started", snapshot.file_name, snapshot.total_bytes,
+                      {{"td_msg_id", tmid}, {"td_file_id", sent_fid}, {"reply_to", snapshot.reply_to_message_id}, {"reply_td_id", rtd}, {"send_mode", snapshot.send_mode}});
+        broadcast_upload_sync(true);
+
+        std::string final_st = "uploading";
+        std::string final_err;
+        for (int ticks = 0; ticks < 9000; ++ticks) {
+            {
+                std::lock_guard<std::mutex> lk(uploads_mu_);
+                for (const auto& j : upload_jobs_) {
+                    if (j.id == cur_id) { final_st = j.status; final_err = j.error; break; }
+                }
+            }
+            if (final_st != "uploading") break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        }
+        if (final_st == "completed" || final_st == "cancelled") {
+            if (snapshot.is_staged_temp) remove_file_with_retry(fpath);
+            if (sent_fid > 0) send_sync(cid, {{"@type", "deleteFile"}, {"file_id", sent_fid}}, 3000);
+            broadcast_upload_sync(true);
+        } else if (final_st == "failed_once") {
+            {
+                std::lock_guard<std::mutex> lk(uploads_mu_);
+                for (auto& j : upload_jobs_) { if (j.id == cur_id) j.status = "uploading"; }
+            }
+            schedule_retry_or_fail(final_err.empty() ? "TDLib message send failed" : final_err);
+        } else if (final_st == "uploading") {
+            schedule_retry_or_fail("Upload progress timed out");
+        }
+    }
+
+    // Point 4 & 5: Atomic Telegram sendMessageAlbum worker (2-10 grouped items, preserving exact order + reply_to)
+    void run_group_upload_slot(std::vector<UploadJob> group_snaps) {
+        if (group_snaps.empty()) return;
+        if (group_snaps.size() == 1) {
+            run_single_upload_slot(group_snaps[0]);
+            return;
+        }
+        auto now_sec = []() {
+            return std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+        };
+        auto schedule_group_retry_or_fail = [&](const std::vector<std::string>& ids, const std::string& err_msg) {
+            auto rs = cfg_.get_runtime();
+            int retry_iv = std::clamp(rs.upload_retry_interval_sec, 3, 600);
+            int max_ret = std::clamp(rs.upload_max_retries, 0, 100);
+            std::lock_guard<std::mutex> lk(uploads_mu_);
+            for (const auto& id : ids) {
+                for (auto& j : upload_jobs_) {
+                    if (j.id == id && (j.status == "uploading" || j.status == "failed_once")) {
+                        j.retry_count += 1;
+                        j.retry_interval_sec = retry_iv;
+                        j.error = err_msg;
+                        if (max_ret > 0 && j.retry_count >= max_ret) {
+                            j.status = "failed";
+                            j.next_retry_at = 0;
+                        } else {
+                            j.status = "retrying";
+                            j.next_retry_at = now_sec() + retry_iv;
+                        }
+                        break;
+                    }
+                }
+            }
+            broadcast_upload_sync(true);
+        };
+
+        std::vector<std::string> all_ids;
+        for (const auto& s : group_snaps) all_ids.push_back(s.id);
+
+        int cid = browser_client_id();
+        if (cid < 0 || !lib_.is_loaded()) {
+            schedule_group_retry_or_fail(all_ids, "TDLib userbot not connected");
+            return;
+        }
+        std::vector<std::string> abs_paths;
+        for (auto& s : group_snaps) {
+            std::error_code ec;
+            std::filesystem::path fp(s.local_path);
+            if (!fp.is_absolute()) fp = std::filesystem::absolute(fp, ec);
+            if (!std::filesystem::exists(fp, ec) || std::filesystem::file_size(fp, ec) == 0) {
+                schedule_group_retry_or_fail(all_ids, "Local file missing or empty: " + fp.string());
+                return;
+            }
+            abs_paths.push_back(fp.string());
+        }
+        if (upload_proxy_.is_running()) activate_role_proxy_on_client(cid, "upload");
+        int64_t td_chat_id = group_snaps[0].td_chat_id;
+        int64_t reply_mid = group_snaps[0].reply_to_message_id;
+        int64_t rtd = normalize_td_reply_id(reply_mid);
+        send_sync(cid, {{"@type", "getChat"}, {"chat_id", td_chat_id}}, 5000);
+        if (rtd > 0) {
+            send_sync(cid, {{"@type", "getMessage"}, {"chat_id", td_chat_id}, {"message_id", rtd}}, 3000);
+        }
+
+        auto make_album_req = [&](bool legacy_unwrapped) {
+            json contents = json::array();
+            for (size_t i = 0; i < group_snaps.size(); ++i) {
+                contents.push_back(build_tdlib_upload_content(group_snaps[i], abs_paths[i], legacy_unwrapped));
+            }
+            json req = {
+                {"@type", "sendMessageAlbum"},
+                {"chat_id", td_chat_id},
+                {"input_message_contents", contents}
+            };
+            if (rtd > 0) {
+                req["reply_to"] = {
+                    {"@type", "inputMessageReplyToMessage"},
+                    {"message_id", rtd}
+                };
+            }
+            return req;
+        };
+
+        auto res = send_sync(cid, make_album_req(false), 30000);
+        if (res && res->value("@type", "") == "error") {
+            std::string em = res->value("message", "");
+            if (em.find("InputFile is not specified") != std::string::npos ||
+                em.find("Unexpected type") != std::string::npos ||
+                em.find("Failed to parse") != std::string::npos) {
+                res = send_sync(cid, make_album_req(true), 30000);
+            }
+        }
+        if (!res || res->value("@type", "") == "error" || !res->contains("messages") || !(*res)["messages"].is_array()) {
+            schedule_group_retry_or_fail(all_ids, res ? res->value("message", "sendMessageAlbum failed") : "sendMessageAlbum timed out");
+            return;
+        }
+
+        const auto& msgs = (*res)["messages"];
+        std::vector<int> sent_fids(group_snaps.size(), 0);
+        {
+            std::lock_guard<std::mutex> lk(uploads_mu_);
+            for (size_t i = 0; i < group_snaps.size() && i < msgs.size(); ++i) {
+                const auto& m = msgs[i];
+                if (!m.is_object()) continue;
+                int64_t tmid = m.value("id", int64_t{0});
+                std::string ferr_tmp;
+                auto sent_fi = extract_file_info(m, ferr_tmp);
+                int sfid = sent_fi ? sent_fi->td_file_id : 0;
+                sent_fids[i] = sfid;
+                bool already_sent = !m.contains("sending_state");
+                for (auto& j : upload_jobs_) {
+                    if (j.id == group_snaps[i].id) {
+                        j.td_message_id = tmid;
+                        if (sfid > 0) j.td_file_id = sfid;
+                        if (already_sent) {
+                            j.uploaded_bytes = j.total_bytes;
+                            j.progress_pct = 100.0;
+                            j.status = "completed";
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        hub_.io_trace("UPLOAD", "tdlib_album_started", group_snaps[0].group_id, static_cast<int64_t>(group_snaps.size()),
+                      {{"count", group_snaps.size()}, {"reply_to", reply_mid}, {"reply_td_id", rtd}});
+        broadcast_upload_sync(true);
+
+        // Wait until all members of the album leave "uploading"
+        for (int ticks = 0; ticks < 9000; ++ticks) {
+            bool any_uploading = false;
+            {
+                std::lock_guard<std::mutex> lk(uploads_mu_);
+                for (const auto& id : all_ids) {
+                    for (const auto& j : upload_jobs_) {
+                        if (j.id == id && j.status == "uploading") { any_uploading = true; break; }
+                    }
+                    if (any_uploading) break;
+                }
+            }
+            if (!any_uploading) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        }
+
+        // Cleanup completed/cancelled & auto-retry any failed_once members preserving group order
+        std::vector<std::string> failed_ids;
+        for (size_t i = 0; i < group_snaps.size(); ++i) {
+            std::string st;
+            {
+                std::lock_guard<std::mutex> lk(uploads_mu_);
+                for (const auto& j : upload_jobs_) {
+                    if (j.id == group_snaps[i].id) { st = j.status; break; }
+                }
+            }
+            if (st == "completed" || st == "cancelled") {
+                if (group_snaps[i].is_staged_temp) remove_file_with_retry(abs_paths[i]);
+                if (sent_fids[i] > 0) send_sync(cid, {{"@type", "deleteFile"}, {"file_id", sent_fids[i]}}, 3000);
+            } else if (st == "failed_once" || st == "uploading") {
+                failed_ids.push_back(group_snaps[i].id);
+            }
+        }
+        if (!failed_ids.empty()) {
+            schedule_group_retry_or_fail(failed_ids, "TDLib album item send failed");
+        }
+        broadcast_upload_sync(true);
+    }
+
+    // Point 1: True Concurrent Multi-Slot Upload Dispatcher (1..8 slots, default 4; matches TDLib 4 MiB UploadResourceManager)
     void start_upload_worker_if_needed() {
         if (upload_worker_running_.exchange(true)) return;
         std::thread([this]() {
@@ -3729,181 +4191,97 @@ public:
                     std::chrono::system_clock::now().time_since_epoch()).count();
             };
             while (true) {
-                std::string cur_id;
-                UploadJob snapshot;
-                int64_t wait_until = 0;
+                auto rs = cfg_.get_runtime();
+                int max_slots = std::clamp(rs.max_concurrent_uploads, 1, 8);
+                int retry_iv = std::clamp(rs.upload_retry_interval_sec, 3, 600);
+                int64_t now = now_sec();
+
+                std::vector<UploadJob> single_to_launch;
+                std::vector<std::vector<UploadJob>> groups_to_launch;
+                bool has_pending_or_retrying = false;
+
                 {
                     std::lock_guard<std::mutex> lk(uploads_mu_);
-                    auto rs = cfg_.get_runtime();
-                    int retry_iv = std::clamp(rs.upload_retry_interval_sec, 3, 600);
-                    // Strict FIFO: always pick the FIRST job in queue order that is queued or retrying!
+                    int avail = max_slots - active_upload_slots_.load();
+                    std::unordered_set<std::string> seen_groups;
+
                     for (auto& j : upload_jobs_) {
-                        if (j.status == "queued") {
+                        bool is_ready = (j.status == "queued") || (j.status == "retrying" && now >= j.next_retry_at);
+                        if (j.status == "retrying" && now < j.next_retry_at) {
+                            has_pending_or_retrying = true;
+                            continue;
+                        }
+                        if (!is_ready) continue;
+                        has_pending_or_retrying = true;
+                        if (avail <= 0) break;
+
+                        if (!j.group_id.empty()) {
+                            if (seen_groups.count(j.group_id)) continue;
+                            seen_groups.insert(j.group_id);
+                            // Check if all group_total items arrived (for multipart fallback, wait up to 3s)
+                            std::vector<UploadJob*> members;
+                            bool any_active = false;
+                            int64_t newest_ts = 0;
+                            for (auto& g : upload_jobs_) {
+                                if (g.group_id == j.group_id) {
+                                    if (g.status == "uploading") any_active = true;
+                                    if (g.created_at > newest_ts) newest_ts = g.created_at;
+                                    if (g.status == "queued" || (g.status == "retrying" && now >= g.next_retry_at)) {
+                                        members.push_back(&g);
+                                    }
+                                }
+                            }
+                            if (any_active) continue;
+                            if (j.group_total > 1 && static_cast<int>(members.size()) < j.group_total && (now - newest_ts) < 3) {
+                                continue; // Wait briefly for remaining multipart members
+                            }
+                            std::sort(members.begin(), members.end(), [](const UploadJob* a, const UploadJob* b) {
+                                return a->group_index < b->group_index || (a->group_index == b->group_index && a->seq < b->seq);
+                            });
+                            std::vector<UploadJob> snaps;
+                            for (auto* m : members) {
+                                m->status = "uploading";
+                                m->retry_interval_sec = retry_iv;
+                                snaps.push_back(*m);
+                            }
+                            if (!snaps.empty()) {
+                                groups_to_launch.push_back(std::move(snaps));
+                                avail -= 1;
+                            }
+                        } else {
                             j.status = "uploading";
                             j.retry_interval_sec = retry_iv;
-                            cur_id = j.id;
-                            snapshot = j;
-                            break;
-                        }
-                        if (j.status == "retrying") {
-                            int64_t now = now_sec();
-                            if (now >= j.next_retry_at) {
-                                j.status = "uploading";
-                                j.retry_interval_sec = retry_iv;
-                                cur_id = j.id;
-                                snapshot = j;
-                            } else {
-                                wait_until = j.next_retry_at;
-                            }
-                            break; // Preserve exact queue order: do NOT skip ahead of a retrying item!
+                            single_to_launch.push_back(j);
+                            avail -= 1;
                         }
                     }
                 }
-                if (cur_id.empty()) {
-                    if (wait_until > 0) {
-                        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+
+                for (auto& snap : single_to_launch) {
+                    active_upload_slots_.fetch_add(1);
+                    std::thread([this, s = std::move(snap)]() {
+                        run_single_upload_slot(s);
+                        active_upload_slots_.fetch_sub(1);
+                    }).detach();
+                }
+                for (auto& gsnaps : groups_to_launch) {
+                    active_upload_slots_.fetch_add(1);
+                    std::thread([this, gs = std::move(gsnaps)]() {
+                        run_group_upload_slot(gs);
+                        active_upload_slots_.fetch_sub(1);
+                    }).detach();
+                }
+
+                if (single_to_launch.empty() && groups_to_launch.empty()) {
+                    if (has_pending_or_retrying || active_upload_slots_.load() > 0) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(250));
                         continue;
                     }
                     activate_role_proxy_on_client(browser_client_id(), "general");
                     upload_worker_running_.store(false);
                     break;
                 }
-
-                auto schedule_retry_or_fail = [&](const std::string& err_msg) {
-                    auto rs = cfg_.get_runtime();
-                    int retry_iv = std::clamp(rs.upload_retry_interval_sec, 3, 600);
-                    int max_ret = std::clamp(rs.upload_max_retries, 0, 100);
-                    std::lock_guard<std::mutex> lk(uploads_mu_);
-                    for (auto& j : upload_jobs_) {
-                        if (j.id == cur_id && j.status == "uploading") {
-                            j.retry_count += 1;
-                            j.retry_interval_sec = retry_iv;
-                            j.error = err_msg;
-                            if (max_ret > 0 && j.retry_count >= max_ret) {
-                                j.status = "failed";
-                                j.next_retry_at = 0;
-                                hub_.log("ERROR", "Upload #" + std::to_string(j.seq) + " (" + j.file_name + ") failed after " + std::to_string(j.retry_count) + " attempts: " + err_msg);
-                            } else {
-                                j.status = "retrying";
-                                j.next_retry_at = now_sec() + retry_iv;
-                                hub_.log("WARN", "Upload #" + std::to_string(j.seq) + " (" + j.file_name + ") failed (" + err_msg + "); preserving queue slot & retrying in " + std::to_string(retry_iv) + "s (attempt #" + std::to_string(j.retry_count + 1) + ")");
-                            }
-                            break;
-                        }
-                    }
-                };
-
-                int cid = browser_client_id();
-                if (cid < 0 || !lib_.is_loaded()) {
-                    schedule_retry_or_fail("TDLib userbot not connected");
-                    continue;
-                }
-
-                // Resolve absolute UTF-8 path and verify file exists before invoking TDLib
-                std::error_code ec;
-                std::filesystem::path fpath(snapshot.local_path);
-                if (!fpath.is_absolute()) fpath = std::filesystem::absolute(fpath, ec);
-                std::string abs_path = fpath.string();
-                if (!std::filesystem::exists(fpath, ec) || std::filesystem::file_size(fpath, ec) == 0) {
-                    schedule_retry_or_fail("Local staged file missing or empty: " + abs_path);
-                    continue;
-                }
-                {
-                    std::lock_guard<std::mutex> lk(uploads_mu_);
-                    for (auto& j : upload_jobs_) {
-                        if (j.id == cur_id) j.local_path = abs_path;
-                    }
-                }
-
-                // Switch TDLib upload client to the dedicated Uploads Only adapter proxy!
-                if (upload_proxy_.is_running()) {
-                    activate_role_proxy_on_client(cid, "upload");
-                    auto ubi = upload_proxy_.bound_interface();
-                    hub_.log("INFO", "Upload #" + std::to_string(snapshot.seq) + " (" + snapshot.file_name + ") routing via Upload adapter '" + ubi.name + "' (" + ubi.ipv4 + ") on 127.0.0.1:" + std::to_string(upload_proxy_.port()));
-                }
-
-                // Ensure chat is loaded in TDLib cache before sendMessage
-                send_sync(cid, {{"@type", "getChat"}, {"chat_id", snapshot.td_chat_id}}, 5000);
-
-                auto make_send_req = [&](bool legacy_unwrapped) {
-                    json req = {
-                        {"@type", "sendMessage"},
-                        {"chat_id", snapshot.td_chat_id},
-                        {"input_message_content", build_tdlib_upload_content(snapshot, abs_path, legacy_unwrapped)}
-                    };
-                    if (snapshot.reply_to_message_id > 0) {
-                        req["reply_to"] = {
-                            {"@type", "inputMessageReplyToMessage"},
-                            {"message_id", snapshot.reply_to_message_id << 20}
-                        };
-                    }
-                    return req;
-                };
-                auto res = send_sync(cid, make_send_req(false), 20000);
-                if (res && res->value("@type", "") == "error") {
-                    std::string em = res->value("message", "");
-                    if (em.find("InputFile is not specified") != std::string::npos ||
-                        em.find("Unexpected type") != std::string::npos ||
-                        em.find("Failed to parse") != std::string::npos) {
-                        hub_.log("INFO", "Upload #" + std::to_string(snapshot.seq) + ": retrying with legacy pre-1.8.65 TDLib InputFile schema");
-                        res = send_sync(cid, make_send_req(true), 20000);
-                    }
-                }
-                if (!res || res->value("@type", "") == "error") {
-                    std::string e = res ? res->value("message", "sendMessage failed") : "sendMessage timed out";
-                    schedule_retry_or_fail(e);
-                    continue;
-                }
-                int64_t tmid = res->value("id", int64_t{0});
-                std::string ferr_tmp;
-                auto sent_fi = extract_file_info(*res, ferr_tmp);
-                int sent_fid = sent_fi ? sent_fi->td_file_id : 0;
-                bool already_sent = !res->contains("sending_state");
-                {
-                    std::lock_guard<std::mutex> lk(uploads_mu_);
-                    for (auto& j : upload_jobs_) {
-                        if (j.id == cur_id) {
-                            j.td_message_id = tmid;
-                            if (sent_fid > 0) j.td_file_id = sent_fid;
-                            if (already_sent) {
-                                j.uploaded_bytes = j.total_bytes;
-                                j.progress_pct = 100.0;
-                                j.status = "completed";
-                            }
-                        }
-                    }
-                }
-                hub_.io_trace("UPLOAD", "tdlib_send_started", snapshot.file_name, snapshot.total_bytes,
-                              {{"td_msg_id", tmid}, {"td_file_id", sent_fid}, {"reply_to", snapshot.reply_to_message_id}, {"send_mode", snapshot.send_mode}});
-                broadcast_upload_sync(true);
-                // Wait until updateFile / updateMessageSendSucceeded / updateMessageSendFailed completes (max 30 min)
-                std::string final_st = "uploading";
-                std::string final_err;
-                for (int ticks = 0; ticks < 9000; ++ticks) {
-                    {
-                        std::lock_guard<std::mutex> lk(uploads_mu_);
-                        for (const auto& j : upload_jobs_) {
-                            if (j.id == cur_id) { final_st = j.status; final_err = j.error; break; }
-                        }
-                    }
-                    if (final_st != "uploading") break;
-                    std::this_thread::sleep_for(std::chrono::milliseconds(200));
-                }
-                if (final_st == "completed" || final_st == "cancelled") {
-                    if (snapshot.is_staged_temp) remove_file_with_retry(fpath);
-                    if (sent_fid > 0) {
-                        send_sync(cid, {{"@type", "deleteFile"}, {"file_id", sent_fid}}, 3000);
-                    }
-                    broadcast_upload_sync(true);
-                } else if (final_st == "failed_once") {
-                    {
-                        std::lock_guard<std::mutex> lk(uploads_mu_);
-                        for (auto& j : upload_jobs_) { if (j.id == cur_id) j.status = "uploading"; }
-                    }
-                    schedule_retry_or_fail(final_err.empty() ? "TDLib message send failed" : final_err);
-                } else if (final_st == "uploading") {
-                    schedule_retry_or_fail("Upload progress timed out");
-                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
         }).detach();
     }
@@ -4377,7 +4755,9 @@ private:
     mutable std::mutex uploads_mu_;
     std::vector<UploadJob> upload_jobs_;
     uint64_t upload_seq_ = 0;
+    uint64_t upload_group_seq_ = 0;
     std::atomic<bool> upload_worker_running_{false};
+    std::atomic<int> active_upload_slots_{0};
     LocalAdapterSocks5Proxy upload_proxy_;
     LocalAdapterSocks5Proxy download_proxy_;
     LocalAdapterSocks5Proxy general_proxy_;

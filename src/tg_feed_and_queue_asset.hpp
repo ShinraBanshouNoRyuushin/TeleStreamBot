@@ -540,6 +540,31 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       border-radius: 6px; padding: 3px 8px; font-size: 11px; font-weight: 600; cursor: pointer;
     }
     .tsb-uq-retry-btn:hover { background: rgba(56, 189, 248, 0.32); color: #fff; }
+    .tsb-uq-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .tsb-uq-dismiss {
+      width: 24px; height: 24px; border-radius: 50%; border: 1px solid rgba(148,163,184,0.35);
+      background: rgba(148,163,184,0.14); color: #cbd5e1; cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+      transition: background 0.14s, color 0.14s, border-color 0.14s;
+    }
+    .tsb-uq-dismiss:hover { background: rgba(239,68,68,0.28); border-color: #f87171; color: #fff; }
+    .tsb-uq-grp-badge {
+      display: inline-block; font-size: 10.5px; font-weight: 700; padding: 1px 6px;
+      border-radius: 4px; background: rgba(99,102,241,0.24); color: #a5b4fc;
+      border: 1px solid rgba(99,102,241,0.4); margin-right: 6px; vertical-align: middle;
+    }
+    #tsb-sfb-reply-bar {
+      display: none; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 6px 12px; margin: 0 12px 6px 12px; border-radius: 8px;
+      background: rgba(56,189,248,0.12); border-left: 3px solid #38bdf8;
+      font-size: 12px; color: #e2e8f0;
+    }
+    #tsb-sfb-reply-bar.open { display: flex; }
+    #tsb-sfb-modal.sfb-drag-over {
+      outline: 2px dashed #38bdf8 !important;
+      outline-offset: -4px;
+      box-shadow: 0 0 0 4px rgba(56,189,248,0.22), 0 18px 42px rgba(0,0,0,0.65) !important;
+    }
 
     /* v4.7.0 Full Settings + Network Interface Chooser */
     .tsb-v47-settings-wrap {
@@ -2732,8 +2757,59 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     if (e.key === 'Escape' && popupBg.classList.contains('open')) popupBg.classList.remove('open');
   });
   document.getElementById('tsb-uq-clear').addEventListener('click', async () => {
-    try { await fetch('/api/channel-browser/uploads/clear', { method: 'POST' }); await pollUploadQueue(); } catch (_) {}
+    try {
+      // Group-aware local queue clean (Point 2): keep completed items of active groups
+      const q = window.__tsbLocalUploadQueue || [];
+      const activeGids = new Set(q.filter(x => x.groupId && (x.status === 'queued' || x.status === 'staging' || x.status === 'uploading' || x.status === 'retrying' || x.status === 'failed')).map(x => x.groupId));
+      window.__tsbLocalUploadQueue = q.filter(x => {
+        if (x.status === 'cancelled') return false;
+        if (x.status === 'completed') {
+          if (!x.groupId) return false;
+          return activeGids.has(x.groupId);
+        }
+        return true;
+      });
+      await fetch('/api/channel-browser/uploads/clear', { method: 'POST' });
+      await pollUploadQueue();
+    } catch (_) {}
   });
+  document.addEventListener('click', async (e) => {
+    const rbtn = e.target && e.target.closest ? e.target.closest('.tsb-uq-retry-btn[data-retry-id]') : null;
+    if (rbtn) {
+      e.preventDefault(); e.stopPropagation();
+      const jid = rbtn.getAttribute('data-retry-id');
+      rbtn.disabled = true;
+      const loc = (window.__tsbLocalUploadQueue || []).find(x => x.clientId === jid);
+      if (loc && !loc.serverJobId) {
+        loc.status = 'queued'; loc.error = '';
+        if (typeof pumpLocalUploadQueue === 'function') pumpLocalUploadQueue();
+        if (typeof refreshUnifiedUploadUI === 'function') refreshUnifiedUploadUI();
+      } else {
+        try {
+          const r = await _origFetch('/api/channel-browser/uploads/retry', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: jid })
+          });
+          if (r.ok) { const d = await r.json(); if (d.queue && typeof handleBackendUploadSync === 'function') handleBackendUploadSync(d.queue); else await pollUploadQueue(); }
+        } catch (_) {}
+      }
+      return;
+    }
+    const dbtn = e.target && e.target.closest ? e.target.closest('.tsb-uq-dismiss[data-dismiss-id]') : null;
+    if (dbtn) {
+      e.preventDefault(); e.stopPropagation();
+      const jid = dbtn.getAttribute('data-dismiss-id');
+      dbtn.disabled = true;
+      window.__tsbLocalUploadQueue = (window.__tsbLocalUploadQueue || []).filter(x => x.clientId !== jid && String(x.serverJobId || '') !== jid);
+      try {
+        const r = await _origFetch('/api/channel-browser/uploads/remove', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: jid })
+        });
+        if (r.ok) { const d = await r.json(); if (d.queue && typeof handleBackendUploadSync === 'function') handleBackendUploadSync(d.queue); else await pollUploadQueue(); }
+      } catch (_) {}
+    }
+  }, true);
 
   function ensureToolbarWidgets() {
     const refreshBtn = document.getElementById('channel-refresh-btn') ||
@@ -2818,45 +2894,68 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       listEl.innerHTML = '<div class="tsb-uq-empty">No uploads in queue. Drag &amp; drop files into the Items List to start uploading.</div>';
       return;
     }
+    const buildActionsHtml = (j) => {
+      const st = String(j.status || '');
+      const canCancel = (st === 'queued' || st === 'uploading' || st === 'staging' || st === 'retrying');
+      const canRetry = (st === 'failed' || st === 'retrying');
+      const canDismiss = (st === 'completed' || st === 'failed' || st === 'cancelled');
+      const parts = [];
+      if (canRetry) {
+        parts.push(`<button type="button" class="tsb-uq-retry-btn" data-retry-id="${escHtml(j.id)}" title="Retry upload now (preserves group order)">↻ Retry</button>`);
+      }
+      if (canCancel) {
+        parts.push(`<button type="button" class="tsb-uq-cancel" data-cancel-id="${escHtml(j.id)}" title="Cancel upload">${SVG_X}</button>`);
+      }
+      if (canDismiss) {
+        parts.push(`<button type="button" class="tsb-uq-dismiss" data-dismiss-id="${escHtml(j.id)}" title="Remove from queue">${SVG_X}</button>`);
+      }
+      return `<div class="tsb-uq-actions">${parts.join('')}</div>`;
+    };
+
     const existingIds = Array.from(listEl.querySelectorAll('.tsb-uq-item')).map(el => el.getAttribute('data-job-id')).join('|');
     const nextIds = jobs.map(j => String(j.id)).join('|');
     if (existingIds === nextIds && nextIds.length > 0) {
       // In-place update so buttons are NEVER detached/destroyed mid-click during progress ticks!
       jobs.forEach(j => {
-        const row = Array.from(listEl.querySelectorAll(".tsb-uq-item")).find(el => el.getAttribute("data-job-id") === String(j.id));
+        const row = Array.from(listEl.querySelectorAll('.tsb-uq-item')).find(el => el.getAttribute('data-job-id') === String(j.id));
         if (!row) return;
         const pct = Math.round(Number(j.progress_pct || 0));
-        const canCancel = (j.status === 'queued' || j.status === 'uploading' || j.status === 'staging');
+        const prevSt = row.getAttribute('data-job-status') || '';
         const fill = row.querySelector('.tsb-up-bar-fill');
         if (fill) { fill.className = 'tsb-up-bar-fill ' + j.status; fill.style.width = `${Math.min(100, pct)}%`; }
         const metaSpans = row.querySelectorAll('.tsb-uq-meta > span');
         if (metaSpans[0]) metaSpans[0].textContent = `${fmtBytes(j.uploaded_bytes)} / ${fmtBytes(j.total_bytes)} (${pct}%)${j.error ? ' • ' + j.error : ''}`;
         if (metaSpans[1]) { metaSpans[1].className = 'tsb-uq-badge ' + j.status; metaSpans[1].textContent = j.status; }
-        const cbtn = row.querySelector('.tsb-uq-cancel');
-        if (cbtn && !canCancel) cbtn.remove();
+        if (prevSt !== String(j.status)) {
+          row.setAttribute('data-job-status', String(j.status));
+          const actWrap = row.querySelector('.tsb-uq-actions');
+          if (actWrap) actWrap.outerHTML = buildActionsHtml(j);
+        }
       });
       return;
     }
 
     listEl.innerHTML = jobs.map(j => {
       const pct = Math.round(Number(j.progress_pct || 0));
-      const canCancel = (j.status === 'queued' || j.status === 'uploading' || j.status === 'staging');
       const isOk = j.status === 'completed';
       const isFail = (j.status === 'failed' || j.status === 'cancelled');
       const thumbImg = j.thumbnail_url ? `<img src="${escHtml(j.thumbnail_url)}" alt="" />` : '<span>🎬</span>';
       const ovHtml = isOk
         ? '<div class="tsb-uq-thumb-ov ok" title="Upload succeeded"><span>✓</span></div>'
         : (isFail ? '<div class="tsb-uq-thumb-ov fail" title="Upload failed"><span>✕</span></div>' : '');
+      const grpBadge = (j.group_id && Number(j.group_total || 0) >= 2)
+        ? `<span class="tsb-uq-grp-badge" title="Telegram Album Group ${escHtml(j.group_id)}">Group ${Number(j.group_index || 0) + 1}/${Number(j.group_total)}</span>`
+        : '';
       return `
-        <div class="tsb-uq-item" data-job-id="${escHtml(j.id)}">
+        <div class="tsb-uq-item" data-job-id="${escHtml(j.id)}" data-job-status="${escHtml(j.status)}">
           <div class="tsb-uq-thumb">${thumbImg}${ovHtml}</div>
           <div class="tsb-uq-content">
             <div class="tsb-uq-item-top">
               <div style="min-width:0;flex:1;">
-                <div><span class="tsb-uq-seq">#${j.seq}</span><span class="tsb-uq-caption">${escHtml(j.caption || '(No message caption)')}</span></div>
+                <div><span class="tsb-uq-seq">#${j.seq}</span>${grpBadge}<span class="tsb-uq-caption">${escHtml(j.caption || '(No message caption)')}</span></div>
                 <div class="tsb-uq-fname">${escHtml(j.file_name)}</div>
               </div>
-              ${canCancel ? `<button type="button" class="tsb-uq-cancel" data-cancel-id="${escHtml(j.id)}" title="Cancel upload">${SVG_X}</button>` : ''}
+              ${buildActionsHtml(j)}
             </div>
             <div class="tsb-up-bar-wrap"><div class="tsb-up-bar-fill ${escHtml(j.status)}" style="width:${Math.min(100, pct)}%;"></div></div>
             <div class="tsb-uq-meta">
@@ -3343,6 +3442,8 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       setC('tsb-s-webplay', c.web_playback);
       setV('tsb-s-retry-iv', rt.upload_retry_interval_sec ?? 15);
       setV('tsb-s-retry-max', rt.upload_max_retries ?? 0);
+      setV('tsb-s-max-conc', rt.max_concurrent_uploads ?? 4);
+      window.__tsbMaxConcurrentUploads = Number(rt.max_concurrent_uploads ?? 4) || 4;
       setV('tsb-s-send-mode', rt.default_send_mode || 'document');
       setV('tsb-s-view-mode', rt.default_view_mode || 'details-thumbs');
       setV('tsb-s-sort-by', rt.default_sort_by || 'date-desc');
@@ -3423,6 +3524,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           <div class="tsb-set-field"><label for="tsb-s-hashlen">Stream Hash Length (5–32)</label><input type="number" id="tsb-s-hashlen" min="5" max="32" value="6"></div>
           <div class="tsb-set-field"><label for="tsb-s-retry-iv">Failed Upload Auto-Retry Interval (sec)</label><input type="number" id="tsb-s-retry-iv" min="3" max="600" value="15"></div>
           <div class="tsb-set-field"><label for="tsb-s-retry-max">Max Upload Auto-Retries (0 = Unlimited)</label><input type="number" id="tsb-s-retry-max" min="0" max="100" value="0"></div>
+          <div class="tsb-set-field"><label for="tsb-s-max-conc">Max Concurrent Uploads (1–8, Default 4)</label><input type="number" id="tsb-s-max-conc" min="1" max="8" value="4"></div>
           <div class="tsb-set-field">
             <label for="tsb-s-send-mode">Default Drag-Drop Upload Mode</label>
             <select id="tsb-s-send-mode"><option value="document">Document (Preserve Original)</option><option value="media">Media (Video / Photo / Audio)</option></select>
@@ -3501,6 +3603,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         runtime: {
           upload_retry_interval_sec: Number(document.getElementById('tsb-s-retry-iv').value) || 15,
           upload_max_retries: Number(document.getElementById('tsb-s-retry-max').value) || 0,
+          max_concurrent_uploads: Math.max(1, Math.min(8, Number(document.getElementById('tsb-s-max-conc')?.value) || 4)),
           default_send_mode: document.getElementById('tsb-s-send-mode').value,
           default_view_mode: document.getElementById('tsb-s-view-mode').value,
           default_sort_by: document.getElementById('tsb-s-sort-by').value,
@@ -5233,16 +5336,37 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       };
       // Safety fallback: clicking the overlay dismisses it if an OS drag was cancelled outside WebView2
       ov?.addEventListener('click', hideOv);
+      const isSfbOpen = () => !!document.getElementById('tsb-sfb-backdrop')?.classList.contains('open');
+      const setSfbDragHighlight = (on) => {
+        const m = document.getElementById('tsb-sfb-modal');
+        if (m) m.classList.toggle('sfb-drag-over', !!on);
+      };
       window.addEventListener('dragenter', (e) => {
-        if (!isChannelViewActive()) return;
         if (!hasFiles(e.dataTransfer)) return;
+        if (isSfbOpen()) {
+          // Point 7: NEVER show background Telegram UI drag sections when SendFilesBox is open!
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          hideOv();
+          setSfbDragHighlight(true);
+          return;
+        }
+        if (!isChannelViewActive()) return;
         e.preventDefault();
         e.stopImmediatePropagation();
         showOv();
       }, true);
       window.addEventListener('dragover', (e) => {
-        if (!isChannelViewActive()) return;
         if (!hasFiles(e.dataTransfer)) return;
+        if (isSfbOpen()) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          try { e.dataTransfer.dropEffect = 'copy'; } catch (_) {}
+          hideOv();
+          setSfbDragHighlight(true);
+          return;
+        }
+        if (!isChannelViewActive()) return;
         e.preventDefault();
         e.stopImmediatePropagation();
         try { e.dataTransfer.dropEffect = 'copy'; } catch (_) {}
@@ -5255,9 +5379,8 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         o.querySelector('.zone-doc')?.classList.toggle('zone-hover', !isTop);
       }, true);
       window.addEventListener('dragleave', (e) => {
-        if (!isChannelViewActive()) return;
         const leftWin = (!e.relatedTarget) || (e.clientX <= 0 || e.clientY <= 0 || e.clientX >= window.innerWidth || e.clientY >= window.innerHeight);
-        if (leftWin) hideOv();
+        if (leftWin) { hideOv(); setSfbDragHighlight(false); }
       }, true);
       window.addEventListener('drop', (e) => {
         const sfbOpen = !!document.getElementById('tsb-sfb-backdrop')?.classList.contains('open');
@@ -5266,6 +5389,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         e.preventDefault();
         e.stopImmediatePropagation();
         hideOv();
+        setSfbDragHighlight(false);
         if (!files || !files.length) return;
         if (typeof window.__tsbHandleUnifiedFileDrop === 'function') {
           window.__tsbHandleUnifiedFileDrop(Array.from(files));
@@ -5781,17 +5905,13 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
   }
 
   function pumpLocalUploadQueue() {
-    if (__tsbPumpBusy) return;
-    // Strict Single-Active-File Cache Rule: do NOT stage next file while ANY backend upload is still active
-    const bJobs = Array.isArray(__tsbLastBackendSnap.jobs) ? __tsbLastBackendSnap.jobs : [];
-    const backendBusy = bJobs.some(j => j.status === 'uploading' || j.status === 'queued' || j.status === 'retrying');
-    const localUploading = (window.__tsbLocalUploadQueue || []).some(x => x.status === 'staging' || x.status === 'uploading');
-    if (backendBusy || localUploading) return;
+    const maxConc = Math.max(1, Math.min(8, Number(window.__tsbMaxConcurrentUploads || 4)));
+    const localActive = (window.__tsbLocalUploadQueue || []).filter(x => x.status === 'staging' || x.status === 'uploading').length;
+    if (localActive >= maxConc) return;
 
     const nextItem = (window.__tsbLocalUploadQueue || []).find(x => x.status === 'queued');
     if (!nextItem) return;
 
-    __tsbPumpBusy = true;
     nextItem.status = 'staging';
     nextItem.stagePct = 0;
     refreshUnifiedUploadUI();
@@ -5801,6 +5921,11 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     if (nextItem.replyToId > 0) fd.append('reply_to_message_id', String(nextItem.replyToId));
     fd.append('send_mode', nextItem.sendMode);
     fd.append('caption', nextItem.caption || '');
+    if (nextItem.groupId) {
+      fd.append('group_id', String(nextItem.groupId));
+      fd.append('group_index', String(nextItem.groupIndex || 0));
+      fd.append('group_total', String(nextItem.groupTotal || 0));
+    }
     if (nextItem.meta && nextItem.meta.width) fd.append('width', String(nextItem.meta.width));
     if (nextItem.meta && nextItem.meta.height) fd.append('height', String(nextItem.meta.height));
     if (nextItem.meta && nextItem.meta.duration) fd.append('duration', String(nextItem.meta.duration));
@@ -5847,6 +5972,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       pumpLocalUploadQueue();
     };
     xhr.send(fd);
+    setTimeout(pumpLocalUploadQueue, 60);
   }
 
   window.__tsbEnqueueLocalUploads = function(filesArr, opts) {
@@ -5859,6 +5985,9 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         file,
         chatId: Number(opts.chatId || 0),
         replyToId: Number(opts.replyToId || 0),
+        groupId: opts.groupId || '',
+        groupIndex: Number(opts.groupIndex || 0),
+        groupTotal: Number(opts.groupTotal || 0),
         sendMode: opts.sendMode || 'document',
         caption: opts.caption || '',
         isComment: !!opts.isComment,
@@ -7069,6 +7198,27 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
   // =========================================================================
   let __tsbSfbItems = []; // [{ id, name, size, file (File|null), nativePath (string), mode ('document'|'media'), thumbUrl }]
   let __tsbSfbSeq = 0;
+  let __tsbSfbReplyCtx = { chatId: 0, replyToId: 0, replyLabel: '' };
+
+  function captureSfbReplyContext() {
+    // Point 5: Capture active reply context from EITHER Comments/Discussion thread OR Main Chat reply bar
+    if (typeof __tsbActiveCommentItem !== 'undefined' && __tsbActiveCommentItem && typeof __tsbCommentThreadInfo !== 'undefined') {
+      const tcid = Number(__tsbCommentThreadInfo.thread_chat_id || __tsbActiveCommentItem.chat_id || getActiveChatId() || 0);
+      const rmid = Number(__tsbCommentThreadInfo.reply_to_id || __tsbCommentThreadInfo.thread_root_id || __tsbActiveCommentItem.message_id || 0);
+      const lbl = __tsbCommentThreadInfo.reply_to_label || (__tsbActiveCommentItem.text || __tsbActiveCommentItem.caption || `Thread #${rmid}`);
+      __tsbSfbReplyCtx = { chatId: tcid, replyToId: rmid, replyLabel: lbl };
+      return;
+    }
+    const cid = Number(getActiveChatId() || 0);
+    if (__tsbMainComposeMode && __tsbMainComposeMode.mode === 'reply' && __tsbMainComposeMode.item) {
+      const it = __tsbMainComposeMode.item;
+      const rmid = Number(it.message_id || 0);
+      const lbl = `${it.sender_name || getActiveChannelTitle() || ('#' + rmid)}: ${(it.text || it.caption || it.file_name || '(Media)').slice(0, 80)}`;
+      __tsbSfbReplyCtx = { chatId: cid, replyToId: rmid, replyLabel: lbl };
+    } else {
+      __tsbSfbReplyCtx = { chatId: cid, replyToId: 0, replyLabel: '' };
+    }
+  }
 
   function fmtBytesHuman(n) {
     const b = Number(n || 0);
@@ -7087,7 +7237,14 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       <div id="tsb-sfb-modal" role="dialog" aria-modal="true">
         <div class="tsb-sfb-hdr">
           <span id="tsb-sfb-title">0 files selected</span>
-          <button type="button" class="tsb-sfb-icon-btn" id="tsb-sfb-hdr-menu" title="Options">⋮</button>
+          <div style="display:flex;align-items:center;gap:4px;">
+            <button type="button" class="tsb-sfb-icon-btn" id="tsb-sfb-hdr-menu" title="Toggle Media / File mode">⋮</button>
+            <button type="button" class="tsb-sfb-icon-btn" id="tsb-sfb-close" title="Close">✕</button>
+          </div>
+        </div>
+        <div id="tsb-sfb-reply-bar">
+          <span id="tsb-sfb-reply-text" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
+          <button type="button" class="tsb-sfb-icon-btn" id="tsb-sfb-reply-clear" title="Send without reply" style="width:22px;height:22px;font-size:12px;">✕</button>
         </div>
         <div id="tsb-sfb-list"></div>
         <label class="tsb-sfb-group-row">
@@ -7112,10 +7269,15 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     `;
     document.body.appendChild(bg);
 
-    bg.addEventListener('click', (e) => {
-      if (e.target === bg) closeSendFilesBox();
-    });
+    // Point 6 (1:1 with Telegram Desktop send_files_box.cpp:935 setCloseByOutsideClick(false)):
+    // Clicking outside #tsb-sfb-modal NEVER closes SendFilesBox — ONLY clicking X (#tsb-sfb-close) or Cancel closes it!
+    bg.querySelector('#tsb-sfb-close').addEventListener('click', closeSendFilesBox);
     bg.querySelector('#tsb-sfb-cancel').addEventListener('click', closeSendFilesBox);
+    bg.querySelector('#tsb-sfb-reply-clear').addEventListener('click', () => {
+      __tsbSfbReplyCtx.replyToId = 0;
+      __tsbSfbReplyCtx.replyLabel = '';
+      renderSendFilesBox();
+    });
     bg.querySelector('#tsb-sfb-add').addEventListener('click', () => triggerNativeOrBrowserFilePick(true));
     bg.querySelector('#tsb-sfb-emoji').addEventListener('click', () => {
       const cap = document.getElementById('tsb-sfb-caption');
@@ -7134,20 +7296,33 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
 
   function closeSendFilesBox() {
     __tsbSfbItems = [];
+    __tsbSfbReplyCtx = { chatId: 0, replyToId: 0, replyLabel: '' };
     const bg = document.getElementById('tsb-sfb-backdrop');
     if (bg) bg.classList.remove('open');
+    const m = document.getElementById('tsb-sfb-modal');
+    if (m) m.classList.remove('sfb-drag-over');
   }
 
   function renderSendFilesBox() {
     const bg = ensureSendFilesBox();
     const title = bg.querySelector('#tsb-sfb-title');
     const list = bg.querySelector('#tsb-sfb-list');
+    const rbar = bg.querySelector('#tsb-sfb-reply-bar');
+    const rtxt = bg.querySelector('#tsb-sfb-reply-text');
     const n = __tsbSfbItems.length;
     if (!n) {
       closeSendFilesBox();
       return;
     }
     title.textContent = n === 1 ? '1 file selected' : `${n} files selected`;
+    if (rbar && rtxt) {
+      if (__tsbSfbReplyCtx.replyToId > 0) {
+        rtxt.textContent = `↩ Replying to #${__tsbSfbReplyCtx.replyToId} — ${__tsbSfbReplyCtx.replyLabel || ''}`;
+        rbar.classList.add('open');
+      } else {
+        rbar.classList.remove('open');
+      }
+    }
     list.innerHTML = '';
     __tsbSfbItems.forEach((item, idx) => {
       const row = document.createElement('div');
@@ -7181,6 +7356,8 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
   window.__tsbAppendToSendFilesBox = function(entries) {
     const arr = Array.from(entries || []).filter(Boolean);
     if (!arr.length) return;
+    const wasEmpty = (__tsbSfbItems.length === 0);
+    if (wasEmpty) captureSfbReplyContext();
     arr.forEach(raw => {
       __tsbSfbSeq += 1;
       const isNative = !!(raw && raw.path && !raw.slice);
@@ -7262,7 +7439,6 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         }
       }
     } catch (_) {}
-    // Fallback for external browser / Linux preview
     let inp = document.getElementById('tsb-sfb-hidden-file');
     if (!inp) {
       inp = document.createElement('input');
@@ -7282,42 +7458,79 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
   async function commitSendFilesBox() {
     const items = __tsbSfbItems.slice();
     const caption = (document.getElementById('tsb-sfb-caption')?.value || '').trim();
-    const chatId = getActiveChatId();
-    const replyTo = (__tsbMainComposeMode.mode === 'reply' && __tsbMainComposeMode.item) ? Number(__tsbMainComposeMode.item.message_id || 0) : 0;
+    const groupChecked = !!document.getElementById('tsb-sfb-group')?.checked;
+    const chatId = Number(__tsbSfbReplyCtx.chatId || getActiveChatId() || 0);
+    const replyTo = Number(__tsbSfbReplyCtx.replyToId || 0);
     closeSendFilesBox();
     if (!items.length || !chatId) return;
     if (document.getElementById('tsb-sfb-caption')) document.getElementById('tsb-sfb-caption').value = '';
-    if (replyTo > 0) clearMainComposeMode(true);
+    if (replyTo > 0) {
+      if (__tsbMainComposeMode && __tsbMainComposeMode.mode === 'reply') clearMainComposeMode(true);
+      if (typeof __tsbCommentThreadInfo !== 'undefined' && __tsbCommentThreadInfo.reply_to_id > 0) {
+        __tsbCommentThreadInfo.reply_to_id = 0;
+        __tsbCommentThreadInfo.reply_to_label = '';
+      }
+    }
 
-    const browserFiles = [];
-    for (let i = 0; i < items.length; i++) {
-      const it = items[i];
-      const cap = (i === items.length - 1) ? caption : '';
-      if (it.nativePath) {
-        // ZERO-COPY INSTANT UPLOAD: 0 bytes staged to disk!
-        _origFetch('/api/channel-browser/upload-local', {
+    const nativeItems = items.filter(it => !!it.nativePath);
+    const browserItems = items.filter(it => !it.nativePath && !!it.file);
+
+    // Point 4 & 5: Send native grouped items as atomic Telegram album(s) via /upload-album!
+    if (nativeItems.length) {
+      if (groupChecked && nativeItems.length >= 2) {
+        const payloadItems = nativeItems.map((it, idx) => ({
+          file_path: it.nativePath,
+          file_name: it.name,
+          caption: (idx === nativeItems.length - 1 && !browserItems.length) ? caption : '',
+          send_mode: it.mode
+        }));
+        _origFetch('/api/channel-browser/upload-album', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             chat_id: chatId,
-            file_path: it.nativePath,
-            file_name: it.name,
-            caption: cap,
-            send_mode: it.mode,
-            reply_to: replyTo
+            reply_to: replyTo,
+            reply_to_message_id: replyTo,
+            items: payloadItems
           })
         }).then(r => r.ok && pollUploadQueue()).catch(() => {});
-      } else if (it.file) {
-        browserFiles.push({ file: it.file, mode: it.mode, cap });
+      } else {
+        for (let i = 0; i < nativeItems.length; i++) {
+          const it = nativeItems[i];
+          const cap = (i === nativeItems.length - 1 && !browserItems.length) ? caption : '';
+          _origFetch('/api/channel-browser/upload-local', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              chat_id: chatId,
+              file_path: it.nativePath,
+              file_name: it.name,
+              caption: cap,
+              send_mode: it.mode,
+              reply_to: replyTo,
+              reply_to_message_id: replyTo
+            })
+          }).then(r => r.ok && pollUploadQueue()).catch(() => {});
+        }
       }
     }
-    if (browserFiles.length && typeof window.__tsbEnqueueLocalUploads === 'function') {
-      browserFiles.forEach(bf => {
+
+    // Browser-fallback File objects (non-WebView2 / Linux preview)
+    if (browserItems.length && typeof window.__tsbEnqueueLocalUploads === 'function') {
+      const useGroup = (groupChecked && browserItems.length >= 2);
+      const bGid = useGroup ? ('bgrp_' + Date.now() + '_' + Math.floor(Math.random() * 1000)) : '';
+      const hasDoc = browserItems.some(b => b.mode !== 'media');
+      const hasMedia = browserItems.some(b => b.mode === 'media');
+      const forceDoc = useGroup && hasDoc && hasMedia;
+      browserItems.forEach((bf, idx) => {
         window.__tsbEnqueueLocalUploads([bf.file], {
           chatId,
           replyToId: replyTo,
-          sendMode: bf.mode,
-          caption: bf.cap
+          sendMode: forceDoc ? 'document' : bf.mode,
+          caption: (idx === browserItems.length - 1) ? caption : '',
+          groupId: bGid,
+          groupIndex: useGroup ? idx : 0,
+          groupTotal: useGroup ? browserItems.length : 0
         });
       });
     }

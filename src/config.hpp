@@ -16,7 +16,7 @@ namespace tsb {
 
 using json = nlohmann::json;
 
-inline constexpr const char* kVersionString = "4.26.0-cpp23-tdlib";
+inline constexpr const char* kVersionString = "4.27.0-cpp23-tdlib";
 inline constexpr const char* kRuntimeSettingsFile = "telestreambot.settings.json";
 
 inline std::string trim_copy(std::string s) {
@@ -152,6 +152,7 @@ struct RuntimeSettings {
     // v4.7.0: Upload Auto-Retry, UI Defaults, Channel Order & Network Interface Routing
     int upload_retry_interval_sec = 15;
     int upload_max_retries = 0; // 0 = retry indefinitely in-order until succeeded or cancelled
+    int max_concurrent_uploads = 4; // 1..8 parallel upload slots (TDLib 4 MiB / 8-part UploadResourceManager)
     std::string default_send_mode = "document";
     std::string default_view_mode = "details-thumbs";
     std::string default_sort_by = "date-desc";
@@ -211,6 +212,7 @@ struct RuntimeSettings {
         stream_chunk_size_kb = normalize_chunk_size_kb(stream_chunk_size_kb);
         upload_retry_interval_sec = std::clamp(upload_retry_interval_sec, 3, 600);
         upload_max_retries = std::clamp(upload_max_retries, 0, 100);
+        max_concurrent_uploads = std::clamp(max_concurrent_uploads, 1, 8);
         if (default_send_mode != "media") default_send_mode = "document";
         if (net_iface_upload.empty()) net_iface_upload = "auto";
         if (net_iface_download.empty()) net_iface_download = "auto";
@@ -247,6 +249,7 @@ struct RuntimeSettings {
             {"stream_adaptive_fallback", stream_adaptive_fallback},
             {"upload_retry_interval_sec", upload_retry_interval_sec},
             {"upload_max_retries", upload_max_retries},
+            {"max_concurrent_uploads", max_concurrent_uploads},
             {"default_send_mode", default_send_mode},
             {"default_view_mode", default_view_mode},
             {"default_sort_by", default_sort_by},
@@ -312,6 +315,8 @@ struct RuntimeSettings {
             base.upload_retry_interval_sec = j["upload_retry_interval_sec"].get<int>();
         if (j.contains("upload_max_retries") && j["upload_max_retries"].is_number())
             base.upload_max_retries = j["upload_max_retries"].get<int>();
+        if (j.contains("max_concurrent_uploads") && j["max_concurrent_uploads"].is_number())
+            base.max_concurrent_uploads = std::clamp(j["max_concurrent_uploads"].get<int>(), 1, 8);
         if (j.contains("default_send_mode") && j["default_send_mode"].is_string())
             base.default_send_mode = j["default_send_mode"].get<std::string>();
         if (j.contains("default_view_mode") && j["default_view_mode"].is_string())
