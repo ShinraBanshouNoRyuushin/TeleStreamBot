@@ -16,7 +16,7 @@ namespace tsb {
 
 using json = nlohmann::json;
 
-inline constexpr const char* kVersionString = "4.0.0-cpp-tdlib";
+inline constexpr const char* kVersionString = "4.1.0-cpp-tdlib";
 inline constexpr const char* kRuntimeSettingsFile = "telestreambot.settings.json";
 
 inline std::string trim_copy(std::string s) {
@@ -238,9 +238,10 @@ struct AppConfig {
     int port = 8080;
     std::string host;
     int hash_length = 6;
-    int gui = 0;
+    int gui = 1;
     int web_playback = 0;
     bool ui_preview = false;
+    std::vector<int64_t> allowed_users;
     std::string settings_path = kRuntimeSettingsFile;
 
     mutable std::mutex settings_mu;
@@ -329,7 +330,27 @@ struct AppConfig {
         host = get_str("HOST");
         if (host.empty()) host = "http://127.0.0.1:" + std::to_string(port);
         hash_length = std::clamp(get_int("HASH_LENGTH", 6), 5, 32);
+#ifdef _WIN32
+        gui = get_int("GUI", 1);
+#else
         gui = get_int("GUI", 0);
+#endif
+        {
+            allowed_users.clear();
+            std::string au = get_str("ALLOWED_USERS", "");
+            std::string cur;
+            auto flush_u = [&]() {
+                std::string t = trim_copy(cur);
+                cur.clear();
+                if (t.empty()) return;
+                try { allowed_users.push_back(std::stoll(t)); } catch (...) {}
+            };
+            for (char c : au) {
+                if (c == ',' || c == ' ' || c == ';' || c == '\n' || c == '\r') flush_u();
+                else cur.push_back(c);
+            }
+            flush_u();
+        }
         web_playback = get_int("WEB_PLAYBACK", 0);
 
         RuntimeSettings rs;

@@ -124,26 +124,34 @@ struct HttpRequest {
     std::string body;
 };
 
-inline bool detect_ffmpeg_available() {
+inline std::string get_ffmpeg_path() {
     namespace fs = std::filesystem;
+    std::error_code ec;
 #ifdef _WIN32
     for (const char* rel : {"ffmpeg/bin/ffmpeg.exe", "ffmpeg.exe"}) {
-        if (fs::exists(rel)) return true;
+        if (fs::exists(rel, ec)) return fs::absolute(rel, ec).string();
     }
     const char* path_env = std::getenv("PATH");
     if (path_env) {
         std::istringstream iss(path_env);
         std::string dir;
         while (std::getline(iss, dir, ';')) {
-            if (!dir.empty() && fs::exists(fs::path(dir) / "ffmpeg.exe")) return true;
+            if (!dir.empty()) {
+                auto cand = fs::path(dir) / "ffmpeg.exe";
+                if (fs::exists(cand, ec)) return cand.string();
+            }
         }
     }
 #else
     for (const char* pth : {"/usr/bin/ffmpeg", "/usr/local/bin/ffmpeg"}) {
-        if (fs::exists(pth)) return true;
+        if (fs::exists(pth, ec)) return pth;
     }
 #endif
-    return false;
+    return "";
+}
+
+inline bool detect_ffmpeg_available() {
+    return !get_ffmpeg_path().empty();
 }
 
 class HttpServer {
@@ -218,6 +226,11 @@ public:
     void stop() {
         if (!running_.exchange(false)) return;
         if (listen_fd_ != kInvalidSocket) {
+#ifdef _WIN32
+            ::shutdown(listen_fd_, SD_BOTH);
+#else
+            ::shutdown(listen_fd_, SHUT_RDWR);
+#endif
             close_socket(listen_fd_);
             listen_fd_ = kInvalidSocket;
         }
@@ -554,6 +567,190 @@ private:
         hub_.dec_streams();
     }
 
+    void handle_transcode(socket_t fd, const HttpRequest& req, const std::vector<std::string>& parts) {
+        std::string ffmpeg = get_ffmpeg_path();
+        if (ffmpeg.empty()) {
+            send_json(fd, 503, {
+                {"error", "FFmpeg not available"},
+                {"message", "Server-side transcoding requires FFmpeg to be installed"}
+            });
+            return;
+        }
+        if (parts.size() < 3) {
+            send_json(fd, 400, {{"error", "missing messageID or hash"}});
+            return;
+        }
+        int64_t msg_id = 0;
+        try { msg_id = std::stoll(parts[1]); } catch (...) {
+            send_json(fd, 400, {{"error", "invalid messageID"}});
+            return;
+        }
+        std::string auth_hash = parts[2];
+        std::string fname = (parts.size() >= 4) ? parts[3] : "video.mp4";
+
+        auto qget = [&](const char* k, const std::string& def) -> std::string {
+            auto it = req.query.find(k);
+            return (it != req.query.end() && !it->second.empty()) ? it->second : def;
+        };
+        std::string vcodec = qget("vcodec", "libx264");
+        std::string acodec = qget("acodec", "aac");
+        std::string vb     = qget("vb", "2000k");
+        std::string ab     = qget("ab", "192k");
+        std::string res    = qget("res", "");
+        std::string preset = qget("preset", "veryfast");
+        std::string ss     = qget("ss", "");
+
+        std::string stream_url = "http://127.0.0.1:" + std::to_string(cfg_.port) +
+                                 "/stream/" + std::to_string(msg_id) + "/" + auth_hash + "/" + fname;
+
+        std::ostringstream cmd;
+        cmd << "\"" << ffmpeg << "\" -hide_banner -loglevel error";
+        if (!ss.empty()) cmd << " -ss " << ss;
+        cmd << " -i \"" << stream_url << "\""
+            << " -c:v " << vcodec << " -c:a " << acodec
+            << " -b:v " << vb << " -b:a " << ab
+            << " -preset " << preset << " -profile:v main -level 4.0 -pix_fmt yuv420p"
+            << " -movflags frag_keyframe+empty_moov+faststart -g 30";
+        if (!res.empty()) {
+            std::string scale = res;
+            std::replace(scale.begin(), scale.end(), 'x', ':');
+            cmd << " -vf scale=" << scale;
+        }
+        cmd << " -f mp4 pipe:1";
+
+        hub_.log("INFO", "Starting FFmpeg transcode for msg #" + std::to_string(msg_id) + " (" + vcodec + "/" + acodec + ")");
+        hub_.trace("stream", "transcode", {{"message_id", msg_id}, {"vcodec", vcodec}, {"acodec", acodec}});
+
+        std::string hdr =
+            "HTTP/1.1 200 OK\r\n"
+            "Content-Type: video/mp4\r\n"
+            "Transfer-Encoding: chunked\r\n"
+            "Cache-Control: no-cache\r\n"
+            "Connection: close\r\n\r\n";
+        if (!send_all(fd, hdr.data(), hdr.size())) return;
+
+        auto send_chunk = [&](const char* buf, size_t n) -> bool {
+            char hex[32];
+            std::snprintf(hex, sizeof(hex), "%zx\r\n", n);
+            if (!send_all(fd, hex, std::strlen(hex))) return false;
+            if (!send_all(fd, buf, n)) return false;
+            return send_all(fd, "\r\n", 2);
+        };
+
+        hub_.inc_streams();
+#ifdef _WIN32
+        SECURITY_ATTRIBUTES sa{};
+        sa.nLength = sizeof(sa);
+        sa.bInheritHandle = TRUE;
+        HANDLE hRead = nullptr, hWrite = nullptr;
+        if (CreatePipe(&hRead, &hWrite, &sa, 0)) {
+            SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
+            STARTUPINFOA si{};
+            si.cb = sizeof(si);
+            si.dwFlags = STARTF_USESTDHANDLES;
+            si.hStdOutput = hWrite;
+            si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+            PROCESS_INFORMATION pi{};
+            std::string cmdline = cmd.str();
+            if (CreateProcessA(nullptr, cmdline.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+                CloseHandle(hWrite);
+                hWrite = nullptr;
+                char buf[32768];
+                DWORD got = 0;
+                while (ReadFile(hRead, buf, sizeof(buf), &got, nullptr) && got > 0) {
+                    if (!send_chunk(buf, got)) {
+                        TerminateProcess(pi.hProcess, 1);
+                        break;
+                    }
+                }
+                WaitForSingleObject(pi.hProcess, 3000);
+                CloseHandle(pi.hProcess);
+                CloseHandle(pi.hThread);
+            }
+            if (hWrite) CloseHandle(hWrite);
+            CloseHandle(hRead);
+        }
+#else
+        FILE* pipe = popen(cmd.str().c_str(), "r");
+        if (pipe) {
+            char buf[32768];
+            size_t got = 0;
+            while ((got = std::fread(buf, 1, sizeof(buf), pipe)) > 0) {
+                if (!send_chunk(buf, got)) break;
+            }
+            pclose(pipe);
+        }
+#endif
+        send_all(fd, "0\r\n\r\n", 5);
+        hub_.dec_streams();
+    }
+
+    void handle_channel_browser_stream(socket_t fd, const HttpRequest& req, const std::vector<std::string>& parts, bool force_download) {
+        if (parts.size() < 5) {
+            send_json(fd, 400, {{"error", "missing chatID or messageID"}});
+            return;
+        }
+        int64_t chat_id = 0, msg_id = 0;
+        try {
+            chat_id = std::stoll(parts[3]);
+            msg_id = std::stoll(parts[4]);
+        } catch (...) {
+            send_json(fd, 400, {{"error", "invalid chatID or messageID"}});
+            return;
+        }
+        std::string err;
+        auto fi = td_.get_chat_message_file_info(chat_id, msg_id, err);
+        if (!fi) {
+            send_json(fd, 404, {{"error", err}});
+            return;
+        }
+        int64_t start = 0, end = std::max<int64_t>(0, fi->file_size - 1);
+        int status = 200;
+        std::string status_text = "OK";
+        std::vector<std::pair<std::string, std::string>> hdrs = {
+            {"Accept-Ranges", "bytes"},
+            {"Content-Disposition", (force_download ? "attachment" : "inline") + std::string("; filename=\"") + fi->file_name + "\""}
+        };
+        if (auto it = req.headers.find("range"); it != req.headers.end() && !it->second.empty()) {
+            auto r = parse_http_range(it->second, fi->file_size);
+            if (!r.valid) {
+                send_json(fd, 416, {{"error", "invalid Range header"}});
+                return;
+            }
+            start = r.start;
+            end = r.end;
+            status = 206;
+            status_text = "Partial Content";
+            hdrs.emplace_back("Content-Range", "bytes " + std::to_string(start) + "-" + std::to_string(end) + "/" + std::to_string(fi->file_size));
+        }
+        int64_t content_len = (fi->file_size > 0) ? (end - start + 1) : 0;
+        std::string mime = fi->mime_type.empty() ? "application/octet-stream" : fi->mime_type;
+        std::ostringstream oss;
+        oss << "HTTP/1.1 " << status << " " << status_text << "\r\n"
+            << "Content-Type: " << mime << "\r\n"
+            << "Content-Length: " << content_len << "\r\n"
+            << "X-Content-Type-Options: nosniff\r\n"
+            << "Connection: close\r\n";
+        for (const auto& [k, v] : hdrs) oss << k << ": " << v << "\r\n";
+        oss << "\r\n";
+        std::string raw_hdr = oss.str();
+        if (!send_all(fd, raw_hdr.data(), raw_hdr.size())) return;
+        if (req.method == "HEAD" || content_len <= 0) return;
+
+        hub_.inc_streams();
+        std::atomic<bool> cancelled{false};
+        std::string serr;
+        td_.stream_range(chat_id, msg_id, start, end, cancelled,
+                         [&](const char* data, size_t len) -> bool {
+                             if (!send_all(fd, data, len)) {
+                                 cancelled.store(true);
+                                 return false;
+                             }
+                             return true;
+                         }, serr);
+        hub_.dec_streams();
+    }
+
     void handle_connection(socket_t fd) {
         HttpRequest req;
         if (!read_http_request(fd, req)) {
@@ -665,7 +862,7 @@ private:
         }
 
         if (req.path == "/api/transcode/check") {
-            send_json(fd, 200, {{"available", detect_ffmpeg_available()}});
+            send_json(fd, 200, {{"available", detect_ffmpeg_available()}, {"path", get_ffmpeg_path()}});
             close_socket(fd);
             return;
         }
@@ -719,11 +916,46 @@ private:
             try {
                 json body = json::parse(req.body);
                 std::string val = body.value("value", "");
-                std::string norm = normalize_allowed_chats_csv(val);
+                std::vector<std::string> resolved_ids;
+                json items = json::array();
+                std::string cur;
+                auto process_tok = [&](std::string tok) {
+                    tok = trim_copy(tok);
+                    if (tok.empty()) return;
+                    bool is_num = !tok.empty() && (tok[0] == '-' || std::isdigit(static_cast<unsigned char>(tok[0])));
+                    if (is_num) {
+                        resolved_ids.push_back(tok);
+                        items.push_back({{"input", tok}, {"chat_id", tok}, {"title", tok}});
+                        return;
+                    }
+                    // Strip t.me/ or https://t.me/ prefix if provided
+                    auto pos = tok.find("t.me/");
+                    std::string uname = (pos != std::string::npos) ? tok.substr(pos + 5) : tok;
+                    if (!uname.empty() && uname[0] == '@') uname.erase(uname.begin());
+                    int64_t cid = 0;
+                    std::string title, rerr;
+                    if (td_.resolve_public_chat(uname, cid, title, rerr)) {
+                        resolved_ids.push_back(std::to_string(cid));
+                        items.push_back({{"input", tok}, {"chat_id", std::to_string(cid)}, {"title", title}});
+                    } else {
+                        resolved_ids.push_back(tok);
+                        items.push_back({{"input", tok}, {"error", rerr}});
+                    }
+                };
+                for (char c : val) {
+                    if (c == ',' || c == '\n' || c == '\r' || c == ' ') { process_tok(cur); cur.clear(); }
+                    else cur.push_back(c);
+                }
+                process_tok(cur);
+                std::string joined;
+                for (size_t i = 0; i < resolved_ids.size(); ++i) {
+                    if (i > 0) joined += ",";
+                    joined += resolved_ids[i];
+                }
                 send_json(fd, 200, {
                     {"ok", true},
-                    {"items", json::array()},
-                    {"normalized", norm},
+                    {"items", items},
+                    {"normalized", normalize_allowed_chats_csv(joined)},
                     {"restart_required", true},
                     {"restart_note", "USERBOT_ALLOWED_CHATS is applied on next restart."}
                 });
@@ -735,14 +967,151 @@ private:
         }
 
         if (req.path == "/api/channel-browser/status") {
-            send_json(fd, 200, {
-                {"enabled", false},
-                {"reason", cfg_.userbot_enabled ? "TDLib userbot session not authorized yet" : "USERBOT_ENABLED is false in telestreambot.env"},
-                {"setup_guide", ""},
-                {"mutations_enabled", cfg_.userbot_mutate},
-                {"allowed_chats", json::array()},
-                {"terms_notice", "Use MTProto userbot only on accounts/chats you control, avoid spam/automation abuse, and keep USERBOT_ENABLE_MUTATIONS disabled unless required."}
-            });
+            send_json(fd, 200, td_.userbot_status_json());
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/channel-browser/channels" && req.method == "GET") {
+            json channels;
+            std::string err;
+            if (!td_.userbot_list_channels(100, channels, err)) {
+                send_json(fd, 503, {{"error", err}});
+            } else {
+                send_json(fd, 200, channels);
+            }
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/channel-browser/items" && req.method == "GET") {
+            int64_t chat_id = 0;
+            try { chat_id = std::stoll(req.query.count("chat_id") ? req.query["chat_id"] : "0"); } catch (...) {}
+            if (chat_id == 0) {
+                send_json(fd, 400, {{"error", "invalid chat_id"}});
+                close_socket(fd);
+                return;
+            }
+            int limit = 40;
+            int64_t offset_id = 0;
+            try { if (req.query.count("limit")) limit = std::stoi(req.query["limit"]); } catch (...) {}
+            try { if (req.query.count("offset_id")) offset_id = std::stoll(req.query["offset_id"]); } catch (...) {}
+            std::string q = req.query.count("q") ? req.query["q"] : "";
+            json items;
+            std::string err;
+            if (!td_.userbot_list_items(chat_id, q, limit, offset_id, items, err)) {
+                send_json(fd, 400, {{"error", err}});
+            } else {
+                send_json(fd, 200, items);
+            }
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/channel-browser/playlist" && req.method == "POST") {
+            try {
+                json body = json::parse(req.body);
+                if (!body.contains("entries") || !body["entries"].is_array() || body["entries"].empty()) {
+                    send_json(fd, 400, {{"error", "entries array is empty"}});
+                    close_socket(fd);
+                    return;
+                }
+                std::filesystem::create_directories("playlist");
+                int max_n = 0;
+                for (const auto& ent : std::filesystem::directory_iterator("playlist")) {
+                    std::string fn = ent.path().filename().string();
+                    if (fn.rfind("playlist_", 0) == 0 && fn.size() > 14 && fn.substr(fn.size() - 5) == ".m3u8") {
+                        try { max_n = std::max(max_n, std::stoi(fn.substr(9, fn.size() - 14))); } catch (...) {}
+                    }
+                }
+                std::string fname = "playlist_" + std::to_string(max_n + 1) + ".m3u8";
+                std::ofstream ofs(std::filesystem::path("playlist") / fname, std::ios::out | std::ios::trunc);
+                ofs << "#EXTM3U\n";
+                for (const auto& e : body["entries"]) {
+                    std::string title = e.value("title", "Stream");
+                    std::string url = e.value("url", "");
+                    if (!url.empty()) {
+                        ofs << "#EXTINF:-1," << title << "\n" << url << "\n";
+                    }
+                }
+                ofs.flush();
+                send_json(fd, 200, {
+                    {"ok", true},
+                    {"filename", fname},
+                    {"url", "/playlist/" + fname}
+                });
+            } catch (const std::exception& e) {
+                send_json(fd, 400, {{"error", e.what()}});
+            }
+            close_socket(fd);
+            return;
+        }
+
+        if ((req.path == "/api/channel-browser/send" || req.path == "/api/channel-browser/reply" || req.path == "/api/channel-browser/comment") && req.method == "POST") {
+            try {
+                json body = json::parse(req.body);
+                int64_t chat_id = body.value("chat_id", int64_t{0});
+                std::string text = body.value("text", "");
+                int64_t reply_to = body.value("reply_to", body.value("message_id", int64_t{0}));
+                std::string err;
+                if (!td_.userbot_send_message(chat_id, text, reply_to, err)) {
+                    send_json(fd, 400, {{"error", err}});
+                } else {
+                    send_json(fd, 200, {{"ok", true}});
+                }
+            } catch (const std::exception& e) {
+                send_json(fd, 400, {{"error", e.what()}});
+            }
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/channel-browser/edit" && req.method == "POST") {
+            try {
+                json body = json::parse(req.body);
+                std::string err;
+                if (!td_.userbot_edit_message(body.value("chat_id", int64_t{0}), body.value("message_id", int64_t{0}), body.value("text", ""), err)) {
+                    send_json(fd, 400, {{"error", err}});
+                } else {
+                    send_json(fd, 200, {{"ok", true}});
+                }
+            } catch (const std::exception& e) {
+                send_json(fd, 400, {{"error", e.what()}});
+            }
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/channel-browser/delete" && req.method == "POST") {
+            try {
+                json body = json::parse(req.body);
+                std::string err;
+                if (!td_.userbot_delete_message(body.value("chat_id", int64_t{0}), body.value("message_id", int64_t{0}), err)) {
+                    send_json(fd, 400, {{"error", err}});
+                } else {
+                    send_json(fd, 200, {{"ok", true}});
+                }
+            } catch (const std::exception& e) {
+                send_json(fd, 400, {{"error", e.what()}});
+            }
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path.rfind("/api/channel-browser/stream/", 0) == 0) {
+            handle_channel_browser_stream(fd, req, split_path(req.path), false);
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path.rfind("/api/channel-browser/download/", 0) == 0) {
+            handle_channel_browser_stream(fd, req, split_path(req.path), true);
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path.rfind("/api/channel-browser/thumbnail/", 0) == 0) {
+            send_json(fd, 404, {{"error", "thumbnail not available"}});
             close_socket(fd);
             return;
         }
@@ -755,6 +1124,12 @@ private:
 
         if (req.path.rfind("/stream/", 0) == 0) {
             handle_stream(fd, req, split_path(req.path));
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path.rfind("/transcode/", 0) == 0) {
+            handle_transcode(fd, req, split_path(req.path));
             close_socket(fd);
             return;
         }

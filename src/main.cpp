@@ -3,17 +3,15 @@
 #include "http_server.hpp"
 #include "tdlib_client.hpp"
 
+#ifdef _WIN32
+#include "gui_windows.hpp"
+#endif
+
 #include <csignal>
+#include <filesystem>
 #include <iostream>
 #include <string>
-
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#include <shellapi.h>
-#endif
+#include <thread>
 
 namespace {
 tsb::HttpServer* g_server = nullptr;
@@ -24,29 +22,41 @@ void handle_signal(int) {
     if (g_td) g_td->shutdown();
 }
 
-void open_gui_window_if_enabled(const tsb::AppConfig& cfg) {
-    if (cfg.gui != 1) return;
 #ifdef _WIN32
-    std::string url = "http://127.0.0.1:" + std::to_string(cfg.port) + "/ui";
-    std::string args = "--app=" + url + " --window-size=1280,820";
-    // Prefer Edge/Chrome app-mode window for native desktop feel; fallback to default browser
-    HINSTANCE h = ShellExecuteA(nullptr, "open", "msedge.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
-    if (reinterpret_cast<intptr_t>(h) <= 32) {
-        ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+void ensure_working_directory_near_exe() {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    // If telestreambot.env is already in CWD, keep CWD. Otherwise switch to executable directory
+    // so double-clicking tsb.exe from Explorer/shortcut always finds env, DLLs, and writes logs/ beside it.
+    if (fs::exists("telestreambot.env", ec)) return;
+    wchar_t buf[MAX_PATH * 2]{};
+    DWORD len = GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(std::size(buf)));
+    if (len > 0) {
+        fs::path exe_dir = fs::path(std::wstring(buf, len)).parent_path();
+        if (!exe_dir.empty()) {
+            SetCurrentDirectoryW(exe_dir.c_str());
+        }
     }
-#endif
 }
+#endif
 } // namespace
 
 int main(int argc, char** argv) {
 #ifdef _WIN32
-    SetConsoleOutputCP(CP_UTF8);
-    SetConsoleTitleA("TeleStream Bot (C++20 + TDLib)");
+    ensure_working_directory_near_exe();
 #endif
+
+    // Initialize ConsoleHub FIRST so disk logs (logs/telestreambot_log_*.log & tsb_trace_*.log)
+    // and startup integrity checks are active from millisecond 0 before any config/network work.
+    tsb::ConsoleHub hub;
+    hub.log("INFO", std::string("TeleStream Bot ") + tsb::kVersionString + " starting up...");
+    hub.trace("lifecycle", "startup", {{"version", tsb::kVersionString}});
 
     tsb::AppConfig cfg;
     cfg.load_from_env_and_file("telestreambot.env");
 
+    bool force_headless = false;
+    (void)force_headless;
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--version") {
@@ -55,6 +65,9 @@ int main(int argc, char** argv) {
         }
         if (arg == "--ui-preview") {
             cfg.ui_preview = true;
+            force_headless = true;
+        } else if (arg == "--headless" || arg == "--no-gui" || arg == "--mode=server") {
+            force_headless = true;
         } else if (arg.rfind("--port=", 0) == 0) {
             cfg.port = std::stoi(arg.substr(7));
             cfg.host = "http://127.0.0.1:" + std::to_string(cfg.port);
@@ -63,7 +76,6 @@ int main(int argc, char** argv) {
         }
     }
 
-    tsb::ConsoleHub hub;
     tsb::TdEngine td(cfg, hub);
     tsb::HttpServer server(cfg, hub, td);
 
@@ -72,26 +84,36 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, handle_signal);
     std::signal(SIGTERM, handle_signal);
 
-    std::string td_err;
-    if (!td.start(td_err) && !cfg.ui_preview) {
-        hub.log("WARN", "Starting HTTP Control Room without active TDLib connection: " + td_err);
-    }
-
+    // Start HTTP server FIRST so the Control Room UI is reachable immediately without waiting for Telegram auth.
     if (!server.start()) {
+        hub.log("ERROR", "Failed to start HTTP server on port " + std::to_string(cfg.port));
         return 1;
     }
 
-    std::cout << "\n"
-              << "╔══════════════════════════════════════════════════════════════════╗\n"
-              << "║               📺 TeleStream Bot (C++20 + TDLib)                  ║\n"
-              << "║  Version: " << tsb::kVersionString << " (TDLib " << td.tdlib_version() << ")\n"
-              << "╠══════════════════════════════════════════════════════════════════╣\n"
-              << "║  Status:  🟢 Running                                              ║\n"
-              << "║  Port:    " << cfg.port << "\n"
-              << "║  Web UI:  " << cfg.host << "/ui\n"
-              << "╚══════════════════════════════════════════════════════════════════╝\n\n";
+    // Start TDLib engine asynchronously on a background thread so GUI and HTTP never block.
+    td.start_async();
 
-    open_gui_window_if_enabled(cfg);
+    hub.log("INFO", "Control Room UI ready at http://127.0.0.1:" + std::to_string(cfg.port) + "/ui");
+    hub.log("INFO", "Disk log file: " + hub.log_file_path());
+    hub.log("INFO", "Trace log file: " + hub.trace_file_path());
+
+#ifdef _WIN32
+    if (cfg.gui == 1 && !force_headless) {
+        std::thread http_thread([&server]() {
+            server.serve_forever();
+        });
+
+        // Runs native Win32 WebView2 window + System Tray until user clicks Exit in tray
+        tsb::run_windows_gui(cfg, hub);
+
+        hub.log("INFO", "Shutting down TeleStream Bot...");
+        server.stop();
+        td.shutdown();
+        if (http_thread.joinable()) http_thread.join();
+        return 0;
+    }
+#endif
+
     server.serve_forever();
     td.shutdown();
     return 0;
