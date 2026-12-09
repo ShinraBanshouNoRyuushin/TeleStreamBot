@@ -312,6 +312,8 @@ public:
     }
 
     bool start(std::string& err) {
+        // Start local adapter-bound SOCKS5 proxy immediately on startup from saved settings!
+        apply_network_adapter_routing();
         if (!lib_.load(err)) {
             hub_.log("WARN", "TDLib unavailable: " + err);
             return false;
@@ -339,6 +341,7 @@ public:
             workers_.push_back(main_w);
         }
         hub_.log("INFO", "Main TDLib bot ready: @" + main_w->username);
+        apply_network_adapter_routing();
 
         // Start configured extra worker bots
         auto rs = cfg_.get_runtime();
@@ -1677,8 +1680,19 @@ public:
     // =========================================================================
     json adapter_proxy_status_json() const {
         auto bi = download_proxy_.bound_interface();
+        std::string tdr, tde;
+        int pid = 0;
+        {
+            std::lock_guard<std::mutex> lk(proxy_status_mu_);
+            tdr = last_proxy_td_result_;
+            tde = last_proxy_td_error_;
+            pid = last_proxy_id_;
+        }
         return json{
             {"active", download_proxy_.is_running()},
+            {"td_result", tdr},
+            {"td_error", tde},
+            {"proxy_id", pid},
             {"port", download_proxy_.port()},
             {"adapter_id", bi.id},
             {"adapter_name", bi.name},
@@ -1777,6 +1791,12 @@ public:
             int added_id = (res && res->contains("id")) ? res->value("id", 0) : 0;
             if (added_id > 0) {
                 send_sync(cid, {{"@type", "enableProxy"}, {"proxy_id", added_id}}, 4000);
+            }
+            {
+                std::lock_guard<std::mutex> lk(proxy_status_mu_);
+                last_proxy_td_result_ = td_type;
+                last_proxy_td_error_  = td_err;
+                if (added_id > 0) last_proxy_id_ = added_id;
             }
             hub_.io_trace("CONFIG", "tdlib_proxy", chosen->name + " (" + chosen->ipv4 + ")", 0,
                           {{"client_id", cid}, {"proxy_port", pport}, {"proxy_id", added_id},
@@ -2325,6 +2345,7 @@ private:
                         userbot_auth_error_.clear();
                     }
                     std::thread([this, cid]() {
+                        apply_network_adapter_routing();
                         auto me = send_sync(cid, {{"@type", "getMe"}}, 8000);
                         if (me && me->value("@type", "") == "user") {
                             std::lock_guard<std::mutex> lk(userbot_mu_);
@@ -2569,6 +2590,10 @@ private:
     uint64_t upload_seq_ = 0;
     std::atomic<bool> upload_worker_running_{false};
     LocalAdapterSocks5Proxy download_proxy_;
+    mutable std::mutex proxy_status_mu_;
+    std::string last_proxy_td_result_;
+    std::string last_proxy_td_error_;
+    int last_proxy_id_ = 0;
 
     struct CachedItems { json data; std::chrono::steady_clock::time_point ts; };
     struct CachedThumb { std::string bytes; std::string mime; };

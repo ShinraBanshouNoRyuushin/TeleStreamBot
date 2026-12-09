@@ -2035,6 +2035,7 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
         netState.download_interface = d.download_interface || 'auto';
         netState.general_interface = d.general_interface || 'auto';
         netState.resolved = d.resolved || {};
+        netState.proxy = d.proxy || null;
         renderNetworkInterfacesUI();
       }
     } catch (_) {}
@@ -2065,6 +2066,18 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
   }
 
   function renderNetworkInterfacesUI() {
+    const pbox = document.getElementById('tsb-net-proxy-text');
+    if (pbox) {
+      const p = netState.proxy;
+      if (p && p.active && p.port > 0) {
+        const tdSt = p.td_result === 'error'
+          ? ('TDLib Error: ' + (p.td_error || 'addProxy failed'))
+          : (p.proxy_id > 0 ? ('TDLib Bound (proxy_id=' + p.proxy_id + ')') : 'TDLib Relay Ready');
+        pbox.innerHTML = `<span style="color:#4ade80;font-weight:700;">● Active SOCKS5 Relay:</span> <code>127.0.0.1:${p.port}</code> → <strong>${escHtml(p.adapter_name || p.adapter_id || '')}</strong> (${escHtml(p.adapter_ipv4 || '')}) · <span>${escHtml(tdSt)}</span> · <strong>Routed Connections: ${Number(p.routed_connections || 0)}</strong>`;
+      } else {
+        pbox.innerHTML = `<span style="color:#94a3b8;font-weight:600;">○ Routing: OS Default (Auto)</span> — choose an adapter above and click <strong>Save Interface Routing</strong> to bind TDLib traffic.`;
+      }
+    }
     const listEl = document.getElementById('tsb-net-list');
     const upSel = document.getElementById('tsb-net-upload');
     const dlSel = document.getElementById('tsb-net-download');
@@ -2220,6 +2233,9 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
             <label for="tsb-net-general">General / Control Adapter</label>
             <select id="tsb-net-general"></select>
           </div>
+        </div>
+        <div id="tsb-net-proxy-status" style="margin:0 0 12px 0;padding:8px 12px;border-radius:8px;background:rgba(15,28,54,0.85);border:1px solid rgba(99,145,214,0.28);font-size:12px;color:#b8d0f2;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+          <span id="tsb-net-proxy-text">Checking active TDLib adapter proxy status...</span>
         </div>
         <div class="tsb-net-list" id="tsb-net-list"></div>
       </div>
