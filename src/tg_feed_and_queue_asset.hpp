@@ -2945,6 +2945,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     } catch (_) {}
   });
   document.getElementById('tsb-uq-clear-all').addEventListener('click', async () => {
+    window.__tsbClearInFlight = true;
     try {
       if (typeof __tsbActiveXhr !== 'undefined' && __tsbActiveXhr) {
         try { __tsbActiveXhr.abort(); } catch (_) {}
@@ -2955,16 +2956,27 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       lastQueueSnap = emptySnap;
       if (typeof refreshUnifiedUploadUI === 'function') refreshUnifiedUploadUI();
       else renderUploadQueue(emptySnap);
-      const r = await fetch('/api/channel-browser/uploads/clear-all', { method: 'POST' });
+      const fetchFn = (typeof _origFetch === 'function') ? _origFetch : fetch;
+      const r = await fetchFn('/api/channel-browser/uploads/clear-all', { method: 'POST' });
       if (r.ok) {
         const d = await r.json();
-        if (d && d.queue && typeof handleBackendUploadSync === 'function') handleBackendUploadSync(d.queue);
-        else if (d && d.queue) renderUploadQueue(d.queue);
-        else await pollUploadQueue();
+        if (d && d.queue) {
+          window.__tsbMinQueueRev = Math.max(window.__tsbMinQueueRev || 0, Number(d.queue.queue_rev || 0));
+          window.__tsbMinCancelGen = Math.max(window.__tsbMinCancelGen || 0, Number(d.queue.cancel_gen || 0));
+          window.__tsbClearInFlight = false;
+          if (typeof handleBackendUploadSync === 'function') handleBackendUploadSync(d.queue);
+          else renderUploadQueue(d.queue);
+        } else {
+          window.__tsbClearInFlight = false;
+          await pollUploadQueue();
+        }
       } else {
+        window.__tsbClearInFlight = false;
         await pollUploadQueue();
       }
-    } catch (_) {}
+    } catch (_) {
+      window.__tsbClearInFlight = false;
+    }
   });
   document.addEventListener('click', async (e) => {
     const rbtn = e.target && e.target.closest ? e.target.closest('.tsb-uq-retry-btn[data-retry-id]') : null;
@@ -4935,10 +4947,18 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     };
     pane.addEventListener('dragenter', (e) => {
       if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
+      if (window.__tsbIsBlockingModalOpen && window.__tsbIsBlockingModalOpen()) {
+        pane.classList.remove('drag-active');
+        return;
+      }
       e.preventDefault();
       pane.classList.add('drag-active');
     });
     pane.addEventListener('dragover', (e) => {
+      if (window.__tsbIsBlockingModalOpen && window.__tsbIsBlockingModalOpen()) {
+        pane.classList.remove('drag-active');
+        return;
+      }
       if (!pane.classList.contains('drag-active')) return;
       e.preventDefault();
       const rect = pane.getBoundingClientRect();
@@ -5625,6 +5645,24 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       // Safety fallback: clicking the overlay dismisses it if an OS drag was cancelled outside WebView2
       ov?.addEventListener('click', hideOv);
       const isSfbOpen = () => !!document.getElementById('tsb-sfb-backdrop')?.classList.contains('open');
+      // v4.35.0 Fix: Detect Upload Queue modal or ANY other open modal/dialog/overlay (except SendFilesBox)
+      // so background Items List drag/drop zones NEVER bleed through while the GUI is focused elsewhere!
+      window.__tsbIsBlockingModalOpen = function() {
+        const ids = [
+          'tsb-upload-popup-bg', 'tsb-picker-bg', 'tsb-auth-backdrop',
+          'tsb-lightbox-bg', 'tsb-comment-backdrop', 'tsb-special-modal-bg',
+          'tsb-tg-dlg-bg', 'tsb-fwd-bg'
+        ];
+        for (const id of ids) {
+          const el = document.getElementById(id);
+          if (el && (el.classList.contains('open') || getComputedStyle(el).display !== 'none' && getComputedStyle(el).visibility !== 'hidden' && Number(getComputedStyle(el).opacity || 1) > 0.05 && el.offsetWidth > 0 && el.offsetHeight > 0)) {
+            if (el.classList.contains('open')) return true;
+          }
+        }
+        const anyOpen = document.querySelector('.tsb-modal-bg.open, .tsb-popup-bg.open, .modal.open, #tsb-upload-popup-bg.open');
+        if (anyOpen && anyOpen.id !== 'tsb-sfb-backdrop') return true;
+        return false;
+      };
       const setSfbDragHighlight = (on) => {
         const m = document.getElementById('tsb-sfb-modal');
         if (m) m.classList.toggle('sfb-drag-over', !!on);
@@ -5639,7 +5677,13 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           setSfbDragHighlight(true);
           return;
         }
-        if (!isChannelViewActive()) return;
+        if (window.__tsbIsBlockingModalOpen() || !isChannelViewActive()) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          hideOv();
+          document.querySelectorAll('.drag-active').forEach(el => el.classList.remove('drag-active'));
+          return;
+        }
         e.preventDefault();
         e.stopImmediatePropagation();
         showOv();
@@ -5654,7 +5698,14 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           setSfbDragHighlight(true);
           return;
         }
-        if (!isChannelViewActive()) return;
+        if (window.__tsbIsBlockingModalOpen() || !isChannelViewActive()) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          try { e.dataTransfer.dropEffect = 'none'; } catch (_) {}
+          hideOv();
+          document.querySelectorAll('.drag-active').forEach(el => el.classList.remove('drag-active'));
+          return;
+        }
         e.preventDefault();
         e.stopImmediatePropagation();
         try { e.dataTransfer.dropEffect = 'copy'; } catch (_) {}
@@ -5672,7 +5723,12 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       }, true);
       window.addEventListener('drop', (e) => {
         const sfbOpen = !!document.getElementById('tsb-sfb-backdrop')?.classList.contains('open');
-        if (!isChannelViewActive() && !sfbOpen) return;
+        if (!sfbOpen && (window.__tsbIsBlockingModalOpen() || !isChannelViewActive())) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          hideOv();
+          return;
+        }
         const files = e.dataTransfer ? e.dataTransfer.files : null;
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -6162,6 +6218,14 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
 
   function handleBackendUploadSync(snap) {
     if (!snap || typeof snap !== 'object') return;
+    // v4.35.0 Fix: Drop stale in-flight polls or SSE upload_sync events from BEFORE Clear Queue!
+    if (window.__tsbClearInFlight) return;
+    const sRev = Number(snap.queue_rev || 0);
+    const sGen = Number(snap.cancel_gen || 0);
+    if (sGen > 0 && sGen < (window.__tsbMinCancelGen || 0)) return;
+    if (sRev > 0 && sRev < (window.__tsbMinQueueRev || 0)) return;
+    if (sGen > (window.__tsbMinCancelGen || 0)) window.__tsbMinCancelGen = sGen;
+    if (sRev > (window.__tsbMinQueueRev || 0)) window.__tsbMinQueueRev = sRev;
     __tsbLastBackendSnap = snap;
     const jobs = Array.isArray(snap.jobs) ? snap.jobs : [];
     const backendIds = new Set(jobs.map(j => String(j.id)));
@@ -8055,12 +8119,16 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
   document.addEventListener('dragover', (e) => {
     if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
       e.preventDefault();
+      if (window.__tsbIsBlockingModalOpen && window.__tsbIsBlockingModalOpen()) {
+        try { e.dataTransfer.dropEffect = 'none'; } catch (_) {}
+      }
     }
   }, true);
   document.addEventListener('drop', (e) => {
     if (!e.dataTransfer || !e.dataTransfer.files || !e.dataTransfer.files.length) return;
     e.preventDefault();
     e.stopImmediatePropagation();
+    if (window.__tsbIsBlockingModalOpen && window.__tsbIsBlockingModalOpen()) return;
     window.__tsbHandleUnifiedFileDrop(Array.from(e.dataTransfer.files));
   }, true);
 

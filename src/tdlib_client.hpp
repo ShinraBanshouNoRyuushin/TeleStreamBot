@@ -3491,6 +3491,7 @@ public:
             job.created_at = std::chrono::duration_cast<std::chrono::seconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
             upload_jobs_.push_back(job);
+            queue_rev_.fetch_add(1, std::memory_order_relaxed);
         }
         out_job = job.to_json();
         hub_.log("INFO", "Queued upload #" + std::to_string(job.seq) + ": " + job.file_name);
@@ -3600,6 +3601,7 @@ public:
                     out_jobs.push_back(job.to_json());
                 }
             }
+            queue_rev_.fetch_add(1, std::memory_order_relaxed);
         }
         hub_.log("INFO", "Queued album group (" + std::to_string(valid.size()) + " file(s), reply_to=" + std::to_string(reply_to_message_id) + ")");
         broadcast_upload_sync(true);
@@ -3627,6 +3629,8 @@ public:
             jobs_arr.push_back(j.to_json());
         }
         return json{
+            {"queue_rev", queue_rev_.load(std::memory_order_relaxed)},
+            {"cancel_gen", upload_cancel_gen_.load(std::memory_order_relaxed)},
             {"active_count", active_count},
             {"queued_count", queued_count},
             {"completed_count", completed_count},
@@ -3658,6 +3662,7 @@ public:
                 return false;
             });
             if (it != upload_jobs_.end()) upload_jobs_.erase(it, upload_jobs_.end());
+            if (found) queue_rev_.fetch_add(1, std::memory_order_relaxed);
         }
         if (found) {
             hub_.io_trace("UPLOAD", "upload_cancelled_removed", job_id, static_cast<int64_t>(removed_count),
@@ -3724,6 +3729,7 @@ public:
                 return false;
             });
             if (it != upload_jobs_.end()) upload_jobs_.erase(it, upload_jobs_.end());
+            if (removed) queue_rev_.fetch_add(1, std::memory_order_relaxed);
         }
         if (removed) broadcast_upload_sync(true);
         return removed;
@@ -3733,6 +3739,7 @@ public:
     // ONLY remove single done items, cancelled items, or groups where ALL members are finished!
     void force_clear_all_uploads() {
         upload_cancel_gen_.fetch_add(1);
+        queue_rev_.fetch_add(1, std::memory_order_relaxed);
         int cid = browser_client_id();
         std::vector<int> files_to_cancel;
         std::vector<std::pair<int64_t, int64_t>> msgs_to_delete;
@@ -3742,11 +3749,11 @@ public:
             std::lock_guard<std::mutex> lk(uploads_mu_);
             cleared_count = upload_jobs_.size();
             for (const auto& j : upload_jobs_) {
-                if (j.status == "uploading" || j.status == "queued" || j.status == "retrying") {
-                    if (j.td_file_id > 0) files_to_cancel.push_back(j.td_file_id);
-                    if (j.td_message_id > 0 && j.td_chat_id != 0) msgs_to_delete.push_back({j.td_chat_id, j.td_message_id});
-                    if (j.is_staged_temp && !j.local_path.empty()) temp_files.push_back(j.local_path);
+                if (j.td_file_id > 0) files_to_cancel.push_back(j.td_file_id);
+                if (j.td_message_id > 0 && j.td_chat_id != 0 && j.status != "completed") {
+                    msgs_to_delete.push_back({j.td_chat_id, j.td_message_id});
                 }
+                if (j.is_staged_temp && !j.local_path.empty()) temp_files.push_back(j.local_path);
             }
             upload_jobs_.clear();
         }
@@ -4374,6 +4381,15 @@ public:
                     auto pre_res = send_sync(cid, pre_req, 15000);
                     auto pre_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t_pre0).count();
                     const int pfid = (pre_res && pre_res->value("@type", "") == "file") ? pre_res->value("id", 0) : 0;
+                    // v4.35.0 Clear-Queue Safety: If queue was cleared while send_sync was in-flight, immediately cancel pfid!
+                    if (upload_cancel_gen_.load() != my_cancel_gen) {
+                        if (pfid > 0 && cid >= 0 && lib_.is_loaded()) {
+                            lib_.send(cid, json{{"@type", "cancelPreliminaryUploadFile"}, {"file_id", pfid}}.dump());
+                            lib_.send(cid, json{{"@type", "deleteFile"}, {"file_id", pfid}}.dump());
+                        }
+                        pre_aborted = true;
+                        return false;
+                    }
                     const bool has_remote = pre_res && pre_res->contains("remote") && (*pre_res)["remote"].is_object();
                     const bool already_up = has_remote && (*pre_res)["remote"].value("is_uploading_completed", false);
                     const int64_t up_sz = has_remote ? (*pre_res)["remote"].value("uploaded_size", int64_t{0}) : 0;
@@ -4408,6 +4424,26 @@ public:
                     return true;
                 };
 
+                // v4.35.0 TRUE Simultaneous Multi-File Upload: Priority-Quantum Round-Robin Multiplexer
+                // TDLib's UploadResourceManager (ResourceManager.cpp:106-165) has a 4 MiB total budget and gives
+                // 100% of unused bytes (min(need, 4 MiB)) to the single first/highest-priority large file, starving
+                // all other >4 MB files at 0 B/s. Rotating priority 32 (leader) vs 1 (draining peers) every 350ms
+                // via non-blocking preliminaryUploadFile (which calls FileManager::resume_upload -> update_priority
+                // in-place with zero restart!) forces TDLib to continuously distribute 512 KB chunk slots across
+                // ALL active files in the strict-FIFO window simultaneously!
+                auto ftype_for_idx = [&](size_t idx) -> std::string {
+                    if (group_snaps[idx].send_mode == "media") {
+                        std::string ext = ext_lower_of(group_snaps[idx].file_name);
+                        if (ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "webp" || ext == "bmp")
+                            return "fileTypePhoto";
+                        return "fileTypeVideo";
+                    }
+                    return "fileTypeDocument";
+                };
+                uint64_t rr_tick = 0;
+                auto last_rr_tp = std::chrono::steady_clock::now();
+                bool rr_logged = false;
+
                 while (!pre_aborted && !pre_failed && (next_idx < group_snaps.size() || !active_indices.empty())) {
                     if (upload_cancel_gen_.load() != my_cancel_gen) { pre_aborted = true; break; }
                     // Fill up to grp_conc active slots in STRICT FIFO order (0, 1, 2, ...), skipping individually cancelled items
@@ -4424,7 +4460,7 @@ public:
                             }
                         }
                         if (!still_queued) { next_idx++; continue; }
-                        if (!start_one_fifo(next_idx)) { pre_failed = true; break; }
+                        if (!start_one_fifo(next_idx)) { if (!pre_aborted) pre_failed = true; break; }
                         next_idx++;
                     }
                     if (pre_aborted || pre_failed) break;
@@ -4433,8 +4469,35 @@ public:
                         continue;
                     }
 
-                    // Poll active slots every 200ms and retire completed or individually cancelled ones
-                    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                    // Priority-Quantum Round-Robin Multiplexing every 350ms when >= 2 files are active in the window
+                    if (active_indices.size() >= 2 && cid >= 0 && lib_.is_loaded()) {
+                        auto now_tp = std::chrono::steady_clock::now();
+                        auto dt_rr = std::chrono::duration_cast<std::chrono::milliseconds>(now_tp - last_rr_tp).count();
+                        if (!rr_logged || dt_rr >= 350) {
+                            last_rr_tp = now_tp;
+                            size_t lead_pos = static_cast<size_t>(rr_tick % active_indices.size());
+                            ++rr_tick;
+                            for (size_t k = 0; k < active_indices.size(); ++k) {
+                                size_t aidx = active_indices[k];
+                                int p = (k == lead_pos) ? 32 : 1;
+                                lib_.send(cid, json{
+                                    {"@type", "preliminaryUploadFile"},
+                                    {"file", {{"@type", "inputFileLocal"}, {"path", abs_paths[aidx]}}},
+                                    {"file_type", {{"@type", ftype_for_idx(aidx)}}},
+                                    {"priority", p}
+                                }.dump());
+                            }
+                            if (!rr_logged) {
+                                rr_logged = true;
+                                hub_.io_trace("UPLOAD", "tdlib_rr_multiplex_active", group_snaps[0].group_id,
+                                              static_cast<int64_t>(active_indices.size()),
+                                              {{"grp_conc", grp_conc}, {"quantum_ms", 350}, {"active_slots", active_indices.size()}});
+                            }
+                        }
+                    }
+
+                    // Poll active slots every 175ms and retire completed or individually cancelled ones
+                    std::this_thread::sleep_for(std::chrono::milliseconds(175));
                     std::vector<size_t> still_active;
                     {
                         std::lock_guard<std::mutex> lk(uploads_mu_);
@@ -5193,6 +5256,7 @@ private:
     uint64_t upload_group_seq_ = 0;
     uint64_t upload_batch_seq_ = 0;
     std::atomic<uint64_t> upload_cancel_gen_{0};
+    std::atomic<uint64_t> queue_rev_{0};
     std::atomic<bool> upload_worker_running_{false};
     std::atomic<int> active_upload_slots_{0};
     LocalAdapterSocks5Proxy upload_proxy_;

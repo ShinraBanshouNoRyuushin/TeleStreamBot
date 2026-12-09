@@ -16,7 +16,7 @@ namespace tsb {
 
 using json = nlohmann::json;
 
-inline constexpr const char* kVersionString = "4.34.0-cpp23-tdlib";
+inline constexpr const char* kVersionString = "4.35.0-cpp23-tdlib";
 inline constexpr const char* kRuntimeSettingsFile = "telestreambot.settings.json";
 
 inline std::string trim_copy(std::string s) {
@@ -404,6 +404,14 @@ struct RuntimeSettings {
             base.channel_multi_upload_mode = (base.max_concurrent_uploads <= 1)
                 ? "queue"
                 : ("parallel" + std::to_string(std::clamp(base.max_concurrent_uploads, 2, 8)));
+        } else if (has_mode_key && has_conc_key) {
+            // v4.35.0 Fix: Resolve legacy settings JSON where channel_multi_upload_mode was left as "queue"
+            // while max_concurrent_uploads was explicitly configured to 2..8.
+            if (base.channel_multi_upload_mode == "queue" && base.max_concurrent_uploads >= 2) {
+                base.channel_multi_upload_mode = "parallel" + std::to_string(std::clamp(base.max_concurrent_uploads, 2, 8));
+            } else {
+                base.max_concurrent_uploads = base.effective_concurrent_uploads();
+            }
         }
         return base;
     }
