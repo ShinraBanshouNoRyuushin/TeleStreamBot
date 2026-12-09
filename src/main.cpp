@@ -150,6 +150,7 @@ int main(int argc, char** argv) {
         server.stop();
         td.shutdown();
         if (http_thread.joinable()) http_thread.join();
+        hub.shutdown();
         return 0;
     }
 #endif
@@ -159,5 +160,6 @@ int main(int argc, char** argv) {
     if (mtu_thread.joinable()) mtu_thread.join();
     if (cache_evict_thread.joinable()) cache_evict_thread.join();
     td.shutdown();
+    hub.shutdown();
     return 0;
 }

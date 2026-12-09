@@ -876,18 +876,46 @@ private:
         tl_http_status() = 0;
         tl_http_bytes() = 0;
         auto http_req_t0 = std::chrono::steady_clock::now();
-        hub_.io_trace("IN", "http_req", req.method + " " + req.path, static_cast<int64_t>(req.body.size()),
-                      {{"method", req.method}, {"path", req.path}, {"query_count", req.query.size()}});
+        // v4.42.0 Perpetual Zero-Leak Logging: coalesce high-frequency read-only UI polls
+        // (1.5s polling generated 33,000+ redundant lines/hour) into 60s heartbeat summaries,
+        // while still tracing every mutation, stream, error (status >= 400), and slow call (>= 250ms).
+        const bool is_poll_endpoint = (req.method == "GET") && (
+            req.path == "/api/channel-browser/uploads" ||
+            req.path == "/api/metrics" ||
+            req.path == "/api/console/history" ||
+            req.path == "/api/streams"
+        );
+        if (!is_poll_endpoint) {
+            hub_.io_trace("IN", "http_req", req.method + " " + req.path, static_cast<int64_t>(req.body.size()),
+                          {{"method", req.method}, {"path", req.path}, {"query_count", req.query.size()}});
+        }
         struct HttpTraceExitGuard {
             ConsoleHub& hub;
             std::string method, path;
             std::chrono::steady_clock::time_point t0;
+            bool poll_ep;
             ~HttpTraceExitGuard() {
-                auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-                hub.io_trace("OUT", "http_res", method + " " + path, tl_http_bytes(),
-                             {{"method", method}, {"path", path}, {"status", tl_http_status()}, {"duration_ms", ms}});
+                auto now_tp = std::chrono::steady_clock::now();
+                auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now_tp - t0).count();
+                int st = tl_http_status();
+                if (!poll_ep || st >= 400 || ms >= 250) {
+                    hub.io_trace("OUT", "http_res", method + " " + path, tl_http_bytes(),
+                                 {{"method", method}, {"path", path}, {"status", st}, {"duration_ms", ms}});
+                } else {
+                    static std::atomic<uint64_t> poll_suppressed{0};
+                    static std::atomic<int64_t> last_poll_hb_sec{0};
+                    uint64_t n = poll_suppressed.fetch_add(1, std::memory_order_relaxed) + 1;
+                    int64_t now_s = std::chrono::duration_cast<std::chrono::seconds>(now_tp.time_since_epoch()).count();
+                    int64_t prev_s = last_poll_hb_sec.load(std::memory_order_relaxed);
+                    if (now_s - prev_s >= 60 && last_poll_hb_sec.compare_exchange_strong(prev_s, now_s)) {
+                        uint64_t batch_n = poll_suppressed.exchange(0, std::memory_order_relaxed);
+                        if (batch_n == 0) batch_n = n;
+                        hub.io_trace("OUT", "http_poll_summary", path, tl_http_bytes(),
+                                     {{"coalesced_ok_polls", batch_n}, {"window_sec", 60}, {"last_status", st}, {"last_duration_ms", ms}});
+                    }
+                }
             }
-        } http_trace_exit_guard{hub_, req.method, req.path, http_req_t0};
+        } http_trace_exit_guard{hub_, req.method, req.path, http_req_t0, is_poll_endpoint};
 
         if (req.path == "/api/config/ui-state" && req.method == "GET") {
             auto rs = cfg_.get_runtime();

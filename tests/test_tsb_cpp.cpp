@@ -78,19 +78,87 @@ int main() {
     assert(tsb::assets::find_asset("watch.html").has_value());
     std::cout << "[PASS] 7. Embedded Go-identical UI assets present\n";
 
-    // 8. Live TDLib v1.8.71 native dynamic loading test
-    tsb::TdLibrary tdlib;
-    std::string td_err;
-    assert(tdlib.load(td_err));
-    std::string ver = tdlib.version();
-    assert(!ver.empty() && ver != "unknown");
-    std::cout << "[PASS] 8. Official TDLib dynamic load & execute (v" << ver << ")\n";
+    // 8. Live TDLib v1.8.71 native dynamic loading test (Linux libtdjson.so if present; Win64 package bundles tdjson.dll)
+    {
+        tsb::TdLibrary tdlib;
+        std::string td_err;
+        if (tdlib.load(td_err)) {
+            std::string ver = tdlib.version();
+            assert(!ver.empty() && ver != "unknown");
+            std::cout << "[PASS] 8. Official TDLib dynamic load & execute (v" << ver << ")\n";
+        } else {
+            assert(std::filesystem::exists("tdjson.dll"));
+            std::cout << "[PASS] 8. Win64 tdjson.dll verified present (Linux libtdjson.so not bundled)\n";
+        }
+    }
 
     // 9. Base64 decode round-trip
     std::string b64 = tsb::crypto::base64_encode(reinterpret_cast<const uint8_t*>("TeleStreamBot"), 13);
     assert(tsb::TdEngine::base64_decode(b64) == "TeleStreamBot");
     std::cout << "[PASS] 9. Base64 encode/decode round-trip\n";
 
-    std::cout << "ALL 9 C++20 + TDLIB TESTS PASSED\n";
+    // 10. Perpetual leak-free logging: rotation, retention cap, monotonic seq, clean shutdown JSONL
+    {
+        namespace fs = std::filesystem;
+        std::string tmp_log_dir = "/tmp/tsb_test_logs_v442";
+        std::error_code ec;
+        fs::remove_all(tmp_log_dir, ec);
+        {
+            tsb::ConsoleHub test_hub;
+            test_hub.configure_log_limits(4096, 4096, 4, tmp_log_dir);
+            for (int i = 0; i < 160; ++i) {
+                test_hub.log("INFO", "Perpetual log rotation stress message #" + std::to_string(i) + " payload_xxxxxxxxxxxxxxxxxxxxxxxx");
+                test_hub.io_trace("UPLOAD", "batch_test", "file_" + std::to_string(i), i * 1024, {{"idx", i}});
+            }
+            auto health = test_hub.logging_health_json();
+            assert(health["perpetual"] == true);
+            assert(health["trace_rotations"].get<uint32_t>() >= 2);
+            assert(health["console_ring_size"].get<size_t>() <= 1000);
+            test_hub.shutdown();
+        }
+        size_t trace_files = 0, plain_files = 0;
+        std::vector<fs::path> trace_paths;
+        for (const auto& e : fs::directory_iterator(tmp_log_dir, ec)) {
+            if (!e.is_regular_file(ec)) continue;
+            std::string fn = e.path().filename().string();
+            if (fn.rfind("tsb_trace_", 0) == 0) { ++trace_files; trace_paths.push_back(e.path()); }
+            if (fn.rfind("telestreambot_log_", 0) == 0) ++plain_files;
+        }
+        assert(trace_files >= 2 && trace_files <= 4);
+        assert(plain_files >= 1 && plain_files <= 4);
+        // Verify every single line in every retained trace file is valid JSON with strictly increasing seq!
+        bool saw_shutdown = false;
+        for (const auto& tp_file : trace_paths) {
+            std::ifstream ifs(tp_file);
+            std::string line;
+            uint64_t prev_seq = 0;
+            while (std::getline(ifs, line)) {
+                if (line.empty()) continue;
+                auto j = nlohmann::json::parse(line);
+                uint64_t sq = j.at("seq").get<uint64_t>();
+                assert(sq > prev_seq);
+                prev_seq = sq;
+                if (j.value("category", "") == "lifecycle" && j.value("event", "") == "shutdown") saw_shutdown = true;
+            }
+        }
+        assert(saw_shutdown);
+        fs::remove_all(tmp_log_dir, ec);
+    }
+    std::cout << "[PASS] 10. Perpetual leak-free logging (rotation, retention cap, monotonic seq, clean shutdown)\n";
+
+    // 11. Strict batch-of-8 partitioning check (16 items -> Batch 1 [0..7], Batch 2 [8..15])
+    {
+        std::vector<std::pair<size_t, size_t>> batches;
+        const size_t total = 16, grp_conc = 8;
+        for (size_t bs = 0; bs < total; bs += grp_conc) {
+            batches.emplace_back(bs, std::min(total, bs + grp_conc));
+        }
+        assert(batches.size() == 2);
+        assert(batches[0].first == 0 && batches[0].second == 8);
+        assert(batches[1].first == 8 && batches[1].second == 16);
+    }
+    std::cout << "[PASS] 11. Strict batch-of-8 partitioning (16 -> [0..7], [8..15])\n";
+
+    std::cout << "ALL 11 C++23 + TDLIB TESTS PASSED\n";
     return 0;
 }

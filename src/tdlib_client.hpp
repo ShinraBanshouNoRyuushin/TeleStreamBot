@@ -2969,7 +2969,11 @@ public:
                               const std::function<bool(const char*, size_t)>& sink,
                               std::string& err) {
         int cid = browser_client_id();
-        if (cid >= 0 && download_proxy_.is_running()) activate_role_proxy_on_client(cid, "download");
+        // v4.42.0 Fix: NEVER hijack the shared userbot client's upload proxy while uploads are active!
+        // Switching TDLib's active proxy tears down all in-flight upload TCP sockets and reroutes GBs over the download adapter.
+        if (cid >= 0 && download_proxy_.is_running() && active_upload_slots_.load(std::memory_order_relaxed) == 0) {
+            activate_role_proxy_on_client(cid, "download");
+        }
         if (cid < 0) { err = "TDLib client not connected"; return false; }
         auto fi = get_chat_message_file_info(chat_id, message_id, err);
         if (!fi || fi->td_file_id <= 0) return false;
@@ -3641,7 +3645,7 @@ public:
         }
         const int total_done = completed_count + static_cast<int>(pruned_completed_uploads_.load(std::memory_order_relaxed));
         // v4.39.0 Live Wire TX Telemetry (catches TDLib ForceUploadActor silent re-uploads when remote_.is_full_alive suppresses updateFile!)
-        const uint64_t cur_wire_tx = upload_proxy_.bytes_tx() + general_proxy_.bytes_tx();
+        const uint64_t cur_wire_tx = upload_proxy_.bytes_tx() + general_proxy_.bytes_tx() + ((!upload_proxy_.is_running() && !general_proxy_.is_running()) ? download_proxy_.bytes_tx() : 0);
         double wire_tx_bps = 0.0;
         uint64_t wire_batch_tx = 0;
         {
@@ -4126,7 +4130,9 @@ public:
             // re-upload while persistent_file_id is cached; is_uploading_active ALWAYS takes precedence!
             const bool truly_completed = completed && !is_up_active;
             const bool dropped_bytes = (!truly_completed && uploaded < target->uploaded_bytes);
-            const bool active_from_cached = (!truly_completed && is_up_active && target->progress_pct >= 98.5 && target->total_bytes > 0 && uploaded < target->total_bytes);
+            // v4.42.0 Fix: Only treat as active_from_cached when bytes had previously reached 100% (stale cache)
+            // and dropped below total_bytes; NEVER fire false-positive resets on normal 98.5%->99.9% chunk progress!
+            const bool active_from_cached = (!truly_completed && is_up_active && target->total_bytes > 0 && prev_up_bytes >= target->total_bytes && uploaded < target->total_bytes);
             if (dropped_bytes || active_from_cached || target->started_at_ms == 0) {
                 reupload_reset = (dropped_bytes || active_from_cached);
                 target->started_at_ms = now_ms;
@@ -4191,6 +4197,7 @@ public:
                 bool should_trace = false;
                 {
                     std::lock_guard<std::mutex> tlk(trace_prog_mu);
+                    if (last_bucket_by_fid.size() > 1024) last_bucket_by_fid.clear();
                     if (reupload_reset) {
                         last_bucket_by_fid.erase(fid);
                         if (rebound_from_fid > 0) last_bucket_by_fid.erase(rebound_from_fid);
@@ -4585,20 +4592,22 @@ public:
             send_sync(cid, {{"@type", "getMessage"}, {"chat_id", td_chat_id}, {"message_id", rtd}}, 3000);
         }
 
-        // v4.32.0 Point 2 & 3 Fix: Strict FIFO Simultaneous Multi-File Upload (1..8 slots, zero scrambling!)
-        // Launches preliminaryUploadFile deterministically in exact index order (0, 1, 2, ...) with strictly
-        // descending TDLib priorities (32, 31, 30, ...) so Item 1..N ALWAYS upload in exact queue order!
+        // v4.42.0 Strict Batch-of-N Barrier Upload Scheduler (Zero Preemption, Zero Byte Loss, Zero Scrambling)
+        // Upstream TDLib (FileUploadManager.cpp:22 + ResourceManager.cpp:119-128) allocates its 4 MiB in-flight
+        // upload budget via give = min(need, unused). Previous 4s cancelPreliminaryUploadFile round-robin rotation
+        // caused scrambled stop-and-go uploading and discarded ~1.55 GiB of unacknowledged chunks across 325 resets.
+        // Now: stage ALL N (up to 8) files in Batch K immediately with descending FIFO priority (32..25), never
+        // preempt/cancel in-flight uploads so TCP/MTProto saturates cleanly, and enforce a strict batch barrier:
+        // wait until ALL files in Batch K finish before staging Batch K+1!
         const uint64_t my_cancel_gen = upload_cancel_gen_.load();
         {
             auto rs_grp = cfg_.get_runtime();
             int grp_conc = std::clamp(rs_grp.effective_concurrent_uploads(), 1, 8);
             if (grp_conc >= 1 && group_snaps.size() >= 2) {
-                size_t next_idx = 0;
-                std::vector<size_t> active_indices;
                 bool pre_aborted = false;
                 bool pre_failed = false;
 
-                auto start_one_fifo = [&](size_t idx) -> bool {
+                auto start_one_fifo = [&](size_t idx, int prio, std::vector<size_t>& batch_active) -> bool {
                     const auto& item = group_snaps[idx];
                     std::string ftype = "fileTypeDocument";
                     if (item.send_mode == "media") {
@@ -4608,21 +4617,16 @@ public:
                         else
                             ftype = "fileTypeVideo";
                     }
-                    // v4.33.0 Point 2 Fix: Equal TDLib priority (32) for ALL active slots in the strict-FIFO window!
-                    // Descending priorities (32, 31, 30...) caused TDLib ResourceManager strict priority preemption
-                    // (starving slots 2..N at 0 B/s). Equal priority shares upload connections across all N active files simultaneously!
-                    const int prio = 32;
                     auto t_pre0 = std::chrono::steady_clock::now();
                     json pre_req = {
                         {"@type", "preliminaryUploadFile"},
                         {"file", {{"@type", "inputFileLocal"}, {"path", abs_paths[idx]}}},
                         {"file_type", {{"@type", ftype}}},
-                        {"priority", prio}
+                        {"priority", std::clamp(prio, 1, 32)}
                     };
                     auto pre_res = send_sync(cid, pre_req, 15000);
                     auto pre_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t_pre0).count();
                     const int pfid = (pre_res && pre_res->value("@type", "") == "file") ? pre_res->value("id", 0) : 0;
-                    // v4.35.0 Clear-Queue Safety: If queue was cleared while send_sync was in-flight, immediately cancel pfid!
                     if (upload_cancel_gen_.load() != my_cancel_gen) {
                         if (pfid > 0 && cid >= 0 && lib_.is_loaded()) {
                             lib_.send(cid, json{{"@type", "cancelPreliminaryUploadFile"}, {"file_id", pfid}}.dump());
@@ -4641,7 +4645,7 @@ public:
                                   {{"fifo_idx", idx}, {"priority", prio}, {"grp_conc", grp_conc}, {"duration_ms", pre_ms},
                                    {"td_file_id", pfid}, {"already_up", already_up}, {"uploaded_size", up_sz},
                                    {"remote_id_len", static_cast<int>(rem_id.size())},
-                                   {"active_window", static_cast<int>(active_indices.size()) + (already_up ? 0 : 1)},
+                                   {"active_window", static_cast<int>(batch_active.size()) + (already_up ? 0 : 1)},
                                    {"td_type", pre_res ? pre_res->value("@type", "") : "timeout"},
                                    {"td_error", (pre_res && pre_res->value("@type", "") == "error") ? pre_res->value("message", "") : ""}});
                     if (!pre_res || pre_res->value("@type", "") != "file" || pfid <= 0) return false;
@@ -4652,7 +4656,7 @@ public:
                                 j.td_file_id = pfid;
                                 if (already_up) {
                                     j.uploaded_bytes = j.total_bytes;
-                                    j.progress_pct = 99.0; // v4.38.0 Fix: Reserve 100% strictly for updateMessageSendSucceeded!
+                                    j.progress_pct = 99.0;
                                 } else if (up_sz > j.uploaded_bytes && j.total_bytes > 0) {
                                     j.uploaded_bytes = std::min(up_sz, j.total_bytes);
                                     j.progress_pct = std::min(99.5, (static_cast<double>(j.uploaded_bytes) * 100.0) / static_cast<double>(j.total_bytes));
@@ -4661,135 +4665,73 @@ public:
                             }
                         }
                     }
-                    // v4.34.0 Deadlock Fix: ALWAYS call broadcast_upload_sync strictly OUTSIDE uploads_mu_!
                     if (already_up) broadcast_upload_sync(true);
-                    if (!already_up) active_indices.push_back(idx);
+                    if (!already_up) batch_active.push_back(idx);
                     return true;
                 };
 
-                // v4.36.0 TRUE Simultaneous Multi-File Upload: Mode::Greedy-Proof Pause-Resume Quantum Multiplexer!
-                // Upstream TDLib proof (ResourceManager.cpp:143-156 + FileManager.cpp:3983-4007):
-                //   1) UploadResourceManager runs in Mode::Greedy (ignores priority! pops ONLY the single smallest file
-                //      from by_estimated_extra_ and gives it 100% of the 4 MiB budget, starving all other files at 0 B/s).
-                //   2) cancelPreliminaryUploadFile(file_id) removes a file from by_estimated_extra_ AND calls
-                //      try_flush_node() so 100% of already-uploaded parts are preserved in TDLib's file_db_ (zero lost bytes!).
-                // Therefore, rotating ONLY the active quantum leader in TDLib's heap every 1500ms guarantees ALL N active
-                // FIFO slots (2..8) upload simultaneously in lockstep with live MB/s + ETA and 100% strict FIFO order!
-                auto ftype_for_idx = [&](size_t idx) -> std::string {
-                    if (group_snaps[idx].send_mode == "media") {
-                        std::string ext = ext_lower_of(group_snaps[idx].file_name);
-                        if (ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "webp" || ext == "bmp")
-                            return "fileTypePhoto";
-                        return "fileTypeVideo";
-                    }
-                    return "fileTypeDocument";
-                };
-                auto fid_for_idx = [&](size_t idx) -> int {
-                    std::lock_guard<std::mutex> lk(uploads_mu_);
-                    for (const auto& j : upload_jobs_) {
-                        if (j.id == group_snaps[idx].id) return j.td_file_id;
-                    }
-                    return 0;
-                };
-                size_t cur_lead_idx = SIZE_MAX;
-                uint64_t rr_tick = 0;
-                auto last_rr_tp = std::chrono::steady_clock::now();
-                bool rr_logged = false;
+                size_t batch_num = 0;
+                for (size_t batch_start = 0;
+                     !pre_aborted && !pre_failed && batch_start < group_snaps.size();
+                     batch_start += static_cast<size_t>(grp_conc)) {
+                    ++batch_num;
+                    const size_t batch_end = std::min(group_snaps.size(), batch_start + static_cast<size_t>(grp_conc));
+                    std::vector<size_t> batch_active;
+                    auto t_batch0 = std::chrono::steady_clock::now();
 
-                while (!pre_aborted && !pre_failed && (next_idx < group_snaps.size() || !active_indices.empty())) {
-                    if (upload_cancel_gen_.load() != my_cancel_gen) { pre_aborted = true; break; }
-                    // Fill up to grp_conc active slots in STRICT FIFO order (0, 1, 2, ...), skipping individually cancelled items
-                    bool added_any = false;
-                    while (static_cast<int>(active_indices.size()) < grp_conc && next_idx < group_snaps.size()) {
+                    // Stage ALL files in this batch immediately in strict FIFO order (priorities 32, 31, ..., 25)
+                    for (size_t idx = batch_start; idx < batch_end; ++idx) {
                         if (upload_cancel_gen_.load() != my_cancel_gen) { pre_aborted = true; break; }
                         bool still_queued = false;
                         {
                             std::lock_guard<std::mutex> lk(uploads_mu_);
                             for (const auto& j : upload_jobs_) {
-                                if (j.id == group_snaps[next_idx].id && j.status == "uploading") {
+                                if (j.id == group_snaps[idx].id && j.status == "uploading") {
                                     still_queued = true;
                                     break;
                                 }
                             }
                         }
-                        if (!still_queued) { next_idx++; continue; }
-                        size_t prev_sz = active_indices.size();
-                        if (!start_one_fifo(next_idx)) { if (!pre_aborted) pre_failed = true; break; }
-                        if (active_indices.size() > prev_sz) added_any = true;
-                        next_idx++;
+                        if (!still_queued) continue;
+                        const int prio = 32; // Equal priority (32) across all active files in the batch
+                        if (!start_one_fifo(idx, prio, batch_active)) {
+                            if (!pre_aborted) pre_failed = true;
+                            break;
+                        }
                     }
                     if (pre_aborted || pre_failed) break;
-                    if (active_indices.empty()) {
-                        if (next_idx >= group_snaps.size()) break;
-                        continue;
-                    }
 
-                    // Mode::Greedy-proof Pause-Resume Quantum Multiplexer (1500ms quantum when >= 2 files active)
-                    if (cid >= 0 && lib_.is_loaded()) {
-                        if (active_indices.size() == 1) {
-                            size_t only_idx = active_indices[0];
-                            if (cur_lead_idx != only_idx) {
-                                cur_lead_idx = only_idx;
-                                lib_.send(cid, json{
-                                    {"@type", "preliminaryUploadFile"},
-                                    {"file", {{"@type", "inputFileLocal"}, {"path", abs_paths[only_idx]}}},
-                                    {"file_type", {{"@type", ftype_for_idx(only_idx)}}},
-                                    {"priority", 32}
-                                }.dump());
-                            }
-                        } else {
-                            auto now_tp = std::chrono::steady_clock::now();
-                            auto dt_rr = std::chrono::duration_cast<std::chrono::milliseconds>(now_tp - last_rr_tp).count();
-                            bool lead_missing = (std::find(active_indices.begin(), active_indices.end(), cur_lead_idx) == active_indices.end());
-                            if (!rr_logged || added_any || lead_missing || dt_rr >= 4000) {
-                                last_rr_tp = now_tp;
-                                size_t next_lead = active_indices[static_cast<size_t>(rr_tick % active_indices.size())];
-                                ++rr_tick;
-                                // Pause all non-leaders so ONLY next_lead sits in TDLib's Mode::Greedy heap!
-                                // (cancelPreliminaryUploadFile flushes partial chunks to file_db_ with 0 lost bytes)
-                                for (size_t aidx : active_indices) {
-                                    if (aidx == next_lead) continue;
-                                    int fid = fid_for_idx(aidx);
-                                    if (fid > 0) {
-                                        lib_.send(cid, json{{"@type", "cancelPreliminaryUploadFile"}, {"file_id", fid}}.dump());
+                    hub_.io_trace("UPLOAD", "tdlib_batch_staged", group_snaps[0].group_id,
+                                  static_cast<int64_t>(batch_active.size()),
+                                  {{"batch_num", batch_num}, {"batch_start", batch_start}, {"batch_end", batch_end},
+                                   {"staged_active", batch_active.size()}, {"grp_conc", grp_conc}});
+
+                    // Strict Batch Barrier: wait until EVERY file in this batch finishes (zero preemption, zero sliding window!)
+                    while (!pre_aborted && !batch_active.empty()) {
+                        if (upload_cancel_gen_.load() != my_cancel_gen) { pre_aborted = true; break; }
+                        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                        std::vector<size_t> still_active;
+                        {
+                            std::lock_guard<std::mutex> lk(uploads_mu_);
+                            for (size_t aidx : batch_active) {
+                                const auto& aid = group_snaps[aidx].id;
+                                for (const auto& j : upload_jobs_) {
+                                    if (j.id == aid) {
+                                        if (j.status == "uploading" && !(j.progress_pct >= 99.0 && j.uploaded_bytes >= j.total_bytes && j.total_bytes > 0)) {
+                                            still_active.push_back(aidx);
+                                        }
+                                        break;
                                     }
-                                }
-                                // Resume next_lead at full 4 MiB line speed
-                                cur_lead_idx = next_lead;
-                                lib_.send(cid, json{
-                                    {"@type", "preliminaryUploadFile"},
-                                    {"file", {{"@type", "inputFileLocal"}, {"path", abs_paths[next_lead]}}},
-                                    {"file_type", {{"@type", ftype_for_idx(next_lead)}}},
-                                    {"priority", 32}
-                                }.dump());
-                                if (!rr_logged) {
-                                    rr_logged = true;
-                                    hub_.io_trace("UPLOAD", "tdlib_greedy_rr_multiplex", group_snaps[0].group_id,
-                                                  static_cast<int64_t>(active_indices.size()),
-                                                  {{"grp_conc", grp_conc}, {"quantum_ms", 4000}, {"active_slots", active_indices.size()}, {"lead_idx", next_lead}});
                                 }
                             }
                         }
+                        batch_active = std::move(still_active);
                     }
-
-                    // Poll active slots every 200ms and retire completed or individually cancelled ones
-                    std::this_thread::sleep_for(std::chrono::milliseconds(200));
-                    std::vector<size_t> still_active;
-                    {
-                        std::lock_guard<std::mutex> lk(uploads_mu_);
-                        for (size_t aidx : active_indices) {
-                            const auto& aid = group_snaps[aidx].id;
-                            for (const auto& j : upload_jobs_) {
-                                if (j.id == aid) {
-                                    if (j.status == "uploading" && !(j.progress_pct >= 99.0 && j.uploaded_bytes >= j.total_bytes && j.total_bytes > 0)) {
-                                        still_active.push_back(aidx);
-                                    }
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    active_indices = std::move(still_active);
+                    auto batch_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - t_batch0).count();
+                    hub_.io_trace("UPLOAD", "tdlib_batch_completed", group_snaps[0].group_id,
+                                  static_cast<int64_t>(batch_end - batch_start),
+                                  {{"batch_num", batch_num}, {"duration_ms", batch_ms}, {"aborted", pre_aborted}});
                 }
                 if (pre_aborted || upload_cancel_gen_.load() != my_cancel_gen) return;
             }
@@ -5042,7 +4984,9 @@ public:
                                 break;
                             }
                         } else {
-                            if (any_group_active || !groups_to_launch.empty()) break;
+                            // v4.42.0 Strict Batch Barrier: wait until active batch of up to max_slots finishes completely
+                            // before staging the next batch (never trickle-start item 9 while batch 1 is finishing!)
+                            if (any_group_active || !groups_to_launch.empty() || active_upload_slots_.load() > 0) break;
                             j.status = "uploading";
                             j.retry_interval_sec = retry_iv;
                             single_to_launch.push_back(j);
