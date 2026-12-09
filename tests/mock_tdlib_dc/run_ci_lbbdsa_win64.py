@@ -140,11 +140,70 @@ class SimpleCDP:
         res = self.call("Page.captureScreenshot", {"format": "png"})
         out_path.write_bytes(base64.b64decode(res["data"]))
 
+    def capture_frame_bytes(self) -> bytes:
+        res = self.call("Page.captureScreenshot", {"format": "png"})
+        return base64.b64decode(res["data"])
+
+    def inject_cursor(self):
+        self.eval_js("""(() => {
+          if (document.getElementById('tsb-demo-cursor')) return;
+          const c = document.createElement('div');
+          c.id = 'tsb-demo-cursor';
+          c.innerHTML = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M4 2L20 11L12.5 13.2L9.5 21L4 2Z" fill="#f43f5e" stroke="#ffffff" stroke-width="1.8" stroke-linejoin="round"/></svg>';
+          Object.assign(c.style, {
+            position: 'fixed', left: '640px', top: '410px', width: '24px', height: '24px',
+            pointerEvents: 'none', zIndex: '999999', transform: 'translate(-3px, -2px)',
+            filter: 'drop-shadow(0 2px 5px rgba(0,0,0,0.65))', transition: 'transform 80ms ease'
+          });
+          document.body.appendChild(c);
+          window.__tsbMoveCursor = (x, y, click) => {
+            c.style.left = x + 'px';
+            c.style.top = y + 'px';
+            c.style.transform = click ? 'translate(-3px, -2px) scale(0.82)' : 'translate(-3px, -2px) scale(1)';
+          };
+        })()""")
+
+    def move_mouse_and_record(self, frames: list, x1: float, y1: float, x2: float, y2: float, steps: int = 5, click: bool = False):
+        for i in range(1, steps + 1):
+            t = i / steps
+            x = x1 + (x2 - x1) * t
+            y = y1 + (y2 - y1) * t
+            self.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y})
+            self.eval_js(f"window.__tsbMoveCursor && window.__tsbMoveCursor({x:.1f}, {y:.1f}, false)")
+            frames.append(self.capture_frame_bytes())
+        if click:
+            self.eval_js(f"window.__tsbMoveCursor && window.__tsbMoveCursor({x2:.1f}, {y2:.1f}, true)")
+            self.call("Input.dispatchMouseEvent", {"type": "mousePressed", "x": x2, "y": y2, "button": "left", "clickCount": 1})
+            self.call("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": x2, "y": y2, "button": "left", "clickCount": 1})
+            frames.append(self.capture_frame_bytes())
+            self.eval_js(f"window.__tsbMoveCursor && window.__tsbMoveCursor({x2:.1f}, {y2:.1f}, false)")
+
     def close(self):
         try:
             self.sock.close()
         except Exception:
             pass
+
+
+def save_gif(frames_png: list, out_path: Path, duration_ms: int = 160, target_w: int = 960):
+    from io import BytesIO
+    from PIL import Image
+    imgs = []
+    for raw in frames_png:
+        im = Image.open(BytesIO(raw)).convert("RGB")
+        if im.width > target_w:
+            h = int(im.height * target_w / im.width)
+            im = im.resize((target_w, h), Image.Resampling.LANCZOS)
+        imgs.append(im.quantize(colors=128, method=Image.Quantize.MEDIANCUT))
+    if imgs:
+        imgs[0].save(
+            out_path,
+            save_all=True,
+            append_images=imgs[1:],
+            duration=duration_ms,
+            loop=0,
+            optimize=True,
+        )
 
 
 def read_pseudo_state(path: Path):
@@ -174,10 +233,11 @@ def main():
     # - Items 1-2 finish early -> show UPLOADED (cyan-teal bar, waiting for album) + accurate counter
     # - Sliding window immediately starts Item 9 & 10 while Items 3-8 still uploading
     # - After grp_1 (10 files) commits to Telegram, all 10 stay visible as DONE (10/12 done) and are NOT auto-removed!
-    sizes_mib = [6, 6, 36, 36, 36, 36, 36, 36, 12, 12, 12, 12]
+    # v4.47.0 Thorough 10 x 500 MB (5,000 MB) + 2 x 250 MB (Album 2) Cross-Group Pipelining Audit!
+    sizes_mib = [460, 460, 500, 500, 500, 500, 500, 500, 500, 500, 250, 250]
     items = []
     for idx, sz_mb in enumerate(sizes_mib, 1):
-        fp = fd / f"[Erai-raws] SlidingWindow Ep {idx:02d} ({sz_mb}MB) [1080p].mkv"
+        fp = fd / f"[Erai-raws] TeleStream Ep {idx:02d} ({sz_mb}MB) [1080p HEVC].mkv"
         with open(fp, "wb") as f:
             f.truncate(sz_mb * 1024 * 1024)
         items.append({"file_path": str(fp), "file_name": fp.name, "send_mode": "document", "caption": ""})
@@ -207,10 +267,11 @@ def main():
     env = os.environ.copy()
     env["TSB_TDLIB_PATH"] = str((root / "tests" / "mock_tdlib_dc" / "mock_tdjson.dll").resolve())
     env["TSB_MOCK_MODE"] = "fairshare_32mb"
-    env["TSB_MOCK_UPLINK_MBPS"] = "200"
+    env["TSB_MOCK_UPLINK_MBPS"] = "4800"
+    env["TSB_MOCK_RTT_MS"] = "40"
     env["TSB_MOCK_STATE_PATH"] = str(state_file)
 
-    log("=== TeleStream Bot v4.46.0 — Native Windows Pseudo-Telegram Interactive LBBDSA ===")
+    log("=== TeleStream Bot v4.47.0 — Native Windows 10x500MB Pseudo-Telegram Interactive LBBDSA ===")
     log("Zero real Telegram credentials, zero external traffic, 1:1 Pseudo-Telegram server tallying.")
 
     p = subprocess.Popen(
@@ -328,14 +389,42 @@ def main():
             replyQuoteCount: document.querySelectorAll('.tg-msg-row .tg-reply-quote').length
           };
         })()""")
-        log(f"[TEST 1] Reply-jump + rich-text send: {reply_jump_and_send}")
+        scroll_check = cdp.eval_js("""(() => {
+          const f = document.getElementById('channel-items');
+          if (!f) return { ok: false };
+          const distFromBottom = f.scrollHeight - (f.scrollTop + f.clientHeight);
+          const inp = document.getElementById('channel-compose-input');
+          inp.innerHTML = '';
+          const dt = new DataTransfer();
+          dt.setData('text/html', '<span style="font-weight:700;text-decoration:underline;">Combo BoldUnderline</span>');
+          dt.setData('text/plain', 'Combo BoldUnderline');
+          inp.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
+          const comboHtml = inp.innerHTML;
+          inp.innerHTML = '';
+          return { ok: true, distFromBottom, scrollHeight: f.scrollHeight, comboHtml };
+        })()""")
+        log(f"[TEST 1] Reply-jump + rich-text send: {reply_jump_and_send}, scroll_check={scroll_check}")
         assert reply_jump_and_send["albumGroupBoxes"] == 0, f"ISSUE 1 REGRESSION: Found .tg-album-group wrapper boxes: {reply_jump_and_send}"
         assert reply_jump_and_send["replyQuoteCount"] >= 3, f"Missing reply quotes: {reply_jump_and_send}"
         assert "<b>Dated Upload</b>" in reply_jump_and_send["htmlAfterPaste"]
+        assert "<b>" in scroll_check["comboHtml"] and "<u>" in scroll_check["comboHtml"], f"Combined rich paste dropped a tag: {scroll_check}"
+        assert scroll_check["distFromBottom"] <= 35, f"BUG 2 REGRESSION: Feed stuck mid-scroll after send! distFromBottom={scroll_check['distFromBottom']}"
         pst = read_pseudo_state(state_file)
         assert pst.get("sent_text_count") == 1, f"Expected 1 sent text, got {pst.get('sent_text_count')}"
-        cdp.screenshot(root / "ci_shot_01_control_room.png")
-        log("[ISSUE 1 PASS] Zero .tg-album-group boxes after reply-quote click + send, rich text preserved & sent once!")
+        cdp.screenshot(root / "ci_shot_01_chat_workspace.png")
+        log("[v4.47.0 FIX 1 & 2 PASS] Rich-text copy/paste (including combined styles) + clean scroll-to-bottom after reply-jump+send verified!")
+
+        nav_frames = []
+        cdp.inject_cursor()
+        nav_frames.append(cdp.capture_frame_bytes())
+        cdp.move_mouse_and_record(nav_frames, 640, 410, 145, 195, steps=5, click=False)
+        cdp.move_mouse_and_record(nav_frames, 145, 195, 145, 255, steps=4, click=False)
+        cdp.move_mouse_and_record(nav_frames, 145, 255, 480, 290, steps=6, click=True)
+        nav_frames.append(cdp.capture_frame_bytes())
+        cdp.move_mouse_and_record(nav_frames, 480, 290, 520, 770, steps=6, click=True)
+        nav_frames.append(cdp.capture_frame_bytes())
+        save_gif(nav_frames, root / "demo_navigation.gif", duration_ms=170)
+        log(f"[VIDEO/GIF] Recorded demo_navigation.gif ({len(nav_frames)} mouse-driven frames)")
 
         # =====================================================================
         # TEST 2: Drag-Select Action Bar (Forward & Delete, NO Playlist)
@@ -357,7 +446,7 @@ def main():
           };
         })()""")
         assert sel_check["hasFwd"] and sel_check["hasDel"] and not sel_check["hasPlaylist"]
-        cdp.screenshot(root / "ci_shot_02_upload_queue_live.png")
+        cdp.screenshot(root / "ci_shot_02_drag_select.png")
         # Clear selection before opening upload queue
         cdp.eval_js("document.getElementById('tsb-sel-cancel-btn')?.click();")
         log("[DRAG-SELECT PASS] Selection bar clean (Forward + Delete + Cancel, NO Playlist)")
@@ -366,17 +455,33 @@ def main():
         # TEST 3 (ISSUES 2, 3, 4): Upload Queue States (QUEUED / UPLOADING / UPLOADED),
         # Collapsible Parent Group & Manual-Only Clear Done (NO Auto-Remove!)
         # =====================================================================
+        all_set = http_json("http://127.0.0.1:18099/api/config/all-settings")
+        rt_set = all_set.get("runtime", {})
+        log(f"[SETTINGS CHECK] upload_cross_group_pipeline={rt_set.get('upload_cross_group_pipeline')}, upload_staggered_hybrid={rt_set.get('upload_staggered_hybrid')}")
+        assert rt_set.get("upload_cross_group_pipeline") is True, f"Cross-group pipeline should default to True: {rt_set}"
+        assert rt_set.get("upload_staggered_hybrid") is False, f"Staggered hybrid should default to False: {rt_set}"
+
+        t_up_start = time.monotonic()
         res = http_json(
             "http://127.0.0.1:18099/api/channel-browser/upload-album",
             "POST",
             {
                 "chat_id": 1792163365,
                 "reply_to_message_id": 100,
-                "reply_to_caption": "Dated Upload - 29/11/2026 (Non-BD)",
+                "reply_to_caption": "Dated Upload - 04/12/2026 (10x500MB LBBDSA)",
                 "items": items,
             },
         )
         assert res.get("ok"), f"upload-album failed: {res}"
+        init_latency_ms = None
+        for _ in range(40):
+            sp0 = http_json("http://127.0.0.1:18099/api/channel-browser/uploads")
+            if any(j.get("uploaded_bytes", 0) > 0 for j in sp0.get("jobs", [])):
+                init_latency_ms = round((time.monotonic() - t_up_start) * 1000.0, 1)
+                break
+            time.sleep(0.05)
+        log(f"[v4.47.0 FIX 3 CHECK] First upload byte latency = {init_latency_ms} ms")
+        assert init_latency_ms is not None and init_latency_ms < 1500.0, f"Upload initiation too slow: {init_latency_ms} ms"
 
         # Open Upload Queue modal immediately
         time.sleep(0.5)
@@ -424,21 +529,38 @@ def main():
 
         # Poll until we observe Issue 4a: Items 1-2 hit UPLOADED (cyan-teal bar, waiting for album) while Items 3-8 still UPLOADING!
         saw_uploaded_waiting = False
-        t_deadline = time.time() + 45.0
+        pill_widths = []
+        uq_frames = []
+        tick_i = 0
+        t_deadline = time.time() + 60.0
         while time.time() < t_deadline:
+            tick_i += 1
             ui_state = cdp.eval_js("""(() => {
               const rows = Array.from(document.querySelectorAll('#tsb-uq-list .tsb-uq-item'));
               const uploadedRows = rows.filter(r => r.querySelector('.tsb-uq-badge.uploaded') && r.querySelector('.tsb-up-bar-fill.uploaded'));
               const uploadingRows = rows.filter(r => r.querySelector('.tsb-uq-badge.uploading'));
               const stat = document.querySelector('#tsb-uq-list .tsb-uq-group-stat')?.textContent?.trim() || '';
-              return { uploadedCount: uploadedRows.length, uploadingCount: uploadingRows.length, stat };
+              const pill = document.querySelector('#tsb-uq-list .tsb-uq-group-speed');
+              const pillRect = pill && pill.style.display !== 'none' ? pill.getBoundingClientRect() : null;
+              const pillText = pill ? pill.textContent.trim() : '';
+              return {
+                uploadedCount: uploadedRows.length,
+                uploadingCount: uploadingRows.length,
+                stat,
+                pillW: pillRect ? Math.round(pillRect.width * 10) / 10 : 0,
+                pillText
+              };
             })()""")
+            if ui_state and ui_state.get("pillW", 0) > 0 and "Avg:" in ui_state.get("pillText", ""):
+                pill_widths.append(ui_state["pillW"])
+            if tick_i % 2 == 0 and len(uq_frames) < 18:
+                uq_frames.append(cdp.capture_frame_bytes())
             if ui_state["uploadedCount"] >= 2 and ui_state["uploadingCount"] >= 1 and not saw_uploaded_waiting:
                 saw_uploaded_waiting = True
                 log(f"[ISSUE 4a CHECK] Uploaded-waiting state observed live: {ui_state}")
                 assert "uploaded" in ui_state["stat"].lower(), f"Counter did not show uploaded count: {ui_state}"
-                cdp.screenshot(root / "ci_shot_03_settings_view.png")
-                log("[VISUAL] Captured ci_shot_03_settings_view.png (Live Upload Queue with collapsible header, cyan UPLOADED bars, crimson UPLOADING bars, accurate counter)")
+                cdp.screenshot(root / "ci_shot_03_upload_queue_10x500mb.png")
+                log("[VISUAL] Captured ci_shot_03_upload_queue_10x500mb.png (Live 10x500MB Upload Queue with zero-flicker Avg pill, cyan UPLOADED & crimson UPLOADING bars)")
 
             snap = http_json("http://127.0.0.1:18099/api/channel-browser/uploads")
             if snap.get("completed_count", 0) >= 12 and snap.get("remaining_count", 0) == 0:
@@ -470,7 +592,25 @@ def main():
         pst = read_pseudo_state(state_file)
         log(f"[TALLY FINAL] Pseudo-Telegram album_sends={pst.get('album_sends')}, sent_text_count={pst.get('sent_text_count')}")
         assert len(pst.get("album_sends", [])) >= 2 and pst["album_sends"][0]["count"] == 10 and pst["album_sends"][1]["count"] == 2
-        log("[WINDOWS PSEUDO-TELEGRAM v4.46.0 LBBDSA PASS] ALL 4 NEW FIXES + REGRESSION CHECKS + 3 UI SCREENSHOTS VERIFIED!")
+        if len(pill_widths) >= 2:
+            jitter_px = round(max(pill_widths) - min(pill_widths), 2)
+            log(f"[v4.47.0 FIX 4 CHECK] Group Speed/ETA pill width across {len(pill_widths)} ticks: min={min(pill_widths)}px max={max(pill_widths)}px jitter={jitter_px}px")
+            assert jitter_px <= 1.0, f"BUG 4 REGRESSION: Speed pill flickered width by {jitter_px}px!"
+        if uq_frames:
+            save_gif(uq_frames, root / "demo_upload_queue.gif", duration_ms=180)
+            log(f"[VIDEO/GIF] Recorded demo_upload_queue.gif ({len(uq_frames)} live 10x500MB upload frames)")
+
+        cdp.eval_js("""(() => {
+          document.getElementById('tsb-upload-popup-bg')?.classList.remove('open');
+          const nav = document.querySelector('.nav-item[data-page="settings"]');
+          if (nav) nav.click();
+        })()""")
+        time.sleep(0.6)
+        cdp.eval_js("window.scrollTo(0, document.body.scrollHeight);")
+        time.sleep(0.3)
+        cdp.screenshot(root / "ci_shot_04_settings_engineering.png")
+        log("[VISUAL] Captured ci_shot_04_settings_engineering.png (Settings with Cross-Group Pipelining ON & Hybrid 4+4 Staggered OFF)")
+        log("[WINDOWS PSEUDO-TELEGRAM v4.47.0 LBBDSA PASS] 10x500MB + ALL 5 FIXES + UPLOAD ENGINEERING + 4 SCREENSHOTS + 2 GIFS VERIFIED!")
     finally:
         if cdp:
             cdp.close()

@@ -16,7 +16,7 @@ namespace tsb {
 
 using json = nlohmann::json;
 
-inline constexpr const char* kVersionString = "4.46.0-cpp23-tdlib";
+inline constexpr const char* kVersionString = "4.47.0-cpp23-tdlib";
 inline constexpr const char* kRuntimeSettingsFile = "telestreambot.settings.json";
 
 inline std::string trim_copy(std::string s) {
@@ -153,7 +153,9 @@ struct RuntimeSettings {
     // v4.7.0: Upload Auto-Retry, UI Defaults, Channel Order & Network Interface Routing
     int upload_retry_interval_sec = 15;
     int upload_max_retries = 0; // 0 = retry indefinitely in-order until succeeded or cancelled
-    int max_concurrent_uploads = 4; // 1..8 parallel upload slots (TDLib 4 MiB / 8-part UploadResourceManager)
+    int max_concurrent_uploads = 4; // 1..8 parallel upload slots (TDLib 32 MiB Fair-Share UploadResourceManager)
+    bool upload_cross_group_pipeline = true; // v4.47.0: Borrow freed slots from finishing Album K to pre-upload Album K+1 (strict FIFO commit)
+    bool upload_staggered_hybrid = false;    // v4.47.0: Hybrid 4+4 Staggered mode (launch next wave at 50%, disabled by default)
     std::string default_send_mode = "document";
     std::string default_view_mode = "details-thumbs";
     std::string default_sort_by = "date-desc";
@@ -283,6 +285,8 @@ struct RuntimeSettings {
             {"upload_retry_interval_sec", upload_retry_interval_sec},
             {"upload_max_retries", upload_max_retries},
             {"max_concurrent_uploads", max_concurrent_uploads},
+            {"upload_cross_group_pipeline", upload_cross_group_pipeline},
+            {"upload_staggered_hybrid", upload_staggered_hybrid},
             {"default_send_mode", default_send_mode},
             {"default_view_mode", default_view_mode},
             {"default_sort_by", default_sort_by},
@@ -354,6 +358,10 @@ struct RuntimeSettings {
             base.upload_max_retries = j["upload_max_retries"].get<int>();
         if (j.contains("max_concurrent_uploads") && j["max_concurrent_uploads"].is_number())
             base.max_concurrent_uploads = std::clamp(j["max_concurrent_uploads"].get<int>(), 1, 8);
+        if (j.contains("upload_cross_group_pipeline") && j["upload_cross_group_pipeline"].is_boolean())
+            base.upload_cross_group_pipeline = j["upload_cross_group_pipeline"].get<bool>();
+        if (j.contains("upload_staggered_hybrid") && j["upload_staggered_hybrid"].is_boolean())
+            base.upload_staggered_hybrid = j["upload_staggered_hybrid"].get<bool>();
         if (j.contains("default_send_mode") && j["default_send_mode"].is_string())
             base.default_send_mode = j["default_send_mode"].get<std::string>();
         if (j.contains("default_view_mode") && j["default_view_mode"].is_string())

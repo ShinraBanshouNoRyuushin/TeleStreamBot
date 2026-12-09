@@ -88,6 +88,7 @@ jobs:
             -lws2_32 -liphlpapi -lpsapi -lshell32 -lole32 -luuid -luser32 -lgdi32 -ldwmapi -lcomdlg32 `
             -o tsb-cpp-.exe
 
+          python -m pip install --quiet pillow
           python tests/mock_tdlib_dc/run_ci_lbbdsa_win64.py
 
           $lingering = Get-Process -Name "tsb-cpp-" -ErrorAction SilentlyContinue
@@ -119,13 +120,14 @@ jobs:
           TAG: ${{ steps.meta.outputs.tag }}
 
       - name: Upload CI Verification Evidence
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ci-verification-evidence
           retention-days: 1
           path: |
             lbbdsa_verification.log
             ci_shot_*.png
+            demo_*.gif
           if-no-files-found: warn
 
   # ---------------------------------------------------------------------------
@@ -176,7 +178,7 @@ jobs:
 
       - name: Restore vcpkg & CMake incremental cache (actions/cache + dev/tdlib-msvc-obj fallback)
         if: steps.check_cache.outputs.hit != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             C:\vcpkg\installed
@@ -392,7 +394,7 @@ jobs:
           Write-Host "[PASS] Native Windows tsb-cpp-.exe smoke test passed with 0 lingering processes."
 
       - name: Download CI Verification Evidence (log & screenshot)
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: ci-verification-evidence
           path: ci_evidence
@@ -428,6 +430,7 @@ jobs:
           $assets = @($env:ZIP_NAME, "SHA256SUMS.txt")
           if (Test-Path "ci_evidence\lbbdsa_verification.log") { $assets += "ci_evidence\lbbdsa_verification.log" }
           Get-ChildItem "ci_evidence" -Filter "ci_shot_*.png" -ErrorAction SilentlyContinue | ForEach-Object { $assets += $_.FullName }
+          Get-ChildItem "ci_evidence" -Filter "demo_*.gif" -ErrorAction SilentlyContinue | ForEach-Object { $assets += $_.FullName }
           $shaLine = (Get-Content SHA256SUMS.txt -Raw).Trim()
           $notes = @(
             "## TeleStream Bot $($env:TAG) ($($env:VER))",
@@ -440,6 +443,10 @@ jobs:
             $shaLine,
             '```'
           ) -join "`n"
+          $issueLines = gh issue list --state all --limit 25 --json number,title,state --jq '.[] | "- #\(.number) [\(.state)] \(.title)"' 2>$null
+          if ($issueLines) {
+            $notes = $notes + "`n`n### Tracked GitHub Issues`n" + ($issueLines -join "`n")
+          }
           gh release view $env:TAG 2>$null | Out-Null
           $relExists = ($LASTEXITCODE -eq 0)
           $global:LASTEXITCODE = 0
@@ -473,6 +480,7 @@ jobs:
             if (Test-Path $f) { Copy-Item $f $cacheStage -Force }
           }
           Get-ChildItem "ci_evidence" -Filter "ci_shot_*.png" -ErrorAction SilentlyContinue | Copy-Item -Destination $cacheStage -Force
+          Get-ChildItem "ci_evidence" -Filter "demo_*.gif" -ErrorAction SilentlyContinue | Copy-Item -Destination $cacheStage -Force
           Get-ChildItem -Filter "*.dll" | Where-Object { $_.Name -match "^(libcrypto|libssl|zlib|libz)" } | Copy-Item -Destination $cacheStage -Force
           $archiveName = "tsb_app_win64_$($env:TAG)_run$($env:RUN_NUM).zip"
           Compress-Archive -Path "$cacheStage\*" -DestinationPath $archiveName -Force

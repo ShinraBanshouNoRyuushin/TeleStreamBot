@@ -2826,7 +2826,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           });
         });
 
-        // v4.46.0 Issue 1 Fix: Render every message bubble uniformly without spawning an inconsistent
+        // v4.47.0 Issue 1 Fix: Render every message bubble uniformly without spawning an inconsistent
         // full-width .tg-album-group box on cache-miss re-renders (e.g. after reply-quote jump + send).
         frag.appendChild(row);
       }
@@ -3356,7 +3356,8 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       grp.items.push(j);
     });
 
-    const calcGroupSummary = (items) => {
+    if (!window.__tsbGroupSpeedEma) window.__tsbGroupSpeedEma = Object.create(null);
+    const calcGroupSummary = (items, grpKey) => {
       let done = 0, uploadedWaiting = 0, activeSpeedSum = 0, remainingBytes = 0, totalGroupBytes = 0, activeCount = 0;
       items.forEach(x => {
         if (x.status === 'completed') { done++; return; }
@@ -3376,11 +3377,25 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         }
       });
       let metricsText = '';
+      const nowMs = Date.now();
+      const emaKey = grpKey || '_default';
       if (activeCount > 0) {
-        if (activeSpeedSum > 0 && remainingBytes > 0) {
-          metricsText = `Avg: ${fmtSpeed(activeSpeedSum)} • ${fmtEta(remainingBytes / activeSpeedSum)}`;
-        } else if (activeSpeedSum > 0 && remainingBytes === 0) {
-          metricsText = `Avg: ${fmtSpeed(activeSpeedSum)} • Finalizing…`;
+        if (activeSpeedSum > 0) {
+          let st = window.__tsbGroupSpeedEma[emaKey];
+          if (!st) {
+            st = { emaBps: activeSpeedSum, lastText: '', lastUpdateMs: 0 };
+            window.__tsbGroupSpeedEma[emaKey] = st;
+          } else {
+            st.emaBps = 0.78 * st.emaBps + 0.22 * activeSpeedSum;
+          }
+          if (!st.lastText || (nowMs - st.lastUpdateMs) >= 950) {
+            const smoothBps = st.emaBps;
+            st.lastText = (remainingBytes > 0)
+              ? `Avg: ${fmtSpeed(smoothBps)} • ${fmtEta(remainingBytes / smoothBps)}`
+              : `Avg: ${fmtSpeed(smoothBps)} • Finalizing…`;
+            st.lastUpdateMs = nowMs;
+          }
+          metricsText = st.lastText;
         } else if (wireBps > 4096) {
           if (wireSent > 0 && totalGroupBytes > wireSent) {
             metricsText = `Uploading: ${fmtSpeed(wireBps)} • ${fmtBytes(wireSent)} / ${fmtBytes(totalGroupBytes)} • ${fmtEta((totalGroupBytes - wireSent) / wireBps)}`;
@@ -3427,7 +3442,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         const gEl = Array.from(listEl.querySelectorAll('.tsb-uq-group')).find(el => el.getAttribute('data-group-key') === grp.key);
         if (!gEl) return;
         gEl.classList.toggle('collapsed', window.__tsbCollapsedUploadGroups.has(grp.key));
-        const sm = calcGroupSummary(grp.items);
+        const sm = calcGroupSummary(grp.items, grp.key);
         const spEl = gEl.querySelector('.tsb-uq-group-speed');
         if (spEl) {
           spEl.textContent = sm.metricsText;
@@ -3445,7 +3460,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       const grpTitle = hasReply
         ? `<span class="tsb-uq-chevron">▾</span>Group ${gNum}: <span class="tsb-uq-grp-reply">${escHtml(grp.replyCaption)}</span>`
         : `<span class="tsb-uq-chevron">▾</span>Group ${gNum}`;
-      const sm = calcGroupSummary(grp.items);
+      const sm = calcGroupSummary(grp.items, grp.key);
       const isCollapsed = window.__tsbCollapsedUploadGroups.has(grp.key);
       const itemsHtml = grp.items.map((j, itemIdx) => {
         const ds = getDisplayState(j);
@@ -3971,6 +3986,8 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       setV('tsb-s-retry-iv', rt.upload_retry_interval_sec ?? 15);
       setV('tsb-s-retry-max', rt.upload_max_retries ?? 0);
       setV('tsb-s-max-conc', rt.max_concurrent_uploads ?? 4);
+      setC('tsb-s-cross-pipe', rt.upload_cross_group_pipeline !== false);
+      setC('tsb-s-stagger-hybrid', !!rt.upload_staggered_hybrid);
       window.__tsbMaxConcurrentUploads = Number(rt.max_concurrent_uploads ?? 4) || 4;
       setV('tsb-s-send-mode', rt.default_send_mode || 'document');
       setV('tsb-s-view-mode', rt.default_view_mode || 'details-thumbs');
@@ -4105,6 +4122,8 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           <label class="tsb-set-check"><input type="checkbox" id="tsb-s-ub-en"> Userbot Enabled</label>
           <label class="tsb-set-check"><input type="checkbox" id="tsb-s-ub-mut"> Enable Channel Mutations (Upload/Edit/Delete)</label>
           <label class="tsb-set-check"><input type="checkbox" id="tsb-s-webplay"> Built-in Web Playback</label>
+          <label class="tsb-set-check"><input type="checkbox" id="tsb-s-cross-pipe" checked> Cross-Group Pre-Upload Pipelining (Faster Multi-Album)</label>
+          <label class="tsb-set-check"><input type="checkbox" id="tsb-s-stagger-hybrid"> Hybrid 4+4 Staggered Upload Mode (50% Wave)</label>
         </div>
       </div>
     `;
@@ -4132,6 +4151,8 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           upload_retry_interval_sec: Number(document.getElementById('tsb-s-retry-iv').value) || 15,
           upload_max_retries: Number(document.getElementById('tsb-s-retry-max').value) || 0,
           max_concurrent_uploads: Math.max(1, Math.min(8, Number(document.getElementById('tsb-s-max-conc')?.value) || 4)),
+          upload_cross_group_pipeline: !!document.getElementById('tsb-s-cross-pipe')?.checked,
+          upload_staggered_hybrid: !!document.getElementById('tsb-s-stagger-hybrid')?.checked,
           default_send_mode: document.getElementById('tsb-s-send-mode').value,
           default_view_mode: document.getElementById('tsb-s-view-mode').value,
           default_sort_by: document.getElementById('tsb-s-sort-by').value,
@@ -5544,7 +5565,20 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       }
       if (it.text || it.caption) {
         items.push({ icon: TG_ICONS.copy, label: 'Copy Text', fn: () => {
-          navigator.clipboard.writeText(it.text || it.caption || '').then(() => showTgToast('Text copied to clipboard')).catch(() => showTgToast('Copied'));
+          const plain = it.text || it.caption || '';
+          const ents = (it.entities && it.entities.length) ? it.entities : ((it.caption_entities && it.caption_entities.length) ? it.caption_entities : []);
+          const html = (typeof formatTelegramText === 'function' && ents.length) ? formatTelegramText(plain, ents) : '';
+          if (html && navigator.clipboard && typeof navigator.clipboard.write === 'function' && typeof ClipboardItem === 'function') {
+            const item = new ClipboardItem({
+              'text/html': new Blob([html], { type: 'text/html' }),
+              'text/plain': new Blob([plain], { type: 'text/plain' })
+            });
+            navigator.clipboard.write([item]).then(() => showTgToast('Rich text copied to clipboard')).catch(() => {
+              navigator.clipboard.writeText(plain).then(() => showTgToast('Text copied to clipboard')).catch(() => showTgToast('Copied'));
+            });
+          } else {
+            navigator.clipboard.writeText(plain).then(() => showTgToast('Text copied to clipboard')).catch(() => showTgToast('Copied'));
+          }
         }});
       }
       items.push({ icon: TG_ICONS.edit, label: 'Edit', fn: () => handleCardAction('edit', it) });
@@ -6867,34 +6901,39 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           if (c) inner.appendChild(c);
         }
 
-        let wrap = null;
         const st = (node.getAttribute('style') || '').toLowerCase();
         const cls = (node.className && typeof node.className === 'string') ? node.className.toLowerCase() : '';
         const isSpoiler = tag === 'TG-SPOILER' || cls.includes('spoiler') || node.dataset?.fmt === 'spoiler';
-        if (tag === 'B' || tag === 'STRONG' || /font-weight\s*:\s*(bold|[6-9]00)/.test(st)) wrap = document.createElement('b');
-        else if (tag === 'I' || tag === 'EM' || /font-style\s*:\s*italic/.test(st)) wrap = document.createElement('i');
-        else if (tag === 'U' || /text-decoration[^;]*underline/.test(st)) wrap = document.createElement('u');
-        else if (tag === 'S' || tag === 'STRIKE' || tag === 'DEL' || /text-decoration[^;]*line-through/.test(st)) wrap = document.createElement('s');
-        else if (tag === 'CODE') wrap = document.createElement('code');
-        else if (tag === 'PRE') wrap = document.createElement('pre');
-        else if (tag === 'BLOCKQUOTE') wrap = document.createElement('blockquote');
-        else if (tag === 'A' && node.getAttribute('href')) {
+        const wrappers = [];
+        if (tag === 'A' && node.getAttribute('href')) {
           const href = node.getAttribute('href').trim();
           if (/^(https?:\/\/|tg:\/\/|mailto:)/i.test(href)) {
-            wrap = document.createElement('a');
-            wrap.href = href;
-            wrap.target = '_blank';
-            wrap.rel = 'noopener noreferrer';
+            const a = document.createElement('a');
+            a.href = href; a.target = '_blank'; a.rel = 'noopener noreferrer';
+            wrappers.push(a);
           }
-        } else if (isSpoiler) {
-          wrap = document.createElement('span');
-          wrap.className = 'tg-spoiler-edit';
-          wrap.dataset.fmt = 'spoiler';
         }
+        if (tag === 'BLOCKQUOTE') wrappers.push(document.createElement('blockquote'));
+        if (tag === 'PRE') wrappers.push(document.createElement('pre'));
+        if (tag === 'CODE') wrappers.push(document.createElement('code'));
+        if (isSpoiler) {
+          const sp = document.createElement('span');
+          sp.className = 'tg-spoiler-edit';
+          sp.dataset.fmt = 'spoiler';
+          wrappers.push(sp);
+        }
+        if (tag === 'B' || tag === 'STRONG' || /font-weight\s*:\s*(bold|[6-9]00)/.test(st)) wrappers.push(document.createElement('b'));
+        if (tag === 'I' || tag === 'EM' || /font-style\s*:\s*italic/.test(st)) wrappers.push(document.createElement('i'));
+        if (tag === 'U' || /text-decoration[^;]*underline/.test(st)) wrappers.push(document.createElement('u'));
+        if (tag === 'S' || tag === 'STRIKE' || tag === 'DEL' || /text-decoration[^;]*line-through/.test(st)) wrappers.push(document.createElement('s'));
 
-        if (wrap) {
-          wrap.appendChild(inner);
-          return wrap;
+        if (wrappers.length) {
+          let cur = inner;
+          for (let wi = wrappers.length - 1; wi >= 0; wi--) {
+            wrappers[wi].appendChild(cur);
+            cur = wrappers[wi];
+          }
+          return cur;
         }
         if ((tag === 'P' || tag === 'DIV') && node.nextSibling) {
           inner.appendChild(document.createElement('br'));
@@ -7011,6 +7050,30 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         }
         if (url.includes('/api/channel-browser/send') || url.includes('/api/channel-browser/reply')) {
           setTimeout(() => scheduleDraftSync(true, 0, '', []), 50);
+          // v4.47.0 Bug 2 Fix: Always pin & scroll all the way to the bottom when sending a message,
+          // even if user was jumped to an older message via reply-quote!
+          const wasInHistory = !!__tsbInHistoryWindow;
+          __tsbAtBottomPinned = true;
+          __tsbJumpLockUntil = 0;
+          __tsbInHistoryWindow = false;
+          const feedEl = document.getElementById('channel-items');
+          if (feedEl) feedEl.dataset.tsbUserScrolledUp = '';
+          document.getElementById('tsb-scroll-bottom-btn')?.classList.remove('visible');
+          const respPromise = __tsbBaseFetch2.call(this, input, init);
+          respPromise.then(() => {
+            const snapBottom = () => {
+              const f = document.getElementById('channel-items');
+              if (f && __tsbAtBottomPinned) f.scrollTop = f.scrollHeight;
+            };
+            if (wasInHistory) {
+              document.getElementById('channel-refresh-btn')?.click();
+            }
+            snapBottom();
+            requestAnimationFrame(snapBottom);
+            setTimeout(snapBottom, 180);
+            setTimeout(snapBottom, 450);
+          }).catch(() => {});
+          return respPromise;
         }
       }
     } catch (_) {}
@@ -7584,13 +7647,16 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     }
     .tsb-uq-group-speed {
       font-size: 11px; font-weight: 700; color: #38bdf8; white-space: nowrap;
+      font-variant-numeric: tabular-nums; min-width: 215px; text-align: center; box-sizing: border-box;
       background: rgba(14, 165, 233, 0.14); border: 1px solid rgba(56, 189, 248, 0.32);
-      padding: 2px 8px; border-radius: 99px;
+      padding: 2px 10px; border-radius: 99px;
     }
     .tsb-uq-group-stat {
       font-size: 11px; font-weight: 700; color: #94a3b8; white-space: nowrap;
+      font-variant-numeric: tabular-nums;
       background: #0b1324; padding: 2px 8px; border-radius: 99px;
     }
+    .tsb-uq-meta { font-variant-numeric: tabular-nums; }
     .tsb-uq-group-items {
       padding: 6px 10px; display: flex; flex-direction: column; gap: 6px;
       max-height: 300px; overflow-y: auto; overscroll-behavior: contain;

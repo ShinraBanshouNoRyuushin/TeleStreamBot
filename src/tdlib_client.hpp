@@ -23,6 +23,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <deque>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -281,6 +282,8 @@ struct UploadJob {
     int64_t last_speed_bytes = 0;
     double speed_bps = 0.0;
     double eta_sec = -1.0;
+    bool pre_pipelined = false;
+    std::deque<std::pair<int64_t, int64_t>> speed_samples;
 
     json to_json() const {
         return json{
@@ -300,7 +303,7 @@ struct UploadJob {
             {"progress_pct", progress_pct},
             {"speed_bps", speed_bps},
             {"eta_sec", eta_sec},
-            {"status", status},
+            {"status", (status == "queued" && pre_pipelined && td_file_id > 0) ? std::string("uploading") : status},
             {"td_file_id", td_file_id},
             {"error", error},
             {"created_at", created_at},
@@ -4162,7 +4165,7 @@ public:
         // Pass 3 (v4.38.0 Fix): Rebind td_file_id if TDLib cloned/recreated file_id during sendMessageAlbum or stale remote.id re-upload!
         if (!target && !nlpath.empty() && (is_up_active || uploaded > 0 || completed)) {
             for (auto& j : upload_jobs_) {
-                if (j.status == "uploading" && path_matches_job(j)) {
+                if ((j.status == "uploading" || j.pre_pipelined) && path_matches_job(j)) {
                     rebound_from_fid = j.td_file_id;
                     target = &j;
                     break;
@@ -4188,6 +4191,8 @@ public:
                 target->started_at_ms = now_ms;
                 target->last_speed_ms = now_ms;
                 target->last_speed_bytes = uploaded;
+                target->speed_samples.clear();
+                target->speed_samples.emplace_back(now_ms, uploaded);
                 if (reupload_reset) {
                     target->speed_bps = 0.0;
                     target->eta_sec = 0.0;
@@ -4198,23 +4203,42 @@ public:
             if (uploaded < target->last_speed_bytes) {
                 target->last_speed_ms = now_ms;
                 target->last_speed_bytes = uploaded;
+                target->speed_samples.clear();
+                target->speed_samples.emplace_back(now_ms, uploaded);
                 target->speed_bps = 0.0;
             }
+            // v4.47.0 Bug 5 Fix: Smooth 3.5-second sliding-window + gentle EMA per-item speed & ETA (zero sawtooth jitter!)
+            if (target->speed_samples.empty() || (now_ms - target->speed_samples.back().first) >= 150) {
+                target->speed_samples.emplace_back(now_ms, uploaded);
+            } else {
+                target->speed_samples.back().second = uploaded;
+            }
+            while (target->speed_samples.size() > 2 && (now_ms - target->speed_samples.front().first) > 3500) {
+                target->speed_samples.pop_front();
+            }
             int64_t dt_ms = now_ms - target->last_speed_ms;
-            if (dt_ms >= 350 && uploaded > target->last_speed_bytes) {
-                double inst_bps = 1000.0 * static_cast<double>(uploaded - target->last_speed_bytes) / static_cast<double>(dt_ms);
-                target->speed_bps = (target->speed_bps > 1.0) ? (0.65 * target->speed_bps + 0.35 * inst_bps) : inst_bps;
+            if (dt_ms >= 600 && uploaded > target->last_speed_bytes) {
+                const auto& oldest = target->speed_samples.front();
+                int64_t win_dt = now_ms - oldest.first;
+                int64_t win_db = uploaded - oldest.second;
+                double win_bps = (win_dt >= 400 && win_db > 0)
+                    ? (1000.0 * static_cast<double>(win_db) / static_cast<double>(win_dt))
+                    : (1000.0 * static_cast<double>(uploaded - target->last_speed_bytes) / static_cast<double>(dt_ms));
+                target->speed_bps = (target->speed_bps > 1.0) ? (0.82 * target->speed_bps + 0.18 * win_bps) : win_bps;
                 target->last_speed_ms = now_ms;
                 target->last_speed_bytes = uploaded;
-            } else if (target->speed_bps <= 1.0 && (now_ms - target->started_at_ms) >= 500 && uploaded > 0) {
+            } else if (target->speed_bps <= 1.0 && (now_ms - target->started_at_ms) >= 400 && uploaded > 0) {
                 target->speed_bps = 1000.0 * static_cast<double>(uploaded) / static_cast<double>(now_ms - target->started_at_ms);
+                target->last_speed_ms = now_ms;
+                target->last_speed_bytes = uploaded;
             }
             if (target->total_bytes > 0) {
                 double pct = 100.0 * static_cast<double>(uploaded) / static_cast<double>(target->total_bytes);
                 // Keep at <=99% until updateMessageSendSucceeded confirms Telegram server commit!
                 target->progress_pct = std::clamp(pct, 0.0, 99.0);
                 if (target->speed_bps > 1.0 && target->total_bytes > uploaded) {
-                    target->eta_sec = static_cast<double>(target->total_bytes - uploaded) / target->speed_bps;
+                    double raw_eta = static_cast<double>(target->total_bytes - uploaded) / target->speed_bps;
+                    target->eta_sec = (target->eta_sec > 0.5) ? (0.80 * target->eta_sec + 0.20 * raw_eta) : raw_eta;
                 } else {
                     target->eta_sec = 0.0;
                 }
@@ -4628,7 +4652,13 @@ public:
                 return;
             }
             std::string orig_u8 = fs_path_to_utf8(fp);
-            std::string eff_u8 = create_fresh_upload_hardlink(fp, s.id);
+            std::string eff_u8;
+            // v4.47.0 Cross-Group Pipeline: Reuse already-created hardlink if this item was pre-pipelined during Group K!
+            if (s.pre_pipelined && !s.effective_upload_path.empty() && std::filesystem::exists(utf8_to_fs_path(s.effective_upload_path), ec)) {
+                eff_u8 = s.effective_upload_path;
+            } else {
+                eff_u8 = create_fresh_upload_hardlink(fp, s.id);
+            }
             orig_abs_paths.push_back(orig_u8);
             abs_paths.push_back(eff_u8);
         }
@@ -4729,29 +4759,113 @@ public:
                     return true;
                 };
 
-                // v4.45.0 Bug 3 Fix: Smooth Continuous Sliding Window of N (up to 8) — Zero Idle Slots, Zero Preemption!
-                // Immediately stage up to grp_conc files; the instant ANY 1 file finishes, immediately start the next queued file!
+                // v4.47.0 Upload Engineering:
+                // 1) Cross-Group Pre-Upload Pipelining (default ON): borrow freed slots while Group K finishes to pre-upload Group K+1 (strict FIFO commit!)
+                // 2) Hybrid 4+4 Staggered Mode (default OFF): start base_wave files, launch next base_wave once active files reach >=50% (up to min(8, base_wave*2))
+                const bool use_cross_pipeline = rs_grp.upload_cross_group_pipeline;
+                const bool use_staggered = rs_grp.upload_staggered_hybrid && grp_conc >= 2;
+                const int base_wave = use_staggered ? (grp_conc <= 4 ? grp_conc : std::max(1, grp_conc / 2)) : grp_conc;
+                const int max_win_cap = use_staggered ? std::min(8, base_wave * 2) : grp_conc;
+                int current_allowed_slots = base_wave;
+
                 std::vector<size_t> active_window;
+                std::vector<std::string> cross_pipelined_ids;
                 size_t next_idx = 0;
                 auto t_win0 = std::chrono::steady_clock::now();
 
+                auto start_cross_group_next = [&]() -> bool {
+                    if (!use_cross_pipeline || pre_aborted || pre_failed) return false;
+                    UploadJob next_job;
+                    bool found = false;
+                    {
+                        std::lock_guard<std::mutex> lk(uploads_mu_);
+                        for (auto& j : upload_jobs_) {
+                            if (j.status == "queued" && !j.pre_pipelined && j.td_file_id == 0 &&
+                                !j.group_id.empty() && j.group_id != group_snaps[0].group_id) {
+                                j.pre_pipelined = true;
+                                next_job = j;
+                                found = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!found) return false;
+                    std::error_code ec;
+                    std::filesystem::path fp = utf8_to_fs_path(next_job.local_path);
+                    if (!fp.is_absolute()) fp = std::filesystem::absolute(fp, ec);
+                    if (!std::filesystem::exists(fp, ec) || std::filesystem::file_size(fp, ec) == 0) {
+                        std::lock_guard<std::mutex> lk(uploads_mu_);
+                        for (auto& j : upload_jobs_) if (j.id == next_job.id) { j.pre_pipelined = false; break; }
+                        return false;
+                    }
+                    std::string eff_u8 = create_fresh_upload_hardlink(fp, next_job.id);
+                    std::string ftype = "fileTypeDocument";
+                    if (next_job.send_mode == "media") {
+                        std::string ext = ext_lower_of(next_job.file_name);
+                        ftype = (ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "webp" || ext == "bmp") ? "fileTypePhoto" : "fileTypeVideo";
+                    }
+                    auto pre_res = send_sync(cid, {
+                        {"@type", "preliminaryUploadFile"},
+                        {"file", {{"@type", "inputFileLocal"}, {"path", eff_u8}}},
+                        {"file_type", {{"@type", ftype}}},
+                        {"priority", 32}
+                    }, 15000);
+                    const int pfid = (pre_res && pre_res->value("@type", "") == "file") ? pre_res->value("id", 0) : 0;
+                    if (pfid <= 0) {
+                        cleanup_upload_hardlink(eff_u8, fs_path_to_utf8(fp));
+                        std::lock_guard<std::mutex> lk(uploads_mu_);
+                        for (auto& j : upload_jobs_) if (j.id == next_job.id) { j.pre_pipelined = false; break; }
+                        return false;
+                    }
+                    {
+                        std::lock_guard<std::mutex> lk(uploads_mu_);
+                        for (auto& j : upload_jobs_) {
+                            if (j.id == next_job.id) {
+                                j.effective_upload_path = eff_u8;
+                                j.td_file_id = pfid;
+                                break;
+                            }
+                        }
+                    }
+                    cross_pipelined_ids.push_back(next_job.id);
+                    hub_.io_trace("UPLOAD", "tdlib_cross_group_pipeline", next_job.file_name, next_job.total_bytes,
+                                  {{"borrowed_from_group", group_snaps[0].group_id}, {"target_group", next_job.group_id},
+                                   {"td_file_id", pfid}, {"active_in_group_k", active_window.size()},
+                                   {"cross_pipelined_count", cross_pipelined_ids.size()}});
+                    broadcast_upload_sync(true);
+                    return true;
+                };
+
                 auto refill_window = [&](bool is_initial) {
                     while (!pre_aborted && !pre_failed &&
-                           active_window.size() < static_cast<size_t>(grp_conc) &&
+                           active_window.size() < static_cast<size_t>(current_allowed_slots) &&
                            next_idx < group_snaps.size()) {
                         if (upload_cancel_gen_.load() != my_cancel_gen) { pre_aborted = true; break; }
                         const size_t idx = next_idx++;
                         bool still_queued = false;
+                        bool already_pre_started = false;
+                        bool already_pre_done = false;
                         {
                             std::lock_guard<std::mutex> lk(uploads_mu_);
                             for (const auto& j : upload_jobs_) {
                                 if (j.id == group_snaps[idx].id && j.status == "uploading") {
                                     still_queued = true;
+                                    if (j.td_file_id > 0) {
+                                        already_pre_started = true;
+                                        already_pre_done = (j.total_bytes > 0 && j.uploaded_bytes >= j.total_bytes);
+                                    }
                                     break;
                                 }
                             }
                         }
                         if (!still_queued) continue;
+                        if (already_pre_started) {
+                            if (!already_pre_done) active_window.push_back(idx);
+                            hub_.io_trace("UPLOAD", "tdlib_pipeline_hit", group_snaps[idx].file_name,
+                                          static_cast<int64_t>(already_pre_done ? 1 : 0),
+                                          {{"fifo_idx", idx}, {"already_done", already_pre_done}});
+                            continue;
+                        }
                         if (!start_one_fifo(idx, 32, active_window)) {
                             if (!pre_aborted) pre_failed = true;
                             break;
@@ -4759,7 +4873,13 @@ public:
                         if (!is_initial) {
                             hub_.io_trace("UPLOAD", "tdlib_window_refill", group_snaps[idx].file_name,
                                           static_cast<int64_t>(active_window.size()),
-                                          {{"fifo_idx", idx}, {"active_window", active_window.size()}, {"grp_conc", grp_conc}});
+                                          {{"fifo_idx", idx}, {"active_window", active_window.size()}, {"grp_conc", max_win_cap}});
+                        }
+                    }
+                    // Cross-Group Pre-Upload Pipelining: if Group K has no more unstarted files and has free slots, pre-upload Group K+1!
+                    if (use_cross_pipeline && !pre_aborted && !pre_failed && next_idx >= group_snaps.size()) {
+                        while ((active_window.size() + cross_pipelined_ids.size()) < static_cast<size_t>(max_win_cap)) {
+                            if (!start_cross_group_next()) break;
                         }
                     }
                 };
@@ -4767,13 +4887,16 @@ public:
                 refill_window(true);
                 hub_.io_trace("UPLOAD", "tdlib_batch_staged", group_snaps[0].group_id,
                               static_cast<int64_t>(active_window.size()),
-                              {{"scheduler", "sliding_window"}, {"staged_active", active_window.size()},
-                               {"next_idx", next_idx}, {"total_items", group_snaps.size()}, {"grp_conc", grp_conc}});
+                              {{"scheduler", use_staggered ? "staggered_hybrid" : "sliding_window"},
+                               {"cross_group_pipeline", use_cross_pipeline},
+                               {"staged_active", active_window.size()},
+                               {"next_idx", next_idx}, {"total_items", group_snaps.size()}, {"grp_conc", max_win_cap}});
 
                 while (!pre_aborted && !pre_failed && (!active_window.empty() || next_idx < group_snaps.size())) {
                     if (upload_cancel_gen_.load() != my_cancel_gen) { pre_aborted = true; break; }
-                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    std::this_thread::sleep_for(std::chrono::milliseconds(80));
                     std::vector<size_t> still_active;
+                    double min_active_pct = 100.0;
                     {
                         std::lock_guard<std::mutex> lk(uploads_mu_);
                         for (size_t aidx : active_window) {
@@ -4782,15 +4905,23 @@ public:
                                 if (j.id == aid) {
                                     if (j.status == "uploading" && !(j.progress_pct >= 99.0 && j.uploaded_bytes >= j.total_bytes && j.total_bytes > 0)) {
                                         still_active.push_back(aidx);
+                                        if (j.progress_pct < min_active_pct) min_active_pct = j.progress_pct;
                                     }
                                     break;
                                 }
                             }
                         }
                     }
+                    // Hybrid 4+4 Staggered Mode: once active wave reaches >= 50%, expand window to max_win_cap!
+                    if (use_staggered && current_allowed_slots < max_win_cap && (still_active.empty() || min_active_pct >= 50.0)) {
+                        current_allowed_slots = max_win_cap;
+                        hub_.io_trace("UPLOAD", "tdlib_stagger_wave_open", group_snaps[0].group_id,
+                                      static_cast<int64_t>(current_allowed_slots),
+                                      {{"min_active_pct", min_active_pct}, {"base_wave", base_wave}, {"max_win_cap", max_win_cap}});
+                    }
                     const bool slot_freed = still_active.size() < active_window.size();
                     active_window = std::move(still_active);
-                    if ((slot_freed || active_window.size() < static_cast<size_t>(grp_conc)) && next_idx < group_snaps.size()) {
+                    if (slot_freed || active_window.size() < static_cast<size_t>(current_allowed_slots)) {
                         refill_window(false);
                     }
                 }
@@ -5090,14 +5221,21 @@ public:
 
                 if (single_to_launch.empty() && groups_to_launch.empty()) {
                     if (has_pending_or_retrying || active_upload_slots_.load() > 0) {
-                        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                        std::this_thread::sleep_for(std::chrono::milliseconds(50));
                         continue;
                     }
-                    activate_role_proxy_on_client(browser_client_id(), "general");
+                    // v4.47.0 Bug 3 Fix: Only switch proxy back to "general" if upload and general use DIFFERENT proxies;
+                    // otherwise keep TDLib's warm DC4 upload TCP pool alive so the next upload starts in <100ms!
+                    {
+                        auto r_now = cfg_.get_runtime();
+                        if (r_now.net_iface_upload != r_now.net_iface_general && !r_now.net_iface_general.empty() && r_now.net_iface_general != "auto") {
+                            activate_role_proxy_on_client(browser_client_id(), "general");
+                        }
+                    }
                     upload_worker_running_.store(false);
                     break;
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                std::this_thread::sleep_for(std::chrono::milliseconds(40));
             }
         }).detach();
     }

@@ -76,6 +76,10 @@ struct MockState {
             double m = std::atof(mbps_env);
             if (m > 1.0) uplink_bps = (m * 1000000.0) / 8.0;
         }
+        if (const char* rtt_env = std::getenv("TSB_MOCK_RTT_MS")) {
+            double ms = std::atof(rtt_env);
+            if (ms >= 5.0 && ms <= 2000.0) rtt_sec = ms / 1000.0;
+        }
         if (const char* sp = std::getenv("TSB_MOCK_STATE_PATH")) {
             state_path = sp;
         }
