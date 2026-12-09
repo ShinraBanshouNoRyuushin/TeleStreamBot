@@ -741,7 +741,7 @@ private:
         hub_.inc_streams();
         std::atomic<bool> cancelled{false};
         std::string serr;
-        td_.stream_range(chat_id, msg_id, start, end, cancelled,
+        td_.stream_browser_range(chat_id, msg_id, start, end, cancelled,
                          [&](const char* data, size_t len) -> bool {
                              if (!send_all(fd, data, len)) {
                                  cancelled.store(true);
@@ -1217,6 +1217,20 @@ private:
         }
 
         if (req.path.rfind("/api/channel-browser/thumbnail/", 0) == 0) {
+            auto parts = split_path(req.path);
+            if (parts.size() >= 5) {
+                try {
+                    int64_t ch_id = std::stoll(parts[3]);
+                    int64_t m_id  = std::stoll(parts[4]);
+                    std::string bytes, mime, terr;
+                    if (td_.userbot_download_thumbnail(ch_id, m_id, bytes, mime, terr)) {
+                        send_response(fd, 200, "OK", mime, bytes.data(), bytes.size(),
+                                      {{"Cache-Control", "public, max-age=3600"}}, head_only);
+                        close_socket(fd);
+                        return;
+                    }
+                } catch (...) {}
+            }
             send_json(fd, 404, {{"error", "thumbnail not available"}});
             close_socket(fd);
             return;

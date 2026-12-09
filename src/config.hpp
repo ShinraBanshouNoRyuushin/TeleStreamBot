@@ -16,7 +16,7 @@ namespace tsb {
 
 using json = nlohmann::json;
 
-inline constexpr const char* kVersionString = "4.2.0-cpp-tdlib";
+inline constexpr const char* kVersionString = "4.3.0-cpp-tdlib";
 inline constexpr const char* kRuntimeSettingsFile = "telestreambot.settings.json";
 
 inline std::string trim_copy(std::string s) {
@@ -103,6 +103,17 @@ inline int normalize_chunk_size_kb(int kb) {
     if (kb > 0 && kb <= 256) return 256;
     if (kb > 256 && kb <= 512) return 512;
     return 1024;
+}
+
+// Exact Go TSB normalizeChatID parity: strips leading '-' and '100' prefix
+// so Channel Browser frontend (which checks selectedChatID > 0) always gets positive IDs.
+inline int64_t to_positive_chat_id(int64_t id) {
+    if (id < 0) id = -id;
+    std::string s = std::to_string(id);
+    if (s.rfind("100", 0) == 0 && s.size() > 3) {
+        try { return std::stoll(s.substr(3)); } catch (...) {}
+    }
+    return id;
 }
 
 inline int64_t normalize_log_channel_id(int64_t raw_id) {

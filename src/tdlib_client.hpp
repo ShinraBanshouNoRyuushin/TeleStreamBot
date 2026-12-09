@@ -1091,31 +1091,65 @@ public:
         };
     }
 
+    void register_chat_id_mapping(int64_t td_chat_id) {
+        int64_t pos = to_positive_chat_id(td_chat_id);
+        std::lock_guard<std::mutex> lk(chat_map_mu_);
+        pos_to_td_chat_id_[pos] = td_chat_id;
+    }
+
+    int64_t resolve_td_chat_id(int64_t incoming_id) const {
+        if (incoming_id < 0) return incoming_id;
+        int64_t pos = to_positive_chat_id(incoming_id);
+        {
+            std::lock_guard<std::mutex> lk(chat_map_mu_);
+            auto it = pos_to_td_chat_id_.find(pos);
+            if (it != pos_to_td_chat_id_.end()) return it->second;
+        }
+        return normalize_log_channel_id(pos);
+    }
+
     bool userbot_list_channels(int limit, json& out_channels, std::string& err) {
         int cid = browser_client_id();
         if (cid < 0) { err = "TDLib client not connected"; return false; }
         out_channels = json::array();
+
+        // Ensure TDLib loads chats from Telegram server into main chat list
+        send_sync(cid, {{"@type", "loadChats"}, {"limit", std::clamp(limit, 1, 200)}}, 6000);
+
         auto chats_res = send_sync(cid, {{"@type", "getChats"}, {"limit", std::clamp(limit, 1, 200)}}, 10000);
-        if (!chats_res || !chats_res->contains("chat_ids")) {
-            // Ensure LOG_CHANNEL is at least queried if configured
-            if (cfg_.log_channel_id != 0) {
-                auto ch = send_sync(cid, {{"@type", "getChat"}, {"chat_id", cfg_.log_channel_id}}, 8000);
-                if (ch && ch->value("@type", "") == "chat") {
-                    out_channels.push_back({
-                        {"chat_id", ch->value("id", int64_t{0})},
-                        {"title", ch->value("title", "Log Channel")},
-                        {"username", ""},
-                        {"broadcast", true},
-                        {"megagroup", false}
-                    });
-                }
+        std::vector<int64_t> td_ids;
+        if (chats_res && chats_res->contains("chat_ids")) {
+            for (const auto& id_val : (*chats_res)["chat_ids"]) {
+                td_ids.push_back(id_val.get<int64_t>());
             }
-            return true;
         }
-        for (const auto& id_val : (*chats_res)["chat_ids"]) {
-            int64_t chat_id = id_val.get<int64_t>();
-            if (!is_chat_allowed_for_browser(chat_id)) continue;
-            auto ch = send_sync(cid, {{"@type", "getChat"}, {"chat_id", chat_id}}, 5000);
+        // Also ensure explicitly allowed chats and LOG_CHANNEL are queried even if not in top getChats page
+        auto rs = cfg_.get_runtime();
+        auto add_extra = [&](int64_t raw_id) {
+            if (raw_id == 0) return;
+            int64_t td_id = normalize_log_channel_id(raw_id);
+            if (std::find(td_ids.begin(), td_ids.end(), td_id) == td_ids.end()) {
+                td_ids.push_back(td_id);
+            }
+        };
+        if (!rs.userbot_allowed_chats.empty()) {
+            std::string cur;
+            for (char c : rs.userbot_allowed_chats) {
+                if (c == ',') {
+                    std::string t = trim_copy(cur); cur.clear();
+                    if (!t.empty()) { try { add_extra(std::stoll(t)); } catch (...) {} }
+                } else cur.push_back(c);
+            }
+            std::string t = trim_copy(cur);
+            if (!t.empty()) { try { add_extra(std::stoll(t)); } catch (...) {} }
+        } else if (cfg_.log_channel_id != 0) {
+            add_extra(cfg_.log_channel_id);
+        }
+
+        std::set<int64_t> seen_pos;
+        for (int64_t td_chat_id : td_ids) {
+            if (!is_chat_allowed_for_browser(td_chat_id)) continue;
+            auto ch = send_sync(cid, {{"@type", "getChat"}, {"chat_id", td_chat_id}}, 5000);
             if (!ch || ch->value("@type", "") != "chat") continue;
             bool is_broadcast = false;
             bool is_megagroup = false;
@@ -1126,11 +1160,17 @@ public:
                     bool is_ch = (*ch)["type"].value("is_channel", false);
                     is_broadcast = is_ch;
                     is_megagroup = !is_ch;
+                } else if (rs.userbot_allowed_chats.empty()) {
+                    // When no allow-list is set, focus on channels/supergroups like Go TSB
+                    continue;
                 }
             }
+            int64_t pos_id = to_positive_chat_id(td_chat_id);
+            if (!seen_pos.insert(pos_id).second) continue;
+            register_chat_id_mapping(td_chat_id);
             out_channels.push_back({
-                {"chat_id", chat_id},
-                {"title", ch->value("title", "Chat " + std::to_string(chat_id))},
+                {"chat_id", pos_id},
+                {"title", ch->value("title", "Chat " + std::to_string(pos_id))},
                 {"username", username},
                 {"broadcast", is_broadcast},
                 {"megagroup", is_megagroup}
@@ -1143,77 +1183,108 @@ public:
                             json& out_items, std::string& err) {
         int cid = browser_client_id();
         if (cid < 0) { err = "TDLib client not connected"; return false; }
-        if (!is_chat_allowed_for_browser(chat_id)) { err = "chat_id is not in USERBOT_ALLOWED_CHATS"; return false; }
+        int64_t td_chat_id = resolve_td_chat_id(chat_id);
+        int64_t pos_id = to_positive_chat_id(td_chat_id);
+        if (!is_chat_allowed_for_browser(td_chat_id)) { err = "chat_id is not in USERBOT_ALLOWED_CHATS"; return false; }
         limit = std::clamp(limit, 1, 100);
-        int64_t td_from_msg = offset_id > 0 ? (offset_id << 20) : 0;
 
-        json req;
-        if (!query.empty()) {
-            req = {
-                {"@type", "searchChatMessages"},
-                {"chat_id", chat_id},
-                {"query", query},
-                {"from_message_id", td_from_msg},
-                {"offset", 0},
-                {"limit", limit}
-            };
-        } else {
-            req = {
-                {"@type", "getChatHistory"},
-                {"chat_id", chat_id},
-                {"from_message_id", td_from_msg},
-                {"offset", 0},
-                {"limit", limit},
-                {"only_local", false}
-            };
-        }
-        auto res = send_sync(cid, req, 12000);
-        if (!res || !res->contains("messages")) {
-            err = res ? res->value("message", "failed to fetch chat history") : "getChatHistory timed out";
-            return false;
-        }
+        // Ensure chat is known to TDLib before history fetch
+        send_sync(cid, {{"@type", "getChat"}, {"chat_id", td_chat_id}}, 5000);
+
         out_items = json::array();
-        for (const auto& m : (*res)["messages"]) {
-            if (!m.is_object()) continue;
-            int64_t td_mid = m.value("id", int64_t{0});
-            int64_t msg_id = td_mid >> 20;
-            int date_unix = m.value("date", 0);
-            std::string text;
-            if (m.contains("content") && m["content"].is_object()) {
-                const auto& c = m["content"];
-                if (c.contains("text") && c["text"].is_object()) text = c["text"].value("text", "");
-                else if (c.contains("caption") && c["caption"].is_object()) text = c["caption"].value("text", "");
+        std::set<int64_t> seen_msg_ids;
+        int64_t cur_from_msg = offset_id > 0 ? (offset_id << 20) : 0;
+
+        // TDLib getChatHistory may return 0 or 1 cached message on the first call;
+        // loop advancing from_message_id until we gather `limit` items or reach the end.
+        for (int page = 0; page < 8 && static_cast<int>(out_items.size()) < limit; ++page) {
+            int want = std::max(20, limit - static_cast<int>(out_items.size()));
+            json req;
+            if (!query.empty()) {
+                req = {
+                    {"@type", "searchChatMessages"},
+                    {"chat_id", td_chat_id},
+                    {"query", query},
+                    {"from_message_id", cur_from_msg},
+                    {"offset", 0},
+                    {"limit", want}
+                };
+            } else {
+                req = {
+                    {"@type", "getChatHistory"},
+                    {"chat_id", td_chat_id},
+                    {"from_message_id", cur_from_msg},
+                    {"offset", 0},
+                    {"limit", want},
+                    {"only_local", false}
+                };
             }
-            std::string ferr;
-            auto fi = extract_file_info(m, ferr);
-            json item = {
-                {"message_id", msg_id},
-                {"chat_id", chat_id},
-                {"date_unix", date_unix},
-                {"text", text},
-                {"has_media", fi.has_value()}
-            };
-            if (fi) {
-                item["file_name"] = fi->file_name;
-                item["mime_type"] = fi->mime_type;
-                item["file_size"] = fi->file_size;
-                item["stream_url"] = "/api/channel-browser/stream/" + std::to_string(chat_id) + "/" + std::to_string(msg_id) + "/" + fi->file_name;
-                item["download_url"] = "/api/channel-browser/download/" + std::to_string(chat_id) + "/" + std::to_string(msg_id) + "/" + fi->file_name;
-                item["thumbnail_url"] = "/api/channel-browser/thumbnail/" + std::to_string(chat_id) + "/" + std::to_string(msg_id);
+            auto res = send_sync(cid, req, 12000);
+            if (!res || !res->contains("messages")) {
+                if (out_items.empty()) {
+                    err = res ? res->value("message", "failed to fetch chat history") : "getChatHistory timed out";
+                    return false;
+                }
+                break;
             }
-            out_items.push_back(std::move(item));
+            const auto& msgs = (*res)["messages"];
+            if (!msgs.is_array() || msgs.empty()) break;
+
+            int64_t oldest_td_mid = cur_from_msg;
+            bool advanced = false;
+            for (const auto& m : msgs) {
+                if (!m.is_object()) continue;
+                int64_t td_mid = m.value("id", int64_t{0});
+                if (td_mid <= 0) continue;
+                if (oldest_td_mid == 0 || td_mid < oldest_td_mid) {
+                    oldest_td_mid = td_mid;
+                    advanced = true;
+                }
+                int64_t msg_id = td_mid >> 20;
+                if (!seen_msg_ids.insert(msg_id).second) continue;
+
+                int date_unix = m.value("date", 0);
+                std::string text;
+                if (m.contains("content") && m["content"].is_object()) {
+                    const auto& c = m["content"];
+                    if (c.contains("text") && c["text"].is_object()) text = c["text"].value("text", "");
+                    else if (c.contains("caption") && c["caption"].is_object()) text = c["caption"].value("text", "");
+                }
+                std::string ferr;
+                auto fi = extract_file_info(m, ferr);
+                json item = {
+                    {"message_id", msg_id},
+                    {"chat_id", pos_id},
+                    {"date_unix", date_unix},
+                    {"text", text},
+                    {"has_media", fi.has_value()}
+                };
+                if (fi) {
+                    item["file_name"] = fi->file_name;
+                    item["mime_type"] = fi->mime_type;
+                    item["file_size"] = fi->file_size;
+                    item["stream_url"] = "/api/channel-browser/stream/" + std::to_string(pos_id) + "/" + std::to_string(msg_id) + "/" + fi->file_name;
+                    item["download_url"] = "/api/channel-browser/download/" + std::to_string(pos_id) + "/" + std::to_string(msg_id) + "/" + fi->file_name;
+                    item["thumbnail_url"] = "/api/channel-browser/thumbnail/" + std::to_string(pos_id) + "/" + std::to_string(msg_id);
+                }
+                out_items.push_back(std::move(item));
+                if (static_cast<int>(out_items.size()) >= limit) break;
+            }
+            if (!advanced || oldest_td_mid == cur_from_msg) break;
+            cur_from_msg = oldest_td_mid;
         }
         return true;
     }
 
     bool userbot_send_message(int64_t chat_id, const std::string& text, int64_t reply_to, std::string& err) {
         if (!cfg_.userbot_mutate) { err = "mutations disabled (set USERBOT_ENABLE_MUTATIONS=true)"; return false; }
-        int cid = primary_client_id();
+        int cid = browser_client_id();
         if (cid < 0) { err = "TDLib client not connected"; return false; }
-        if (!is_chat_allowed_for_browser(chat_id)) { err = "chat_id not allowed"; return false; }
+        int64_t td_chat_id = resolve_td_chat_id(chat_id);
+        if (!is_chat_allowed_for_browser(td_chat_id)) { err = "chat_id not allowed"; return false; }
         json req = {
             {"@type", "sendMessage"},
-            {"chat_id", chat_id},
+            {"chat_id", td_chat_id},
             {"input_message_content", {
                 {"@type", "inputMessageText"},
                 {"text", {{"@type", "formattedText"}, {"text", text}}}
@@ -1234,9 +1305,10 @@ public:
         if (!cfg_.userbot_mutate) { err = "mutations disabled (set USERBOT_ENABLE_MUTATIONS=true)"; return false; }
         int cid = browser_client_id();
         if (cid < 0) { err = "TDLib client not connected"; return false; }
+        int64_t td_chat_id = resolve_td_chat_id(chat_id);
         json req = {
             {"@type", "editMessageText"},
-            {"chat_id", chat_id},
+            {"chat_id", td_chat_id},
             {"message_id", msg_id << 20},
             {"input_message_content", {
                 {"@type", "inputMessageText"},
@@ -1255,9 +1327,10 @@ public:
         if (!cfg_.userbot_mutate) { err = "mutations disabled (set USERBOT_ENABLE_MUTATIONS=true)"; return false; }
         int cid = browser_client_id();
         if (cid < 0) { err = "TDLib client not connected"; return false; }
+        int64_t td_chat_id = resolve_td_chat_id(chat_id);
         json req = {
             {"@type", "deleteMessages"},
-            {"chat_id", chat_id},
+            {"chat_id", td_chat_id},
             {"message_ids", json::array({msg_id << 20})},
             {"revoke", true}
         };
@@ -1272,10 +1345,11 @@ public:
     std::optional<FileInfo> get_chat_message_file_info(int64_t chat_id, int64_t message_id, std::string& err) {
         int cid = browser_client_id();
         if (cid < 0) { err = "TDLib client not connected"; return std::nullopt; }
+        int64_t td_chat_id = resolve_td_chat_id(chat_id);
         int64_t td_msg_id = message_id << 20;
         auto res = send_sync(cid, {
             {"@type", "getMessage"},
-            {"chat_id", chat_id},
+            {"chat_id", td_chat_id},
             {"message_id", td_msg_id}
         }, 10000);
         if (!res || res->value("@type", "") != "message") {
@@ -1283,6 +1357,128 @@ public:
             return std::nullopt;
         }
         return extract_file_info(*res, err);
+    }
+
+    bool userbot_download_thumbnail(int64_t chat_id, int64_t message_id,
+                                    std::string& out_bytes, std::string& out_mime, std::string& err) {
+        int cid = browser_client_id();
+        if (cid < 0) { err = "TDLib client not connected"; return false; }
+        int64_t td_chat_id = resolve_td_chat_id(chat_id);
+        auto msg = send_sync(cid, {
+            {"@type", "getMessage"},
+            {"chat_id", td_chat_id},
+            {"message_id", message_id << 20}
+        }, 8000);
+        if (!msg || msg->value("@type", "") != "message" || !msg->contains("content")) {
+            err = "message not found";
+            return false;
+        }
+        const auto& c = (*msg)["content"];
+        std::string ct = c.value("@type", "");
+        int thumb_file_id = 0;
+        out_mime = "image/jpeg";
+        auto pick_thumb = [&](const json& obj) {
+            if (obj.contains("thumbnail") && obj["thumbnail"].is_object() &&
+                obj["thumbnail"].contains("file") && obj["thumbnail"]["file"].is_object()) {
+                thumb_file_id = obj["thumbnail"]["file"].value("id", 0);
+            }
+        };
+        if (ct == "messageVideo" && c.contains("video")) pick_thumb(c["video"]);
+        else if (ct == "messageDocument" && c.contains("document")) pick_thumb(c["document"]);
+        else if (ct == "messageAnimation" && c.contains("animation")) pick_thumb(c["animation"]);
+        else if (ct == "messagePhoto" && c.contains("photo") && c["photo"].contains("sizes")) {
+            const auto& sz = c["photo"]["sizes"];
+            if (sz.is_array() && !sz.empty()) {
+                const auto& mid = sz[sz.size() / 2];
+                if (mid.contains("photo") && mid["photo"].is_object()) {
+                    thumb_file_id = mid["photo"].value("id", 0);
+                }
+            }
+        }
+        if (thumb_file_id <= 0) { err = "no thumbnail"; return false; }
+        auto dl = send_sync(cid, {
+            {"@type", "downloadFile"},
+            {"file_id", thumb_file_id},
+            {"priority", 16},
+            {"offset", 0},
+            {"limit", 0},
+            {"synchronous", true}
+        }, 8000);
+        if (!dl || !dl->contains("local")) { err = "thumbnail download failed"; return false; }
+        std::string lpath = (*dl)["local"].value("path", "");
+        if (lpath.empty()) { err = "thumbnail path empty"; return false; }
+        std::ifstream ifs(lpath, std::ios::binary);
+        if (!ifs) { err = "cannot read thumbnail file"; return false; }
+        out_bytes.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        return !out_bytes.empty();
+    }
+
+    bool stream_browser_range(int64_t chat_id, int64_t message_id, int64_t start, int64_t end,
+                              const std::atomic<bool>& cancelled,
+                              const std::function<bool(const char*, size_t)>& sink,
+                              std::string& err) {
+        int cid = browser_client_id();
+        if (cid < 0) { err = "TDLib client not connected"; return false; }
+        auto fi = get_chat_message_file_info(chat_id, message_id, err);
+        if (!fi || fi->td_file_id <= 0) return false;
+
+        auto rs = cfg_.get_runtime();
+        int64_t chunk_sz = static_cast<int64_t>(normalize_chunk_size_kb(rs.stream_chunk_size_kb)) * 1024;
+        int64_t pos = start;
+        while (pos <= end && !cancelled.load(std::memory_order_relaxed)) {
+            int64_t lim = std::min(chunk_sz, (end - pos) + 1);
+            bool ok = false;
+            for (int attempt = 0; attempt < 3 && !cancelled.load(std::memory_order_relaxed); ++attempt) {
+                auto dl = send_sync(cid, {
+                    {"@type", "downloadFile"},
+                    {"file_id", fi->td_file_id},
+                    {"priority", 32},
+                    {"offset", pos},
+                    {"limit", lim},
+                    {"synchronous", true}
+                }, 15000, &cancelled);
+                if (dl && dl->value("@type", "") == "file") {
+                    auto rd = send_sync(cid, {
+                        {"@type", "readFilePart"},
+                        {"file_id", fi->td_file_id},
+                        {"offset", pos},
+                        {"count", lim}
+                    }, 8000, &cancelled);
+                    if (rd && rd->value("@type", "") == "data" && rd->contains("data")) {
+                        std::string raw = base64_decode(rd->value("data", ""));
+                        if (!raw.empty()) {
+                            if (!sink(raw.data(), raw.size())) return false;
+                            pos += static_cast<int64_t>(raw.size());
+                            ok = true;
+                            break;
+                        }
+                    }
+                    std::string lpath = (*dl)["local"].value("path", "");
+                    if (!lpath.empty()) {
+                        std::ifstream f(lpath, std::ios::binary);
+                        if (f) {
+                            f.seekg(pos);
+                            std::string buf(static_cast<size_t>(lim), '\0');
+                            f.read(buf.data(), lim);
+                            auto got = f.gcount();
+                            if (got > 0) {
+                                if (!sink(buf.data(), static_cast<size_t>(got))) return false;
+                                pos += got;
+                                ok = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (rs.stream_adaptive_fallback && chunk_sz > 256 * 1024) {
+                    chunk_sz = (chunk_sz > 512 * 1024) ? (512 * 1024) : (256 * 1024);
+                    lim = std::min(chunk_sz, (end - pos) + 1);
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(200 * (attempt + 1)));
+            }
+            if (!ok) { err = "browser stream chunk failed"; return false; }
+        }
+        return true;
     }
 
     bool resolve_public_chat(const std::string& username, int64_t& out_chat_id, std::string& out_title, std::string& err) {
@@ -1697,6 +1893,9 @@ private:
     int64_t userbot_self_id_ = 0;
     std::string userbot_password_hint_;
     std::string userbot_auth_error_;
+
+    mutable std::mutex chat_map_mu_;
+    std::unordered_map<int64_t, int64_t> pos_to_td_chat_id_;
 };
 
 } // namespace tsb
