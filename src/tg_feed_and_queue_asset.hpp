@@ -1827,6 +1827,12 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       else if (lbl === 'text-only') { showText = cb.checked; foundAny = true; }
       else if (lbl === 'other') { showOther = cb.checked; foundAny = true; }
     }
+    if (window.__tsbItemTypeFilter) {
+      const m = window.__tsbItemTypeFilter;
+      if (m === 'media') return { showMedia: true, showText: false, showOther: false };
+      if (m === 'text') return { showMedia: false, showText: true, showOther: false };
+      return { showMedia: true, showText: true, showOther: true };
+    }
     if (!foundAny) return { showMedia: true, showText: true, showOther: true };
     return { showMedia, showText, showOther };
   }
@@ -1898,11 +1904,22 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     const caseSens = isCaseSensitiveActive();
 
     updateFilterButtonLabel();
+    if (typeof window.__tsbSyncBox3FilterCounts === 'function') {
+      try { window.__tsbSyncBox3FilterCounts(sourceItems); } catch (_) {}
+    }
+    const mediaSub = window.__tsbItemMediaSubFilter || 'all';
     let list = sourceItems.filter(it => {
       const bucket = classifyFilterBucket(it);
       if (bucket === 'media' && !showMedia) return false;
       if (bucket === 'text' && !showText) return false;
       if (bucket === 'other' && !showOther) return false;
+      if (bucket === 'media' && showMedia && !showText && mediaSub !== 'all') {
+        const kind = classifyItemType(it).toLowerCase();
+        if (mediaSub === 'video' && kind !== 'video') return false;
+        if (mediaSub === 'photo' && kind !== 'image') return false;
+        if (mediaSub === 'document' && kind !== 'document') return false;
+        if (mediaSub === 'audio' && kind !== 'audio') return false;
+      }
       if (terms.length > 0) {
         const hay = `${it.text || ''} ${it.file_name || ''} #${it.message_id}`;
         const hCmp = caseSens ? hay : hay.toLowerCase();
@@ -2168,70 +2185,195 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     }
   }
 
+  // v4.30.0 Item 5: 100% 1:1 Telegram Desktop Drag-to-Select (tdesktop history_view_list_widget.cpp)
   function installMarqueeDrag(feed) {
     if (feed.dataset.tsbMarqueeBound) return;
     feed.dataset.tsbMarqueeBound = '1';
-    let dragging = false, startX = 0, startY = 0, box = null, baseSelection = [], ctrlDrag = false;
+
+    const START_DRAG_DIST = 6; // QApplication::startDragDistance()
+    let active = false;
+    let dragging = false;
+    let pressClientX = 0, pressClientY = 0;
+    let lastClientX = 0, lastClientY = 0;
+    let pressIdx = -1;
+    let pressMsgId = 0;
+    let startedInText = false;
+    let startedTextEl = null;
+    let baseSelection = [];
+    let baseSelectedSet = new Set();
+    let dragSelectAction = null; // 'selecting' | 'deselecting' | null
+    let dragSelectDirectionUp = false;
+    let autoScrollRaf = 0;
+
+    function getRows() {
+      return Array.from(feed.querySelectorAll('.tg-msg-row[data-message-id]'));
+    }
+
+    function rowIndexAtClientY(rows, clientY) {
+      if (!rows.length) return -1;
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i].getBoundingClientRect();
+        if (clientY >= r.top && clientY <= r.bottom) return i;
+      }
+      // If pointer is in gap between rows or above/below feed, clamp to nearest row
+      const firstR = rows[0].getBoundingClientRect();
+      if (clientY < firstR.top) return 0;
+      const lastR = rows[rows.length - 1].getBoundingClientRect();
+      if (clientY > lastR.bottom) return rows.length - 1;
+      let best = 0, bestDist = Infinity;
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i].getBoundingClientRect();
+        const mid = (r.top + r.bottom) * 0.5;
+        const d = Math.abs(clientY - mid);
+        if (d < bestDist) { bestDist = d; best = i; }
+      }
+      return best;
+    }
+
+    function updateTelegramDragSelection(clientY) {
+      const rows = getRows();
+      if (!rows.length) return;
+      // Re-resolve pressIdx in case DOM updated
+      let pIdx = pressIdx;
+      if (pressMsgId) {
+        const found = rows.findIndex(r => Number(r.dataset.messageId) === pressMsgId);
+        if (found >= 0) pIdx = found;
+      }
+      if (pIdx < 0 || pIdx >= rows.length) return;
+
+      const oIdx = rowIndexAtClientY(rows, clientY);
+      if (oIdx < 0) return;
+
+      const selectingUp = (oIdx < pIdx);
+      if (selectingUp !== dragSelectDirectionUp) {
+        dragSelectDirectionUp = selectingUp;
+        dragSelectAction = null;
+      }
+
+      const fromIdx = selectingUp ? oIdx : pIdx;
+      const tillIdx = selectingUp ? pIdx : oIdx;
+
+      // ensureDragSelectAction (1:1 tdesktop L5252): anchor item determines Selecting vs Deselecting
+      if (!dragSelectAction) {
+        const anchorRow = rows[pIdx];
+        const anchorId = Number(anchorRow?.dataset.messageId || 0);
+        dragSelectAction = baseSelectedSet.has(anchorId) ? 'deselecting' : 'selecting';
+      }
+
+      const dragIds = [];
+      for (let i = fromIdx; i <= tillIdx; i++) {
+        const mid = Number(rows[i].dataset.messageId || 0);
+        if (mid) dragIds.push(mid);
+      }
+      if (selectingUp) dragIds.reverse();
+      const dragSet = new Set(dragIds);
+
+      let nextOrdered;
+      if (dragSelectAction === 'selecting') {
+        nextOrdered = baseSelection.slice();
+        const seen = new Set(nextOrdered);
+        for (const id of dragIds) {
+          if (!seen.has(id)) { nextOrdered.push(id); seen.add(id); }
+        }
+      } else {
+        nextOrdered = baseSelection.filter(id => !dragSet.has(id));
+      }
+
+      selState.orderedIds = nextOrdered;
+      if (dragIds.length) {
+        selState.anchorId = pressMsgId || dragIds[0];
+        selState.focusId = dragIds[dragIds.length - 1];
+      }
+      syncSelectionUI();
+    }
+
+    function runAutoScroll() {
+      if (!active || !dragging) { autoScrollRaf = 0; return; }
+      const rect = feed.getBoundingClientRect();
+      const edge = 56;
+      let delta = 0;
+      if (lastClientY < rect.top + edge) {
+        delta = -Math.max(4, Math.round(((rect.top + edge) - lastClientY) * 0.42));
+      } else if (lastClientY > rect.bottom - edge) {
+        delta = Math.max(4, Math.round((lastClientY - (rect.bottom - edge)) * 0.42));
+      }
+      if (delta !== 0) {
+        const before = feed.scrollTop;
+        feed.scrollTop += delta;
+        if (feed.scrollTop !== before) {
+          updateTelegramDragSelection(lastClientY);
+        }
+      }
+      autoScrollRaf = requestAnimationFrame(runAutoScroll);
+    }
 
     feed.addEventListener('mousedown', (e) => {
       if (e.button !== 0) return;
-      if (e.target.closest('button, a, input, .tg-hashtag, .tg-mention, .tg-play-ov')) return;
-      const rect = feed.getBoundingClientRect();
-      startX = e.clientX - rect.left + feed.scrollLeft;
-      startY = e.clientY - rect.top + feed.scrollTop;
-      ctrlDrag = e.ctrlKey || e.metaKey;
-      baseSelection = ctrlDrag ? selState.orderedIds.slice() : [];
+      if (e.target.closest('button, a, input, textarea, select, .tg-hashtag, .tg-mention, .tg-play-ov, .tg-act-btn, .tsb-ctx-btn')) return;
+
+      const rows = getRows();
+      if (!rows.length) return;
+
+      const hitRow = e.target.closest('.tg-msg-row[data-message-id]');
+      pressIdx = hitRow ? rows.indexOf(hitRow) : rowIndexAtClientY(rows, e.clientY);
+      if (pressIdx < 0) return;
+      pressMsgId = Number(rows[pressIdx].dataset.messageId || 0);
+      pressClientX = e.clientX;
+      pressClientY = e.clientY;
+      lastClientX = e.clientX;
+      lastClientY = e.clientY;
+      startedTextEl = e.target.closest('.tg-msg-text, .tg-caption, .tg-file-name');
+      startedInText = !!startedTextEl && selState.orderedIds.length === 0;
+      baseSelection = selState.orderedIds.slice();
+      baseSelectedSet = new Set(baseSelection);
+      dragSelectAction = null;
+      dragSelectDirectionUp = false;
+      active = true;
       dragging = false;
 
       const onMove = (mv) => {
-        const curX = mv.clientX - rect.left + feed.scrollLeft;
-        const curY = mv.clientY - rect.top + feed.scrollTop;
-        if (!dragging && Math.hypot(curX - startX, curY - startY) < 6) return;
+        if (!active) return;
+        lastClientX = mv.clientX;
+        lastClientY = mv.clientY;
+        const dx = mv.clientX - pressClientX;
+        const dy = mv.clientY - pressClientY;
+        const dist = Math.hypot(dx, dy);
         if (!dragging) {
+          if (dist < START_DRAG_DIST) return;
+          // If started inside text while no items selected, preserve normal horizontal text selection
+          // UNTIL pointer leaves the text element or moves clearly into another message row!
+          if (startedInText && startedTextEl) {
+            const curRowIdx = rowIndexAtClientY(getRows(), mv.clientY);
+            const tr = startedTextEl.getBoundingClientRect();
+            const stillInsideText = (mv.clientX >= tr.left - 8 && mv.clientX <= tr.right + 8 && mv.clientY >= tr.top - 6 && mv.clientY <= tr.bottom + 6);
+            if (curRowIdx === pressIdx && stillInsideText && Math.abs(dx) >= Math.abs(dy)) {
+              return; // Let user highlight text normally
+            }
+          }
           dragging = true;
-          box = document.createElement('div');
-          box.className = 'tg-marquee-box';
-          feed.appendChild(box);
+          document.body.classList.add('tsb-drag-selecting');
+          try { window.getSelection()?.removeAllRanges(); } catch (_) {}
+          if (!autoScrollRaf) autoScrollRaf = requestAnimationFrame(runAutoScroll);
         }
-        const x1 = Math.min(startX, curX), y1 = Math.min(startY, curY);
-        const w = Math.abs(curX - startX), h = Math.abs(curY - startY);
-        box.style.left = x1 + 'px'; box.style.top = y1 + 'px';
-        box.style.width = w + 'px'; box.style.height = h + 'px';
-
-        const rows = Array.from(feed.querySelectorAll('.tg-msg-row'));
-        const hits = [];
-        for (const r of rows) {
-          const rTop = r.offsetTop, rBot = rTop + r.offsetHeight;
-          const rLeft = r.offsetLeft, rRight = rLeft + r.offsetWidth;
-          if (rBot >= y1 && rTop <= y1 + h && rRight >= x1 && rLeft <= x1 + w) {
-            hits.push(Number(r.dataset.messageId));
-          }
-        }
-        if (curY < startY) hits.reverse();
-        if (ctrlDrag) {
-          const out = baseSelection.slice();
-          const set = new Set(out);
-          for (const id of hits) {
-            if (set.has(id)) { out.splice(out.indexOf(id), 1); set.delete(id); }
-            else { out.push(id); set.add(id); }
-          }
-          selState.orderedIds = out;
-        } else {
-          selState.orderedIds = hits;
-        }
-        if (hits.length) { selState.anchorId = hits[0]; selState.focusId = hits[hits.length - 1]; }
-        syncSelectionUI();
+        mv.preventDefault();
+        updateTelegramDragSelection(mv.clientY);
       };
 
       const onUp = () => {
         window.removeEventListener('mousemove', onMove);
         window.removeEventListener('mouseup', onUp);
-        if (box) { box.remove(); box = null; }
-        if (dragging) {
+        if (autoScrollRaf) { cancelAnimationFrame(autoScrollRaf); autoScrollRaf = 0; }
+        document.body.classList.remove('tsb-drag-selecting');
+        const wasDragging = dragging;
+        active = false;
+        dragging = false;
+        dragSelectAction = null;
+        if (wasDragging) {
           feed.dataset.tsbSuppressClick = '1';
-          setTimeout(() => { delete feed.dataset.tsbSuppressClick; }, 60);
+          setTimeout(() => { delete feed.dataset.tsbSuppressClick; }, 80);
         }
       };
+
       window.addEventListener('mousemove', onMove);
       window.addEventListener('mouseup', onUp);
     });
@@ -2912,9 +3054,42 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       return `<div class="tsb-uq-actions">${parts.join('')}</div>`;
     };
 
+    const fmtSpeed = (bps) => {
+      const v = Number(bps || 0);
+      if (v <= 0) return '';
+      if (v >= 1048576) return `${(v / 1048576).toFixed(2)} MB/s`;
+      if (v >= 1024) return `${(v / 1024).toFixed(1)} KB/s`;
+      return `${Math.round(v)} B/s`;
+    };
+    const fmtEta = (sec) => {
+      const s = Math.round(Number(sec));
+      if (!Number.isFinite(s) || s < 0) return '';
+      if (s === 0) return 'ETA <1s';
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const r = s % 60;
+      if (h > 0) return `ETA ${h}h ${m}m ${r}s`;
+      if (m > 0) return `ETA ${m}m ${r}s`;
+      return `ETA ${r}s`;
+    };
+    const buildMetaText = (j) => {
+      const pct = Math.round(Number(j.progress_pct || 0));
+      const parts = [`${pct}%`, `${fmtBytes(j.uploaded_bytes)} / ${fmtBytes(j.total_bytes)}`];
+      if (j.status === 'uploading') {
+        const sp = fmtSpeed(j.speed_bps);
+        const eta = fmtEta(j.eta_sec);
+        if (sp) parts.push(sp);
+        if (eta) parts.push(eta);
+      } else if (j.status === 'retrying' && j.retry_count) {
+        parts.push(`Retry #${j.retry_count}`);
+      }
+      if (j.error) parts.push(j.error);
+      return parts.join(' • ');
+    };
+
     const existingIds = Array.from(listEl.querySelectorAll('.tsb-uq-item')).map(el => el.getAttribute('data-job-id')).join('|');
     const nextIds = jobs.map(j => String(j.id)).join('|');
-    if (existingIds === nextIds && nextIds.length > 0) {
+    if (existingIds === nextIds && nextIds.length > 0 && listEl.querySelector('.tsb-uq-group')) {
       // In-place update so buttons are NEVER detached/destroyed mid-click during progress ticks!
       jobs.forEach(j => {
         const row = Array.from(listEl.querySelectorAll('.tsb-uq-item')).find(el => el.getAttribute('data-job-id') === String(j.id));
@@ -2924,7 +3099,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         const fill = row.querySelector('.tsb-up-bar-fill');
         if (fill) { fill.className = 'tsb-up-bar-fill ' + j.status; fill.style.width = `${Math.min(100, pct)}%`; }
         const metaSpans = row.querySelectorAll('.tsb-uq-meta > span');
-        if (metaSpans[0]) metaSpans[0].textContent = `${fmtBytes(j.uploaded_bytes)} / ${fmtBytes(j.total_bytes)} (${pct}%)${j.error ? ' • ' + j.error : ''}`;
+        if (metaSpans[0]) metaSpans[0].textContent = buildMetaText(j);
         if (metaSpans[1]) { metaSpans[1].className = 'tsb-uq-badge ' + j.status; metaSpans[1].textContent = j.status; }
         if (prevSt !== String(j.status)) {
           row.setAttribute('data-job-status', String(j.status));
@@ -2935,34 +3110,60 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       return;
     }
 
-    listEl.innerHTML = jobs.map(j => {
-      const pct = Math.round(Number(j.progress_pct || 0));
-      const isOk = j.status === 'completed';
-      const isFail = (j.status === 'failed' || j.status === 'cancelled');
-      const thumbImg = j.thumbnail_url ? `<img src="${escHtml(j.thumbnail_url)}" alt="" />` : '<span>🎬</span>';
-      const ovHtml = isOk
-        ? '<div class="tsb-uq-thumb-ov ok" title="Upload succeeded"><span>✓</span></div>'
-        : (isFail ? '<div class="tsb-uq-thumb-ov fail" title="Upload failed"><span>✕</span></div>' : '');
-      const grpBadge = (j.group_id && Number(j.group_total || 0) >= 2)
-        ? `<span class="tsb-uq-grp-badge" title="Telegram Album Group ${escHtml(j.group_id)}">Group ${Number(j.group_index || 0) + 1}/${Number(j.group_total)}</span>`
-        : '';
-      return `
-        <div class="tsb-uq-item" data-job-id="${escHtml(j.id)}" data-job-status="${escHtml(j.status)}">
-          <div class="tsb-uq-thumb">${thumbImg}${ovHtml}</div>
-          <div class="tsb-uq-content">
-            <div class="tsb-uq-item-top">
-              <div style="min-width:0;flex:1;">
-                <div><span class="tsb-uq-seq">#${j.seq}</span>${grpBadge}<span class="tsb-uq-caption">${escHtml(j.caption || '(No message caption)')}</span></div>
-                <div class="tsb-uq-fname">${escHtml(j.file_name)}</div>
+    // Group jobs chronologically by group_id (or standalone fallback key)
+    const groups = [];
+    const groupMap = new Map();
+    jobs.forEach((j, idx) => {
+      const gKey = (j.group_id && String(j.group_id).trim()) ? String(j.group_id) : ('single_' + String(j.id || idx));
+      if (!groupMap.has(gKey)) {
+        const grp = { key: gKey, replyToId: Number(j.reply_to_message_id || 0), replyCaption: String(j.reply_to_caption || '').trim(), items: [] };
+        groupMap.set(gKey, grp);
+        groups.push(grp);
+      }
+      const grp = groupMap.get(gKey);
+      if (!grp.replyCaption && j.reply_to_caption) grp.replyCaption = String(j.reply_to_caption).trim();
+      if (!grp.replyToId && j.reply_to_message_id) grp.replyToId = Number(j.reply_to_message_id);
+      grp.items.push(j);
+    });
+
+    listEl.innerHTML = groups.map((grp, gIdx) => {
+      const gNum = gIdx + 1;
+      const hasReply = grp.replyToId > 0 && grp.replyCaption.length > 0;
+      const grpTitle = hasReply
+        ? `Group ${gNum}: <span class="tsb-uq-grp-reply">${escHtml(grp.replyCaption)}</span>`
+        : `Group ${gNum}`;
+      const doneInGrp = grp.items.filter(x => x.status === 'completed').length;
+      const itemsHtml = grp.items.map((j, itemIdx) => {
+        const pct = Math.round(Number(j.progress_pct || 0));
+        return `
+          <div class="tsb-uq-item tsb-uq-tree-item" data-job-id="${escHtml(j.id)}" data-job-status="${escHtml(j.status)}">
+            <div class="tsb-uq-content" style="width:100%;">
+              <div class="tsb-uq-item-top">
+                <div class="tsb-uq-tree-name">
+                  <span class="tsb-uq-item-idx">Item ${itemIdx + 1}:</span>
+                  <span class="tsb-uq-fname-full" title="${escHtml(j.file_name)}">${escHtml(j.file_name)}</span>
+                </div>
+                ${buildActionsHtml(j)}
               </div>
-              ${buildActionsHtml(j)}
-            </div>
-            <div class="tsb-up-bar-wrap"><div class="tsb-up-bar-fill ${escHtml(j.status)}" style="width:${Math.min(100, pct)}%;"></div></div>
-            <div class="tsb-uq-meta">
-              <span>${fmtBytes(j.uploaded_bytes)} / ${fmtBytes(j.total_bytes)} (${pct}%)${j.error ? ' • ' + escHtml(j.error) : ''}</span>
-              <span class="tsb-uq-badge ${escHtml(j.status)}">${escHtml(j.status)}</span>
+              <div class="tsb-uq-tree-sub">
+                <div class="tsb-up-bar-wrap"><div class="tsb-up-bar-fill ${escHtml(j.status)}" style="width:${Math.min(100, pct)}%;"></div></div>
+                <div class="tsb-uq-meta">
+                  <span>${escHtml(buildMetaText(j))}</span>
+                  <span class="tsb-uq-badge ${escHtml(j.status)}">${escHtml(j.status)}</span>
+                </div>
+              </div>
             </div>
           </div>
+        `;
+      }).join('');
+
+      return `
+        <div class="tsb-uq-group" data-group-key="${escHtml(grp.key)}">
+          <div class="tsb-uq-group-hdr">
+            <div class="tsb-uq-group-title">${grpTitle}</div>
+            <span class="tsb-uq-group-stat">${doneInGrp}/${grp.items.length} done</span>
+          </div>
+          <div class="tsb-uq-group-items">${itemsHtml}</div>
         </div>
       `;
     }).join('');
@@ -5738,10 +5939,11 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
   function renderOptimisticUploadRows() {
     const feed = document.getElementById('channel-items');
     if (!feed) return;
+    // v4.30.0 Item 4 Fix: Never inject unuploaded files prematurely into chat item list; keep strictly in Upload Queue until Telegram confirms!
+    feed.querySelectorAll('.tg-msg-row.tsb-optimistic').forEach(el => el.remove());
+    return;
     const sel = document.getElementById('channel-select');
     const activeChat = Number(sel ? sel.value : 0);
-    // Remove stale optimistic rows first
-    feed.querySelectorAll('.tg-msg-row.tsb-optimistic').forEach(el => el.remove());
 
     const activeEntries = (window.__tsbLocalUploadQueue || []).filter(item => {
       if (item.isComment) return false;
@@ -6744,10 +6946,95 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       background: #0b1222; color: #e2e8f0;
     }
     #tsb-tg-left-pane {
-      width: 315px; min-width: 270px; max-width: 360px; flex-shrink: 0;
+      width: 315px; min-width: 220px; max-width: 60vw; flex-shrink: 0;
       display: flex; flex-direction: column; height: 100%;
-      background: #0e1628; border-right: 1px solid #1d2f52;
+      background: #0e1628; border-right: none; position: relative;
     }
+    /* v4.30.0 Box 1 & Box 2 Draggable Split Resizers */
+    #tsb-resizer-v {
+      width: 6px; flex-shrink: 0; cursor: col-resize; position: relative;
+      background: #13203a; border-left: 1px solid #1d2f52; border-right: 1px solid #1d2f52;
+      transition: background 0.14s ease; z-index: 20; user-select: none;
+    }
+    #tsb-resizer-v:hover, #tsb-resizer-v.dragging {
+      background: var(--tsb-accent, #e11d48);
+    }
+    #tsb-resizer-h {
+      height: 6px; flex-shrink: 0; cursor: row-resize; position: relative;
+      background: #13203a; border-top: 1px solid #1e3154; border-bottom: 1px solid #1e3154;
+      transition: background 0.14s ease; z-index: 20; user-select: none;
+    }
+    #tsb-resizer-h:hover, #tsb-resizer-h.dragging {
+      background: var(--tsb-accent, #e11d48);
+    }
+    body.tsb-resizing-v, body.tsb-resizing-v * { cursor: col-resize !important; user-select: none !important; }
+    body.tsb-resizing-h, body.tsb-resizing-h * { cursor: row-resize !important; user-select: none !important; }
+    body.tsb-drag-selecting, body.tsb-drag-selecting * { user-select: none !important; -webkit-user-select: none !important; }
+    /* v4.30.0 Box 3 Item Filtration Dropdown (between A/a and Search bar) */
+    #tsb-box7-type-wrap { position: relative; flex-shrink: 0; }
+    #tsb-box7-type-btn {
+      height: 34px; padding: 0 8px; border-radius: 8px; border: 1px solid #22355a;
+      background: #131f38; color: #e2e8f0; font-size: 11.5px; font-weight: 700;
+      cursor: pointer; display: inline-flex; align-items: center; gap: 4px;
+      white-space: nowrap; transition: background 0.12s, border-color 0.12s;
+    }
+    #tsb-box7-type-btn:hover { background: #1c2e52; border-color: #3b5998; }
+    #tsb-box7-type-btn.filtered { background: var(--tsb-accent, #e11d48); border-color: var(--tsb-accent, #e11d48); color: #fff; }
+    #tsb-box7-type-menu {
+      position: absolute; top: 38px; left: 0; min-width: 215px; z-index: 1200;
+      background: #101b33; border: 1px solid #2a4374; border-radius: 10px;
+      box-shadow: 0 12px 28px rgba(0,0,0,0.55); padding: 6px; display: none;
+    }
+    #tsb-box7-type-menu.open { display: block; }
+    .tsb-type-opt {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      width: 100%; padding: 7px 10px; border: none; border-radius: 7px;
+      background: transparent; color: #e2e8f0; font-size: 12.5px; font-weight: 600;
+      cursor: pointer; text-align: left;
+    }
+    .tsb-type-opt:hover { background: #1b2c4e; }
+    .tsb-type-opt.active { background: rgba(225,29,72,0.22); color: #fff; outline: 1px solid rgba(225,29,72,0.6); }
+    .tsb-type-cnt {
+      font-size: 11px; color: #94a3b8; background: #0a1222; padding: 1px 6px; border-radius: 10px;
+    }
+    .tsb-type-subwrap {
+      margin-top: 6px; padding-top: 6px; border-top: 1px solid #1e3154;
+      display: flex; flex-wrap: wrap; gap: 4px;
+    }
+    .tsb-type-subchip {
+      padding: 3px 7px; border-radius: 6px; border: 1px solid #243b66;
+      background: #0b1426; color: #93c5fd; font-size: 11px; font-weight: 600; cursor: pointer;
+    }
+    .tsb-type-subchip:hover { background: #172746; }
+    .tsb-type-subchip.active { background: #2563eb; border-color: #3b82f6; color: #fff; }
+    /* v4.30.0 Item 3 Grouped Hierarchical Upload Queue */
+    .tsb-uq-group {
+      background: #0d172b; border: 1px solid #1f3358; border-radius: 10px;
+      margin-bottom: 10px; overflow: hidden;
+    }
+    .tsb-uq-group-hdr {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 8px 12px; background: #132240; border-bottom: 1px solid #1f3358;
+    }
+    .tsb-uq-group-title {
+      font-size: 13px; font-weight: 800; color: #f8fafc; word-break: break-word;
+    }
+    .tsb-uq-grp-reply { font-weight: 600; color: #93c5fd; }
+    .tsb-uq-group-stat {
+      font-size: 11px; font-weight: 700; color: #94a3b8; white-space: nowrap;
+      background: #0b1324; padding: 2px 8px; border-radius: 99px;
+    }
+    .tsb-uq-group-items { padding: 6px 10px; display: flex; flex-direction: column; gap: 6px; }
+    .tsb-uq-tree-item {
+      padding: 7px 10px !important; border-left: 2px solid #2a4577 !important;
+      background: #0a1222 !important; border-radius: 6px !important; margin: 0 !important;
+    }
+    .tsb-uq-tree-name {
+      min-width: 0; flex: 1; font-size: 12.5px; line-height: 1.35; word-break: break-word;
+    }
+    .tsb-uq-item-idx { font-weight: 800; color: #f43f5e; margin-right: 4px; }
+    .tsb-uq-fname-full { font-weight: 600; color: #f1f5f9; word-break: break-all; }
+    .tsb-uq-tree-sub { margin-left: 14px; margin-top: 5px; }
     /* Box 7: Hamburger + A/a + Search + Chat Scope Filter */
     #tsb-box7-wrap {
       padding: 10px 10px 8px; border-bottom: 1px solid #1a2a4a;
@@ -6793,7 +7080,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
 
     /* Box 8 Section B: Added Channels/Groups/Chats List (Telegram dialogs_row) */
     #tsb-box8-chats {
-      flex: 1 1 55%; min-height: 140px; overflow-y: auto; padding: 6px;
+      flex: 1 1 0; min-height: 80px; overflow-y: auto; padding: 6px;
       display: flex; flex-direction: column; gap: 2px;
     }
     .tsb-dlg-row {
@@ -6824,10 +7111,11 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
 
     /* Box 8 Section C: Specially Selected Messages (Multi-Item Scrollable) */
     #tsb-box8-special-wrap {
-      flex: 0 1 40%; min-height: 120px; max-height: 45%;
+      flex: 0 0 auto; height: 38%; min-height: 90px; max-height: 78%;
       display: flex; flex-direction: column;
-      border-top: 1px solid #1e3154; background: #0b1324;
+      border-top: none; background: #0b1324; overflow: hidden;
     }
+    #tsb-box8-special-list table { width: 100%; table-layout: auto; }
     .tsb-spec-hdr {
       display: flex; align-items: center; justify-content: space-between;
       padding: 8px 12px 6px; font-size: 11.5px; font-weight: 700;
@@ -7465,6 +7753,12 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     const groupChecked = !!document.getElementById('tsb-sfb-group')?.checked;
     const chatId = Number(__tsbSfbReplyCtx.chatId || getActiveChatId() || 0);
     const replyTo = Number(__tsbSfbReplyCtx.replyToId || 0);
+    let replyToCaption = '';
+    if (replyTo > 0) {
+      const rMsg = (tgMasterItems || []).find(m => Number(m.message_id) === replyTo);
+      if (rMsg) replyToCaption = String(rMsg.text || rMsg.file_name || '').trim();
+      if (!replyToCaption && __tsbSfbReplyCtx.replyToLabel) replyToCaption = String(__tsbSfbReplyCtx.replyToLabel).trim();
+    }
     closeSendFilesBox();
     if (!items.length || !chatId) return;
     if (document.getElementById('tsb-sfb-caption')) document.getElementById('tsb-sfb-caption').value = '';
@@ -7495,6 +7789,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
             chat_id: chatId,
             reply_to: replyTo,
             reply_to_message_id: replyTo,
+            reply_to_caption: replyToCaption,
             items: payloadItems
           })
         }).then(async r => {
@@ -7508,6 +7803,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           console.error('[TSB] upload fetch error:', err);
         });
       } else {
+        const batchGid = 'batch_' + Date.now() + '_' + Math.floor(Math.random() * 10000);
         for (let i = 0; i < nativeItems.length; i++) {
           const it = nativeItems[i];
           const cap = (i === nativeItems.length - 1 && !browserItems.length) ? caption : '';
@@ -7521,7 +7817,11 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
               caption: cap,
               send_mode: it.mode,
               reply_to: replyTo,
-              reply_to_message_id: replyTo
+              reply_to_message_id: replyTo,
+              reply_to_caption: replyToCaption,
+              group_id: batchGid,
+              group_index: i,
+              group_total: nativeItems.length
             })
           }).then(async r => {
           if (r.ok) { pollUploadQueue(); return; }
@@ -8082,6 +8382,21 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           <div class="tsb-box7-row">
             <button type="button" id="tsb-tg-menu-btn" title="Menu (Dashboard / Items List / Settings)">☰</button>
             <button type="button" id="tsb-box7-case" title="Case-sensitive search (A/a)">A/a</button>
+            <div id="tsb-box7-type-wrap">
+              <button type="button" id="tsb-box7-type-btn" title="Filter items by type (All / Media / Text-only)" aria-haspopup="true" aria-expanded="false">All ▾</button>
+              <div id="tsb-box7-type-menu" role="menu">
+                <button type="button" class="tsb-type-opt active" data-type="all"><span>All</span><span class="tsb-type-cnt" id="tsb-cnt-all">0</span></button>
+                <button type="button" class="tsb-type-opt" data-type="media"><span>Media</span><span class="tsb-type-cnt" id="tsb-cnt-media">0</span></button>
+                <button type="button" class="tsb-type-opt" data-type="text"><span>Text-only</span><span class="tsb-type-cnt" id="tsb-cnt-text">0</span></button>
+                <div class="tsb-type-subwrap" id="tsb-type-subwrap" style="display:none;">
+                  <button type="button" class="tsb-type-subchip active" data-sub="all">All Media</button>
+                  <button type="button" class="tsb-type-subchip" data-sub="video">Videos</button>
+                  <button type="button" class="tsb-type-subchip" data-sub="photo">Photos</button>
+                  <button type="button" class="tsb-type-subchip" data-sub="document">Docs</button>
+                  <button type="button" class="tsb-type-subchip" data-sub="audio">Audio</button>
+                </div>
+              </div>
+            </div>
             <div class="tsb-box7-searchbox">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#8ea6cb" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
               <input type="text" id="tsb-box7-input" placeholder="Search... (use ; to add queries)">
@@ -8109,6 +8424,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           <div id="tsb-box8-search-count" style="display:none;"></div>
           <div id="tsb-box8-search-results"></div>
         </div>
+        <div id="tsb-resizer-h" title="Drag to resize Chats / Special Messages (double-click to reset)"></div>
         <div id="tsb-box8-special-wrap">
           <div class="tsb-spec-hdr">
             <span>📌 Special Messages</span>
@@ -8117,6 +8433,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           <div id="tsb-box8-special-list"></div>
         </div>
       </aside>
+      <div id="tsb-resizer-v" title="Drag to resize sidebar width (double-click to reset)"></div>
       <section id="tsb-tg-right-pane">
         <div id="tsb-tg-chat-hdr">
           <div class="tsb-hdr-left">
@@ -8180,6 +8497,191 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       const legacyCase = document.getElementById('channel-search-case') || document.querySelector('button[title*="Case"]');
       if (legacyCase) legacyCase.click();
     });
+
+    // v4.30.0 Item 1: Wire Box 1 (Vertical Sidebar Resizer) & Box 2 (Horizontal Special Messages Resizer)
+    (function wirePaneResizers() {
+      const leftPane = shell.querySelector('#tsb-tg-left-pane');
+      const specWrap = shell.querySelector('#tsb-box8-special-wrap');
+      const resV = shell.querySelector('#tsb-resizer-v');
+      const resH = shell.querySelector('#tsb-resizer-h');
+      try {
+        const savedW = Number(localStorage.getItem('tsb_left_pane_w') || 0);
+        if (savedW >= 220 && savedW <= window.innerWidth * 0.6) leftPane.style.width = savedW + 'px';
+        const savedH = Number(localStorage.getItem('tsb_special_pane_h') || 0);
+        if (savedH >= 90 && savedH <= window.innerHeight * 0.78) specWrap.style.height = savedH + 'px';
+      } catch (_) {}
+
+      if (resV && leftPane) {
+        resV.addEventListener('dblclick', () => {
+          leftPane.style.width = '315px';
+          try { localStorage.removeItem('tsb_left_pane_w'); } catch (_) {}
+        });
+        resV.addEventListener('mousedown', (e) => {
+          if (e.button !== 0) return;
+          e.preventDefault();
+          const startX = e.clientX;
+          const startW = leftPane.getBoundingClientRect().width;
+          resV.classList.add('dragging');
+          document.body.classList.add('tsb-resizing-v');
+          const onMove = (mv) => {
+            const maxW = Math.max(260, Math.min(window.innerWidth - 360, Math.round(window.innerWidth * 0.6)));
+            const nextW = Math.max(220, Math.min(maxW, Math.round(startW + (mv.clientX - startX))));
+            leftPane.style.width = nextW + 'px';
+          };
+          const onUp = () => {
+            window.removeEventListener('mousemove', onMove);
+            window.removeEventListener('mouseup', onUp);
+            resV.classList.remove('dragging');
+            document.body.classList.remove('tsb-resizing-v');
+            try { localStorage.setItem('tsb_left_pane_w', String(Math.round(leftPane.getBoundingClientRect().width))); } catch (_) {}
+          };
+          window.addEventListener('mousemove', onMove);
+          window.addEventListener('mouseup', onUp);
+        });
+      }
+
+      if (resH && specWrap && leftPane) {
+        resH.addEventListener('dblclick', () => {
+          specWrap.style.height = '38%';
+          try { localStorage.removeItem('tsb_special_pane_h'); } catch (_) {}
+        });
+        resH.addEventListener('mousedown', (e) => {
+          if (e.button !== 0) return;
+          e.preventDefault();
+          const startY = e.clientY;
+          const startH = specWrap.getBoundingClientRect().height;
+          const totalH = leftPane.getBoundingClientRect().height;
+          resH.classList.add('dragging');
+          document.body.classList.add('tsb-resizing-h');
+          const onMove = (mv) => {
+            const maxH = Math.max(140, Math.round(totalH * 0.78));
+            const nextH = Math.max(90, Math.min(maxH, Math.round(startH - (mv.clientY - startY))));
+            specWrap.style.height = nextH + 'px';
+          };
+          const onUp = () => {
+            window.removeEventListener('mousemove', onMove);
+            window.removeEventListener('mouseup', onUp);
+            resH.classList.remove('dragging');
+            document.body.classList.remove('tsb-resizing-h');
+            try { localStorage.setItem('tsb_special_pane_h', String(Math.round(specWrap.getBoundingClientRect().height))); } catch (_) {}
+          };
+          window.addEventListener('mousemove', onMove);
+          window.addEventListener('mouseup', onUp);
+        });
+      }
+    })();
+
+    // v4.30.0 Item 2 (Box 3): Wire Robust Item Filtration Dropdown (All / Media + Sub-types / Text-only)
+    (function wireBox3TypeFilter() {
+      const btn = shell.querySelector('#tsb-box7-type-btn');
+      const menu = shell.querySelector('#tsb-box7-type-menu');
+      const subWrap = shell.querySelector('#tsb-type-subwrap');
+      if (!btn || !menu) return;
+
+      const labelMap = { all: 'All', media: 'Media', text: 'Text' };
+      const subMap = { all: 'Media', video: 'Videos', photo: 'Photos', document: 'Docs', audio: 'Audio' };
+      try {
+        const savedType = localStorage.getItem('tsb_item_type_filter') || 'all';
+        const savedSub = localStorage.getItem('tsb_item_media_sub') || 'all';
+        window.__tsbItemTypeFilter = ['all', 'media', 'text'].includes(savedType) ? savedType : 'all';
+        window.__tsbItemMediaSubFilter = ['all', 'video', 'photo', 'document', 'audio'].includes(savedSub) ? savedSub : 'all';
+      } catch (_) {
+        window.__tsbItemTypeFilter = 'all';
+        window.__tsbItemMediaSubFilter = 'all';
+      }
+
+      function syncBox3FilterUI() {
+        const cur = window.__tsbItemTypeFilter || 'all';
+        const sub = window.__tsbItemMediaSubFilter || 'all';
+        const txt = (cur === 'media' && sub !== 'all') ? subMap[sub] : (labelMap[cur] || 'All');
+        btn.textContent = txt + ' ▾';
+        btn.classList.toggle('filtered', cur !== 'all');
+        menu.querySelectorAll('.tsb-type-opt').forEach(el => {
+          el.classList.toggle('active', el.dataset.type === cur);
+        });
+        if (subWrap) {
+          subWrap.style.display = (cur === 'media') ? 'flex' : 'none';
+          subWrap.querySelectorAll('.tsb-type-subchip').forEach(ch => {
+            ch.classList.toggle('active', ch.dataset.sub === sub);
+          });
+        }
+      }
+
+      window.__tsbSyncBox3FilterCounts = function(items) {
+        const arr = Array.isArray(items) ? items : [];
+        let cAll = arr.length, cMedia = 0, cText = 0;
+        for (const it of arr) {
+          const b = classifyFilterBucket(it);
+          if (b === 'media') cMedia++;
+          else if (b === 'text') cText++;
+        }
+        const eAll = document.getElementById('tsb-cnt-all');
+        const eMed = document.getElementById('tsb-cnt-media');
+        const eTxt = document.getElementById('tsb-cnt-text');
+        if (eAll) eAll.textContent = String(cAll);
+        if (eMed) eMed.textContent = String(cMedia);
+        if (eTxt) eTxt.textContent = String(cText);
+      };
+
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const open = menu.classList.toggle('open');
+        btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        if (open) window.__tsbSyncBox3FilterCounts(tgMasterItems);
+      });
+
+      menu.querySelectorAll('.tsb-type-opt').forEach(opt => {
+        opt.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const t = opt.dataset.type || 'all';
+          window.__tsbItemTypeFilter = t;
+          if (t !== 'media') window.__tsbItemMediaSubFilter = 'all';
+          try {
+            localStorage.setItem('tsb_item_type_filter', t);
+            localStorage.setItem('tsb_item_media_sub', window.__tsbItemMediaSubFilter);
+          } catch (_) {}
+          syncBox3FilterUI();
+          if (t !== 'media') {
+            menu.classList.remove('open');
+            btn.setAttribute('aria-expanded', 'false');
+          }
+          applyLiveFilterSortAndRender(true);
+        });
+      });
+
+      if (subWrap) {
+        subWrap.querySelectorAll('.tsb-type-subchip').forEach(ch => {
+          ch.addEventListener('click', (e) => {
+            e.stopPropagation();
+            window.__tsbItemTypeFilter = 'media';
+            window.__tsbItemMediaSubFilter = ch.dataset.sub || 'all';
+            try {
+              localStorage.setItem('tsb_item_type_filter', 'media');
+              localStorage.setItem('tsb_item_media_sub', window.__tsbItemMediaSubFilter);
+            } catch (_) {}
+            syncBox3FilterUI();
+            menu.classList.remove('open');
+            btn.setAttribute('aria-expanded', 'false');
+            applyLiveFilterSortAndRender(true);
+          });
+        });
+      }
+
+      document.addEventListener('click', (e) => {
+        if (!menu.contains(e.target) && e.target !== btn) {
+          menu.classList.remove('open');
+          btn.setAttribute('aria-expanded', 'false');
+        }
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          menu.classList.remove('open');
+          btn.setAttribute('aria-expanded', 'false');
+        }
+      });
+
+      syncBox3FilterUI();
+    })();
     const srchPanel = shell.querySelector('#tsb-box8-search-panel');
     const srchScope = shell.querySelector('#tsb-box8-search-scope');
     const srchClose = shell.querySelector('#tsb-box8-search-close');
@@ -8668,19 +9170,56 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     if (sel && sel.value) refreshPinnedMessageBar(sel.value);
   }
 
-  // Mount on boot, default landing page = Items List (Telegram 2-column workspace), and keep ☰ topbar synced on ALL pages
+  // v4.30.0: Mount Telegram layout cleanly on boot & obey configurable Startup Landing Page (default = Dashboard, ZERO flash)
   let __tsbInitialAutoRouted = false;
+  function resolveInitialStartupPage() {
+    const hash = (window.location.hash || '').replace('#', '').trim().toLowerCase();
+    if (hash === 'dashboard' || hash === 'channel' || hash === 'settings') return hash;
+    let pref = 'dashboard';
+    try { pref = (localStorage.getItem('tsb_startup_page') || 'dashboard').trim().toLowerCase(); } catch (_) {}
+    if (pref === 'last') {
+      try {
+        const last = (localStorage.getItem('tsb_last_visited_page') || 'dashboard').trim().toLowerCase();
+        return (last === 'channel' || last === 'settings') ? last : 'dashboard';
+      } catch (_) { return 'dashboard'; }
+    }
+    return (pref === 'channel' || pref === 'settings') ? pref : 'dashboard';
+  }
   function bootTelegramV421() {
     ensureTelegramDrawer();
     mountTelegramV421Layout();
     if (!__tsbInitialAutoRouted) {
       __tsbInitialAutoRouted = true;
-      navigateViaTelegramDrawer('channels');
+      const target = resolveInitialStartupPage();
+      if (target === 'channel') {
+        navigateViaTelegramDrawer('channels');
+      } else if (target === 'settings') {
+        navigateViaTelegramDrawer('settings');
+      } else {
+        // Stay on Dashboard with zero flash; ensure topbar & drawer stay synced
+        syncSubpageTopbar();
+      }
+      // Sync localStorage startup preference with backend telestreambot.settings.json silently
+      fetch('/api/config/userbot-settings').then(r => r.ok ? r.json() : null).then(d => {
+        const sp = d && d.settings && d.settings.startup_page;
+        if (sp && ['dashboard', 'channel', 'settings', 'last'].includes(sp)) {
+          try {
+            const prev = localStorage.getItem('tsb_startup_page');
+            localStorage.setItem('tsb_startup_page', sp);
+            if (!prev && !window.location.hash && sp !== 'dashboard') {
+              const nextTarget = resolveInitialStartupPage();
+              if (nextTarget === 'channel') navigateViaTelegramDrawer('channels');
+              else if (nextTarget === 'settings') navigateViaTelegramDrawer('settings');
+            }
+          } catch (_) {}
+        }
+      }).catch(() => {});
     } else {
       syncSubpageTopbar();
     }
   }
-  setTimeout(bootTelegramV421, 250);
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bootTelegramV421);
+  else bootTelegramV421();
   setInterval(() => {
     ensureTelegramDrawer();
     const chPage = document.getElementById('page-channel') || document.getElementById('view-channel-browser');

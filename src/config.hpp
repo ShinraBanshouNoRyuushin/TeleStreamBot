@@ -16,7 +16,7 @@ namespace tsb {
 
 using json = nlohmann::json;
 
-inline constexpr const char* kVersionString = "4.29.0-cpp23-tdlib";
+inline constexpr const char* kVersionString = "4.30.0-cpp23-tdlib";
 inline constexpr const char* kRuntimeSettingsFile = "telestreambot.settings.json";
 
 inline std::string trim_copy(std::string s) {
@@ -140,6 +140,7 @@ struct RuntimeSettings {
     int userbot_upload_connections = 8;
     std::string userbot_allowed_chats;
     std::string channel_multi_upload_mode = "queue";
+    std::string startup_page = "dashboard";
 
     std::vector<std::string> worker_bot_tokens;
     double bot_rate_rps = 10.0;
@@ -174,7 +175,7 @@ struct RuntimeSettings {
         {"filter_media", true},
         {"filter_text", true},
         {"filter_other", true},
-        {"active_tab", "channel-browser"},
+        {"active_tab", "dashboard"},
         {"selected_channel", ""},
         {"case_sensitive", false},
         {"search_query", ""},
@@ -198,7 +199,11 @@ struct RuntimeSettings {
         userbot_allowed_chats = normalize_allowed_chats_csv(userbot_allowed_chats);
 
         std::string um = to_lower_copy(trim_copy(channel_multi_upload_mode));
-        if (um == "parallel2" || um == "parallel-2" || um == "dual" || um == "simultaneous") {
+        if (um == "parallel4" || um == "parallel-4") {
+            channel_multi_upload_mode = "parallel4";
+        } else if (um == "parallel3" || um == "parallel-3") {
+            channel_multi_upload_mode = "parallel3";
+        } else if (um == "parallel2" || um == "parallel-2" || um == "dual" || um == "simultaneous") {
             channel_multi_upload_mode = "parallel2";
         } else {
             channel_multi_upload_mode = "queue";
@@ -225,7 +230,22 @@ struct RuntimeSettings {
             else if (lv == "error") log_level = "ERROR";
             else log_level = "TRACE";
         }
+        {
+            std::string sp = to_lower_copy(trim_copy(startup_page));
+            if (sp == "channel" || sp == "channels" || sp == "items" || sp == "items-list") startup_page = "channel";
+            else if (sp == "settings") startup_page = "settings";
+            else if (sp == "last" || sp == "remember") startup_page = "last";
+            else startup_page = "dashboard";
+        }
         if (!ui_state.is_object()) ui_state = json::object();
+    }
+
+    int effective_concurrent_uploads() const {
+        if (channel_multi_upload_mode == "parallel4") return 4;
+        if (channel_multi_upload_mode == "parallel3") return 3;
+        if (channel_multi_upload_mode == "parallel2") return 2;
+        if (channel_multi_upload_mode == "queue") return 1;
+        return std::clamp(max_concurrent_uploads, 1, 8);
     }
 
     json to_json() const {
@@ -240,6 +260,7 @@ struct RuntimeSettings {
             {"userbot_upload_connections", userbot_upload_connections},
             {"userbot_allowed_chats", userbot_allowed_chats},
             {"channel_multi_upload_mode", channel_multi_upload_mode},
+            {"startup_page", startup_page},
             {"worker_bot_tokens", worker_bot_tokens},
             {"bot_rate_rps", bot_rate_rps},
             {"bot_rate_burst", bot_rate_burst},
@@ -292,6 +313,8 @@ struct RuntimeSettings {
             base.userbot_allowed_chats = j["userbot_allowed_chats"].get<std::string>();
         if (j.contains("channel_multi_upload_mode") && j["channel_multi_upload_mode"].is_string())
             base.channel_multi_upload_mode = j["channel_multi_upload_mode"].get<std::string>();
+        if (j.contains("startup_page") && j["startup_page"].is_string())
+            base.startup_page = j["startup_page"].get<std::string>();
         if (j.contains("worker_bot_tokens") && j["worker_bot_tokens"].is_array()) {
             std::vector<std::string> toks;
             for (const auto& el : j["worker_bot_tokens"]) {

@@ -1520,6 +1520,10 @@ private:
                 json ents = body.contains("entities") && body["entities"].is_array() ? body["entities"] : json::array();
                 std::string send_mode = body.value("send_mode", "document");
                 int64_t reply_to = body.value("reply_to_message_id", body.value("reply_to", int64_t{0}));
+                std::string reply_to_caption = body.value("reply_to_caption", "");
+                std::string batch_group_id = body.value("group_id", "");
+                int batch_group_index = body.value("group_index", 0);
+                int batch_group_total = body.value("group_total", 0);
                 int width = body.value("width", 0);
                 int height = body.value("height", 0);
                 int duration = body.value("duration", 0);
@@ -1541,7 +1545,7 @@ private:
                 if (file_name.empty()) file_name = fs_path_to_utf8(fp.filename());
                 json out_job;
                 std::string err;
-                if (!td_.enqueue_upload(chat_id, file_name, file_path, caption, send_mode, fsz, out_job, err, reply_to, width, height, duration, false, ents)) {
+                if (!td_.enqueue_upload(chat_id, file_name, file_path, caption, send_mode, fsz, out_job, err, reply_to, width, height, duration, false, ents, batch_group_id, batch_group_index, batch_group_total, false, reply_to_caption)) {
                     hub_.log("ERROR", "upload-local rejected: " + err);
                     send_json(fd, 400, {{"error", err}});
                 } else {
@@ -1559,6 +1563,7 @@ private:
                 json body = json::parse(req.body);
                 int64_t chat_id = body.value("chat_id", int64_t{0});
                 int64_t reply_to = body.value("reply_to_message_id", body.value("reply_to", int64_t{0}));
+                std::string reply_to_caption = body.value("reply_to_caption", "");
                 json items = body.contains("items") && body["items"].is_array() ? body["items"] : json::array();
                 if (chat_id == 0 || items.empty()) {
                     send_json(fd, 400, {{"error", "chat_id and non-empty items required"}});
@@ -1567,7 +1572,7 @@ private:
                 }
                 json out_jobs;
                 std::string err;
-                if (!td_.enqueue_upload_group(chat_id, items, reply_to, out_jobs, err)) {
+                if (!td_.enqueue_upload_group(chat_id, items, reply_to, out_jobs, err, reply_to_caption)) {
                     hub_.log("ERROR", "upload-album rejected (chat_id=" + std::to_string(chat_id) + ", items=" + std::to_string(items.size()) + "): " + err);
                     send_json(fd, 400, {{"error", err}});
                 } else {

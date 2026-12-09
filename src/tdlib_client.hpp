@@ -273,6 +273,12 @@ struct UploadJob {
     int group_index = 0;
     int group_total = 0;
     bool group_media = false;
+    std::string reply_to_caption;
+    int64_t started_at_ms = 0;
+    int64_t last_speed_ms = 0;
+    int64_t last_speed_bytes = 0;
+    double speed_bps = 0.0;
+    double eta_sec = -1.0;
 
     json to_json() const {
         return json{
@@ -280,6 +286,7 @@ struct UploadJob {
             {"seq", seq},
             {"chat_id", chat_id},
             {"reply_to_message_id", reply_to_message_id},
+            {"reply_to_caption", reply_to_caption},
             {"file_name", file_name},
             {"caption", caption},
             {"send_mode", send_mode},
@@ -289,6 +296,8 @@ struct UploadJob {
             {"height", height},
             {"duration", duration},
             {"progress_pct", progress_pct},
+            {"speed_bps", speed_bps},
+            {"eta_sec", eta_sec},
             {"status", status},
             {"error", error},
             {"created_at", created_at},
@@ -1643,6 +1652,8 @@ public:
                     oldest_td_mid = td_mid;
                     advanced = true;
                 }
+                // v4.30.0 Item 4 Fix: Never expose TDLib local pending/uploading messages in chat feed until server commit!
+                if (m.contains("sending_state") && m["sending_state"].is_object()) continue;
                 int64_t msg_id = td_mid >> 20;
                 if (!seen_msg_ids.insert(msg_id).second) continue;
 
@@ -2541,6 +2552,7 @@ public:
         std::set<int64_t> seen_msg_ids;
         for (const auto& m : msgs_arr) {
             if (!m.is_object()) continue;
+            if (m.contains("sending_state") && m["sending_state"].is_object()) continue;
             int64_t td_mid = m.value("id", int64_t{0});
             if (td_mid <= 0) continue;
             int64_t msg_id = td_mid >> 20;
@@ -3340,7 +3352,7 @@ public:
                         int width = 0, int height = 0, int duration = 0,
                         bool is_staged_temp = true, const json& caption_entities = json::array(),
                         const std::string& group_id = "", int group_index = 0, int group_total = 0,
-                        bool group_media = false) {
+                        bool group_media = false, const std::string& reply_to_caption = "") {
         if (!cfg_.userbot_mutate) {
             err = "Uploads require USERBOT_ENABLE_MUTATIONS=true";
             return false;
@@ -3374,10 +3386,11 @@ public:
             job.uploaded_bytes = 0;
             job.progress_pct = 0.0;
             job.status = "queued";
-            job.group_id = group_id;
+            job.group_id = group_id.empty() ? ("grp_" + std::to_string(++upload_group_seq_)) : group_id;
             job.group_index = group_index;
-            job.group_total = group_total;
+            job.group_total = group_total > 0 ? group_total : 1;
             job.group_media = group_media;
+            job.reply_to_caption = reply_to_caption;
             job.created_at = std::chrono::duration_cast<std::chrono::seconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
             upload_jobs_.push_back(job);
@@ -3391,7 +3404,7 @@ public:
 
     // Point 4: Atomic Telegram album/group enqueue (chunked <= 10 per td_api.tl sendMessageAlbum & tdesktop api_sending.cpp)
     bool enqueue_upload_group(int64_t chat_id, const json& items_arr, int64_t reply_to_message_id,
-                              json& out_jobs, std::string& err) {
+                              json& out_jobs, std::string& err, const std::string& reply_to_caption = "") {
         if (!cfg_.userbot_mutate) {
             err = "Uploads require USERBOT_ENABLE_MUTATIONS=true";
             return false;
@@ -3475,6 +3488,7 @@ public:
                     job.height = valid[i].height;
                     job.duration = valid[i].duration;
                     job.reply_to_message_id = reply_to_message_id;
+                    job.reply_to_caption = reply_to_caption;
                     job.is_staged_temp = false;
                     job.caption_entities = valid[i].entities;
                     job.group_id = gid;
@@ -3757,17 +3771,37 @@ public:
             }
         }
         if (target) {
+            auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+            if (target->started_at_ms == 0) {
+                target->started_at_ms = now_ms;
+                target->last_speed_ms = now_ms;
+                target->last_speed_bytes = uploaded;
+            }
             target->td_file_id = fid;
             if (expected > 0) target->total_bytes = expected;
             target->uploaded_bytes = uploaded;
+            int64_t dt_ms = now_ms - target->last_speed_ms;
+            if (dt_ms >= 350 && uploaded >= target->last_speed_bytes) {
+                double inst_bps = 1000.0 * static_cast<double>(uploaded - target->last_speed_bytes) / static_cast<double>(dt_ms);
+                target->speed_bps = (target->speed_bps > 1.0) ? (0.65 * target->speed_bps + 0.35 * inst_bps) : inst_bps;
+                target->last_speed_ms = now_ms;
+                target->last_speed_bytes = uploaded;
+            } else if (target->speed_bps <= 1.0 && (now_ms - target->started_at_ms) >= 500 && uploaded > 0) {
+                target->speed_bps = 1000.0 * static_cast<double>(uploaded) / static_cast<double>(now_ms - target->started_at_ms);
+            }
             if (target->total_bytes > 0) {
                 double pct = 100.0 * static_cast<double>(uploaded) / static_cast<double>(target->total_bytes);
                 // Keep at <=99% until updateMessageSendSucceeded confirms Telegram server commit!
-                target->progress_pct = std::clamp(pct, 0.0, completed ? 99.0 : 99.0);
+                target->progress_pct = std::clamp(pct, 0.0, 99.0);
+                if (target->speed_bps > 1.0 && target->total_bytes > uploaded) {
+                    target->eta_sec = static_cast<double>(target->total_bytes - uploaded) / target->speed_bps;
+                }
             }
             if (completed) {
                 target->uploaded_bytes = target->total_bytes;
                 target->progress_pct = 99.0;
+                target->eta_sec = 0.0;
             }
             updated = true;
             was_done = completed;
@@ -4091,6 +4125,83 @@ public:
             send_sync(cid, {{"@type", "getMessage"}, {"chat_id", td_chat_id}, {"message_id", rtd}}, 3000);
         }
 
+        // v4.30.0 Item 6 Fix: True simultaneous multi-file upload inside albums via TDLib preliminaryUploadFile!
+        {
+            auto rs_grp = cfg_.get_runtime();
+            int grp_conc = std::clamp(rs_grp.effective_concurrent_uploads(), 1, 8);
+            if (grp_conc >= 2 && group_snaps.size() >= 2) {
+                std::atomic<size_t> next_idx{0};
+                std::atomic<bool> pre_aborted{false};
+                int num_workers = std::min<int>(grp_conc, static_cast<int>(group_snaps.size()));
+                std::vector<std::thread> workers;
+                workers.reserve(num_workers);
+                for (int w = 0; w < num_workers; ++w) {
+                    workers.emplace_back([&]() {
+                        while (!pre_aborted.load()) {
+                            size_t idx = next_idx.fetch_add(1);
+                            if (idx >= group_snaps.size()) break;
+                            const auto& item = group_snaps[idx];
+                            std::string ftype = "fileTypeDocument";
+                            if (item.send_mode == "media") {
+                                std::string ext = ext_lower_of(item.file_name);
+                                if (ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".webp" || ext == ".bmp")
+                                    ftype = "fileTypePhoto";
+                                else
+                                    ftype = "fileTypeVideo";
+                            }
+                            json pre_req = {
+                                {"@type", "preliminaryUploadFile"},
+                                {"file", {{"@type", "inputFileLocal"}, {"path", abs_paths[idx]}}},
+                                {"file_type", {{"@type", ftype}}},
+                                {"priority", 32}
+                            };
+                            auto pre_res = send_sync(cid, pre_req, 15000);
+                            if (!pre_res || pre_res->value("@type", "") != "file") {
+                                break;
+                            }
+                            int pfid = pre_res->value("id", 0);
+                            if (pfid <= 0) break;
+                            {
+                                std::lock_guard<std::mutex> lk(uploads_mu_);
+                                for (auto& j : upload_jobs_) {
+                                    if (j.id == item.id) {
+                                        j.td_file_id = pfid;
+                                        break;
+                                    }
+                                }
+                            }
+                            bool already_up = pre_res->contains("remote") && (*pre_res)["remote"].is_object() &&
+                                              (*pre_res)["remote"].value("is_uploading_completed", false);
+                            if (already_up) continue;
+                            for (int wt = 0; wt < 7200; ++wt) {
+                                bool done_or_cancelled = false;
+                                {
+                                    std::lock_guard<std::mutex> lk(uploads_mu_);
+                                    for (const auto& j : upload_jobs_) {
+                                        if (j.id == item.id) {
+                                            if (j.status != "uploading") {
+                                                done_or_cancelled = true;
+                                                pre_aborted.store(true);
+                                            } else if (j.progress_pct >= 99.0 && j.uploaded_bytes >= j.total_bytes && j.total_bytes > 0) {
+                                                done_or_cancelled = true;
+                                            }
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (done_or_cancelled || pre_aborted.load()) break;
+                                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                            }
+                        }
+                    });
+                }
+                for (auto& th : workers) {
+                    if (th.joinable()) th.join();
+                }
+                if (pre_aborted.load()) return;
+            }
+        }
+
         auto make_album_req = [&](bool legacy_unwrapped) {
             json contents = json::array();
             for (size_t i = 0; i < group_snaps.size(); ++i) {
@@ -4204,7 +4315,7 @@ public:
             };
             while (true) {
                 auto rs = cfg_.get_runtime();
-                int max_slots = std::clamp(rs.max_concurrent_uploads, 1, 8);
+                int max_slots = std::clamp(rs.effective_concurrent_uploads(), 1, 8);
                 int retry_iv = std::clamp(rs.upload_retry_interval_sec, 3, 600);
                 int64_t now = now_sec();
 
@@ -4227,7 +4338,7 @@ public:
                         has_pending_or_retrying = true;
                         if (avail <= 0) break;
 
-                        if (!j.group_id.empty()) {
+                        if (!j.group_id.empty() && j.group_media && j.group_total >= 2) {
                             if (seen_groups.count(j.group_id)) continue;
                             seen_groups.insert(j.group_id);
                             // Check if all group_total items arrived (for multipart fallback, wait up to 3s)
@@ -4425,13 +4536,17 @@ private:
                 file_update_cv_.notify_all();
             } else if (type == "updateNewMessage" && cid >= 0 && msg.contains("message")) {
                 json m = msg["message"];
-                int64_t ch_id = m.value("chat_id", int64_t{0});
-                int64_t mid = m.value("id", int64_t{0}) >> 20;
-                invalidate_items_cache();
-                hub_.broadcast_event("tg_sync", {{"kind", "new_message"}, {"chat_id", to_positive_chat_id(ch_id)}, {"td_chat_id", ch_id}, {"message_id", mid}});
-                std::thread([this, cid, m = std::move(m)]() {
-                    handle_incoming_message(cid, m);
-                }).detach();
+                // v4.30.0 Item 4 Fix: Do NOT leak TDLib local pending/uploading messages into chat feed before updateMessageSendSucceeded!
+                bool is_pending_send = m.contains("sending_state") && m["sending_state"].is_object();
+                if (!is_pending_send) {
+                    int64_t ch_id = m.value("chat_id", int64_t{0});
+                    int64_t mid = m.value("id", int64_t{0}) >> 20;
+                    invalidate_items_cache();
+                    hub_.broadcast_event("tg_sync", {{"kind", "new_message"}, {"chat_id", to_positive_chat_id(ch_id)}, {"td_chat_id", ch_id}, {"message_id", mid}});
+                    std::thread([this, cid, m = std::move(m)]() {
+                        handle_incoming_message(cid, m);
+                    }).detach();
+                }
             } else if (type == "updateMessageSendSucceeded") {
                 int64_t old_mid = msg.value("old_message_id", int64_t{0});
                 handle_upload_send_result(old_mid, true, "");
