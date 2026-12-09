@@ -1633,7 +1633,7 @@ public:
 
     json uploads_snapshot_json() const {
         std::lock_guard<std::mutex> lk(uploads_mu_);
-        int active_count = 0, queued_count = 0;
+        int active_count = 0, queued_count = 0, completed_count = 0, failed_count = 0;
         json jobs_arr = json::array();
         json current = nullptr;
         for (const auto& j : upload_jobs_) {
@@ -1643,12 +1643,18 @@ public:
             } else if (j.status == "queued") {
                 ++queued_count;
                 if (current.is_null()) current = j.to_json();
+            } else if (j.status == "completed") {
+                ++completed_count;
+            } else if (j.status == "failed" || j.status == "cancelled") {
+                ++failed_count;
             }
             jobs_arr.push_back(j.to_json());
         }
         return json{
             {"active_count", active_count},
             {"queued_count", queued_count},
+            {"completed_count", completed_count},
+            {"failed_count", failed_count},
             {"remaining_count", active_count + queued_count},
             {"current", current},
             {"jobs", jobs_arr}
