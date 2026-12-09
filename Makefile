@@ -17,12 +17,12 @@ build/app_icon.o: src/app.rc winres/app_icon.ico
 windows: build/app_icon.o
 	$(CXX_WIN) $(CXXFLAGS) -mwindows -pthread -static -static-libgcc -static-libstdc++ \
 		src/main.cpp build/app_icon.o \
-		-lws2_32 -lpsapi -lshell32 -lole32 -luuid -luser32 -lgdi32 -ldwmapi \
-		-o tsb.exe
+		-lws2_32 -liphlpapi -lpsapi -lshell32 -lole32 -luuid -luser32 -lgdi32 -ldwmapi \
+		-o tsb-cpp-.exe
 
 test:
 	$(CXX_LINUX) $(CXXFLAGS) -pthread tests/test_tsb_cpp.cpp -ldl -o test_tsb_cpp
 	./test_tsb_cpp
 
 clean:
-	rm -f tsb_linux tsb.exe test_tsb_cpp build/app_icon.o
+	rm -f tsb_linux tsb.exe tsb-cpp-.exe test_tsb_cpp build/app_icon.o

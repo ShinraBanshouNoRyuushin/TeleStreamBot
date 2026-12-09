@@ -5,6 +5,7 @@
 #include "embedded_assets.hpp"
 #include "auth_wizard_asset.hpp"
 #include "tg_feed_and_queue_asset.hpp"
+#include "network_interfaces.hpp"
 #include "tdlib_client.hpp"
 #include "../third_party/json.hpp"
 
@@ -1215,6 +1216,134 @@ private:
             return;
         }
 
+        if (req.path == "/api/config/all-settings" && req.method == "GET") {
+            auto rs = cfg_.get_runtime();
+            send_json(fd, 200, {
+                {"ok", true},
+                {"version", kVersionString},
+                {"core", {
+                    {"port", cfg_.port},
+                    {"host", cfg_.host},
+                    {"log_channel", cfg_.log_channel_id},
+                    {"userbot_enabled", cfg_.userbot_enabled},
+                    {"userbot_enable_mutations", cfg_.userbot_mutate},
+                    {"web_playback", cfg_.web_playback != 0},
+                    {"hash_length", cfg_.hash_length},
+                    {"dev", cfg_.dev}
+                }},
+                {"runtime", rs.to_json()}
+            });
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/config/all-settings" && req.method == "PUT") {
+            try {
+                json body = json::parse(req.body);
+                if (body.contains("core") && body["core"].is_object()) {
+                    const auto& c = body["core"];
+                    if (c.contains("port") && c["port"].is_number()) cfg_.port = std::clamp(c["port"].get<int>(), 1024, 65535);
+                    if (c.contains("host") && c["host"].is_string()) cfg_.host = trim_copy(c["host"].get<std::string>());
+                    if (c.contains("log_channel") && c["log_channel"].is_number()) cfg_.log_channel_id = normalize_log_channel_id(c["log_channel"].get<int64_t>());
+                    if (c.contains("userbot_enabled") && c["userbot_enabled"].is_boolean()) cfg_.userbot_enabled = c["userbot_enabled"].get<bool>();
+                    if (c.contains("userbot_enable_mutations") && c["userbot_enable_mutations"].is_boolean()) cfg_.userbot_mutate = c["userbot_enable_mutations"].get<bool>();
+                    if (c.contains("web_playback") && c["web_playback"].is_boolean()) cfg_.web_playback = c["web_playback"].get<bool>() ? 1 : 0;
+                    if (c.contains("hash_length") && c["hash_length"].is_number()) cfg_.hash_length = std::clamp(c["hash_length"].get<int>(), 5, 32);
+                    if (c.contains("dev") && c["dev"].is_boolean()) cfg_.dev = c["dev"].get<bool>();
+                    std::string eerr;
+                    cfg_.save_env_file(eerr);
+                }
+                RuntimeSettings saved = cfg_.get_runtime();
+                if (body.contains("runtime") && body["runtime"].is_object()) {
+                    auto next = RuntimeSettings::from_json_overlay(body["runtime"], saved);
+                    std::string serr;
+                    if (!cfg_.save_runtime(next, saved, serr)) {
+                        send_json(fd, 400, {{"error", serr}});
+                        close_socket(fd);
+                        return;
+                    }
+                    td_.update_rate_limit(saved.bot_rate_rps, saved.bot_rate_burst);
+                }
+                hub_.log("INFO", "Saved application settings (v4.7.0)");
+                send_json(fd, 200, {{"ok", true}, {"runtime", saved.to_json()}});
+            } catch (const std::exception& e) {
+                send_json(fd, 400, {{"error", e.what()}});
+            }
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/network/interfaces" && req.method == "GET") {
+            auto rs = cfg_.get_runtime();
+            auto scanned = apply_priority_order(scan_network_interfaces(), rs.net_iface_priority);
+            json arr = json::array();
+            for (const auto& iface : scanned) arr.push_back(iface.to_json());
+            const auto* up_if = resolve_interface_for_direction(scanned, rs.net_iface_upload);
+            const auto* dl_if = resolve_interface_for_direction(scanned, rs.net_iface_download);
+            const auto* gn_if = resolve_interface_for_direction(scanned, rs.net_iface_general);
+            send_json(fd, 200, {
+                {"ok", true},
+                {"interfaces", arr},
+                {"priority", rs.net_iface_priority},
+                {"upload_interface", rs.net_iface_upload},
+                {"download_interface", rs.net_iface_download},
+                {"general_interface", rs.net_iface_general},
+                {"resolved", {
+                    {"upload", up_if ? up_if->to_json() : json(nullptr)},
+                    {"download", dl_if ? dl_if->to_json() : json(nullptr)},
+                    {"general", gn_if ? gn_if->to_json() : json(nullptr)}
+                }}
+            });
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/network/interfaces/config" && req.method == "POST") {
+            try {
+                json body = json::parse(req.body);
+                auto rs = cfg_.get_runtime();
+                if (body.contains("priority") && body["priority"].is_array()) {
+                    rs.net_iface_priority.clear();
+                    for (const auto& el : body["priority"]) {
+                        if (el.is_string()) rs.net_iface_priority.push_back(el.get<std::string>());
+                    }
+                }
+                if (body.contains("upload_interface") && body["upload_interface"].is_string())
+                    rs.net_iface_upload = body["upload_interface"].get<std::string>();
+                if (body.contains("download_interface") && body["download_interface"].is_string())
+                    rs.net_iface_download = body["download_interface"].get<std::string>();
+                if (body.contains("general_interface") && body["general_interface"].is_string())
+                    rs.net_iface_general = body["general_interface"].get<std::string>();
+                RuntimeSettings saved;
+                std::string serr;
+                if (!cfg_.save_runtime(rs, saved, serr)) {
+                    send_json(fd, 400, {{"error", serr}});
+                    close_socket(fd);
+                    return;
+                }
+                hub_.log("INFO", "Updated network interface routing: Upload=" + saved.net_iface_upload +
+                                 ", Download=" + saved.net_iface_download + ", General=" + saved.net_iface_general);
+                send_json(fd, 200, {{"ok", true}, {"settings", saved.to_json()}});
+            } catch (const std::exception& e) {
+                send_json(fd, 400, {{"error", e.what()}});
+            }
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/channel-browser/uploads/retry" && req.method == "POST") {
+            try {
+                json body = json::parse(req.body);
+                std::string jid = body.value("id", "all");
+                bool ok = td_.retry_upload(jid);
+                send_json(fd, 200, {{"ok", ok}, {"queue", td_.uploads_snapshot_json()}});
+            } catch (const std::exception& e) {
+                send_json(fd, 400, {{"error", e.what()}});
+            }
+            close_socket(fd);
+            return;
+        }
+
         if (req.path == "/api/channel-browser/uploads/clear" && req.method == "POST") {
             td_.clear_finished_uploads();
             send_json(fd, 200, {{"ok", true}, {"queue", td_.uploads_snapshot_json()}});
@@ -1278,7 +1407,7 @@ private:
                         }
                         auto ts_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                             std::chrono::system_clock::now().time_since_epoch()).count();
-                        saved_path = (std::filesystem::path("cache/uploads") / (std::to_string(ts_ms) + "_" + file_name)).string();
+                        saved_path = std::filesystem::absolute(std::filesystem::path("cache/uploads") / (std::to_string(ts_ms) + "_" + file_name), ec).string();
                         std::ofstream ofs(saved_path, std::ios::binary | std::ios::trunc);
                         ofs.write(pdata.data(), static_cast<std::streamsize>(pdata.size()));
                         ofs.flush();

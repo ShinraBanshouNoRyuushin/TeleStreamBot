@@ -258,6 +258,9 @@ struct UploadJob {
     int td_file_id = 0;
     int64_t td_message_id = 0;
     int64_t created_at = 0;
+    int retry_count = 0;
+    int64_t next_retry_at = 0;
+    int retry_interval_sec = 15;
 
     json to_json() const {
         return json{
@@ -272,7 +275,10 @@ struct UploadJob {
             {"progress_pct", progress_pct},
             {"status", status},
             {"error", error},
-            {"created_at", created_at}
+            {"created_at", created_at},
+            {"retry_count", retry_count},
+            {"next_retry_at", next_retry_at},
+            {"retry_interval_sec", retry_interval_sec}
         };
     }
 };
@@ -1640,7 +1646,7 @@ public:
             if (j.status == "uploading") {
                 ++active_count;
                 if (current.is_null()) current = j.to_json();
-            } else if (j.status == "queued") {
+            } else if (j.status == "queued" || j.status == "retrying") {
                 ++queued_count;
                 if (current.is_null()) current = j.to_json();
             } else if (j.status == "completed") {
@@ -1671,7 +1677,7 @@ public:
             std::lock_guard<std::mutex> lk(uploads_mu_);
             for (auto& j : upload_jobs_) {
                 if (job_id == "all" || j.id == job_id) {
-                    if (j.status == "queued" || j.status == "uploading") {
+                    if (j.status == "queued" || j.status == "uploading" || j.status == "retrying" || j.status == "failed") {
                         j.status = "cancelled";
                         j.error = "Cancelled by user";
                         if (j.td_file_id > 0) files_to_cancel.push_back(j.td_file_id);
@@ -1692,6 +1698,25 @@ public:
         }
         std::error_code ec;
         for (const auto& pth : temp_files) std::filesystem::remove(pth, ec);
+        return found;
+    }
+
+    bool retry_upload(const std::string& job_id) {
+        bool found = false;
+        {
+            std::lock_guard<std::mutex> lk(uploads_mu_);
+            for (auto& j : upload_jobs_) {
+                if (job_id == "all" || j.id == job_id) {
+                    if (j.status == "retrying" || j.status == "failed") {
+                        j.status = "queued";
+                        j.next_retry_at = 0;
+                        j.error.clear();
+                        found = true;
+                    }
+                }
+            }
+        }
+        if (found) start_upload_worker_if_needed();
         return found;
     }
 
@@ -1738,67 +1763,154 @@ public:
         }
     }
 
+    static std::string ext_lower_of(const std::string& name) {
+        auto dot = name.rfind('.');
+        if (dot == std::string::npos) return {};
+        return to_lower_copy(name.substr(dot + 1));
+    }
+
+    static json build_tdlib_upload_content(const UploadJob& snapshot, const std::string& abs_path) {
+        const std::string ext = ext_lower_of(snapshot.file_name);
+        json file_obj = {{"@type", "inputFileLocal"}, {"path", abs_path}};
+        json cap_obj = {{"@type", "formattedText"}, {"text", snapshot.caption}};
+
+        if (snapshot.send_mode == "media") {
+            if (ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "webp" || ext == "bmp") {
+                return json{
+                    {"@type", "inputMessagePhoto"},
+                    {"photo", file_obj},
+                    {"caption", cap_obj}
+                };
+            }
+            if (ext == "mp4" || ext == "mkv" || ext == "mov" || ext == "webm" || ext == "avi" || ext == "m4v") {
+                return json{
+                    {"@type", "inputMessageVideo"},
+                    {"video", file_obj},
+                    {"caption", cap_obj},
+                    {"supports_streaming", true}
+                };
+            }
+            if (ext == "mp3" || ext == "flac" || ext == "ogg" || ext == "wav" || ext == "m4a" || ext == "aac" || ext == "opus") {
+                return json{
+                    {"@type", "inputMessageAudio"},
+                    {"audio", file_obj},
+                    {"caption", cap_obj}
+                };
+            }
+        }
+        // Default / non-media extensions (.txt, .apk, .pdf, .zip, etc.) ALWAYS use inputMessageDocument
+        return json{
+            {"@type", "inputMessageDocument"},
+            {"document", file_obj},
+            {"caption", cap_obj}
+        };
+    }
+
     void start_upload_worker_if_needed() {
         if (upload_worker_running_.exchange(true)) return;
         std::thread([this]() {
+            auto now_sec = []() {
+                return std::chrono::duration_cast<std::chrono::seconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count();
+            };
             while (true) {
                 std::string cur_id;
                 UploadJob snapshot;
+                int64_t wait_until = 0;
                 {
                     std::lock_guard<std::mutex> lk(uploads_mu_);
+                    auto rs = cfg_.get_runtime();
+                    int retry_iv = std::clamp(rs.upload_retry_interval_sec, 3, 600);
+                    // Strict FIFO: always pick the FIRST job in queue order that is queued or retrying!
                     for (auto& j : upload_jobs_) {
                         if (j.status == "queued") {
                             j.status = "uploading";
+                            j.retry_interval_sec = retry_iv;
                             cur_id = j.id;
                             snapshot = j;
                             break;
                         }
+                        if (j.status == "retrying") {
+                            int64_t now = now_sec();
+                            if (now >= j.next_retry_at) {
+                                j.status = "uploading";
+                                j.retry_interval_sec = retry_iv;
+                                cur_id = j.id;
+                                snapshot = j;
+                            } else {
+                                wait_until = j.next_retry_at;
+                            }
+                            break; // Preserve exact queue order: do NOT skip ahead of a retrying item!
+                        }
                     }
                 }
                 if (cur_id.empty()) {
+                    if (wait_until > 0) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                        continue;
+                    }
                     upload_worker_running_.store(false);
                     break;
                 }
-                int cid = browser_client_id();
-                if (cid < 0 || !lib_.is_loaded()) {
+
+                auto schedule_retry_or_fail = [&](const std::string& err_msg) {
+                    auto rs = cfg_.get_runtime();
+                    int retry_iv = std::clamp(rs.upload_retry_interval_sec, 3, 600);
+                    int max_ret = std::clamp(rs.upload_max_retries, 0, 100);
                     std::lock_guard<std::mutex> lk(uploads_mu_);
                     for (auto& j : upload_jobs_) {
                         if (j.id == cur_id && j.status == "uploading") {
-                            j.status = "failed";
-                            j.error = "TDLib userbot not connected";
+                            j.retry_count += 1;
+                            j.retry_interval_sec = retry_iv;
+                            j.error = err_msg;
+                            if (max_ret > 0 && j.retry_count >= max_ret) {
+                                j.status = "failed";
+                                j.next_retry_at = 0;
+                                hub_.log("ERROR", "Upload #" + std::to_string(j.seq) + " (" + j.file_name + ") failed after " + std::to_string(j.retry_count) + " attempts: " + err_msg);
+                            } else {
+                                j.status = "retrying";
+                                j.next_retry_at = now_sec() + retry_iv;
+                                hub_.log("WARN", "Upload #" + std::to_string(j.seq) + " (" + j.file_name + ") failed (" + err_msg + "); preserving queue slot & retrying in " + std::to_string(retry_iv) + "s (attempt #" + std::to_string(j.retry_count + 1) + ")");
+                            }
+                            break;
                         }
                     }
+                };
+
+                int cid = browser_client_id();
+                if (cid < 0 || !lib_.is_loaded()) {
+                    schedule_retry_or_fail("TDLib userbot not connected");
                     continue;
                 }
-                json content;
-                if (snapshot.send_mode == "media") {
-                    content = {
-                        {"@type", "inputMessageVideo"},
-                        {"video", {{"@type", "inputFileLocal"}, {"path", snapshot.local_path}}},
-                        {"caption", {{"@type", "formattedText"}, {"text", snapshot.caption}}},
-                        {"supports_streaming", true}
-                    };
-                } else {
-                    content = {
-                        {"@type", "inputMessageDocument"},
-                        {"document", {{"@type", "inputFileLocal"}, {"path", snapshot.local_path}}},
-                        {"caption", {{"@type", "formattedText"}, {"text", snapshot.caption}}}
-                    };
+
+                // Resolve absolute UTF-8 path and verify file exists before invoking TDLib
+                std::error_code ec;
+                std::filesystem::path fpath(snapshot.local_path);
+                if (!fpath.is_absolute()) fpath = std::filesystem::absolute(fpath, ec);
+                std::string abs_path = fpath.string();
+                if (!std::filesystem::exists(fpath, ec) || std::filesystem::file_size(fpath, ec) == 0) {
+                    schedule_retry_or_fail("Local staged file missing or empty: " + abs_path);
+                    continue;
                 }
+                {
+                    std::lock_guard<std::mutex> lk(uploads_mu_);
+                    for (auto& j : upload_jobs_) {
+                        if (j.id == cur_id) j.local_path = abs_path;
+                    }
+                }
+
+                // Ensure chat is loaded in TDLib cache before sendMessage
+                send_sync(cid, {{"@type", "getChat"}, {"chat_id", snapshot.td_chat_id}}, 5000);
+
+                json content = build_tdlib_upload_content(snapshot, abs_path);
                 auto res = send_sync(cid, {
                     {"@type", "sendMessage"},
                     {"chat_id", snapshot.td_chat_id},
                     {"input_message_content", content}
-                }, 15000);
+                }, 20000);
                 if (!res || res->value("@type", "") == "error") {
                     std::string e = res ? res->value("message", "sendMessage failed") : "sendMessage timed out";
-                    std::lock_guard<std::mutex> lk(uploads_mu_);
-                    for (auto& j : upload_jobs_) {
-                        if (j.id == cur_id && j.status == "uploading") {
-                            j.status = "failed";
-                            j.error = e;
-                        }
-                    }
+                    schedule_retry_or_fail(e);
                     continue;
                 }
                 int64_t tmid = res->value("id", int64_t{0});
@@ -1809,19 +1921,22 @@ public:
                     }
                 }
                 // Wait until updateFile marks completed, cancelled, or failed (max 30 min)
+                std::string final_st = "uploading";
                 for (int ticks = 0; ticks < 9000; ++ticks) {
-                    std::string st;
                     {
                         std::lock_guard<std::mutex> lk(uploads_mu_);
                         for (const auto& j : upload_jobs_) {
-                            if (j.id == cur_id) { st = j.status; break; }
+                            if (j.id == cur_id) { final_st = j.status; break; }
                         }
                     }
-                    if (st != "uploading") break;
+                    if (final_st != "uploading") break;
                     std::this_thread::sleep_for(std::chrono::milliseconds(200));
                 }
-                std::error_code ec;
-                std::filesystem::remove(snapshot.local_path, ec);
+                if (final_st == "completed" || final_st == "cancelled") {
+                    std::filesystem::remove(fpath, ec);
+                } else if (final_st == "uploading") {
+                    schedule_retry_or_fail("Upload progress timed out");
+                }
             }
         }).detach();
     }

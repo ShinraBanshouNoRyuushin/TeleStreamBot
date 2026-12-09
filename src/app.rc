@@ -1,13 +1,13 @@
 #include <windows.h>
 
-// Embed original TSB icon under both named resource "APP" (Go go-winres parity)
+// Embed C++23-branded TSB icon under both named resource "APP"
 // and numeric ID 1 (default Explorer / taskbar executable icon).
 1   ICON "../winres/app_icon.ico"
 APP ICON "../winres/app_icon.ico"
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION     4,5,0,0
-PRODUCTVERSION  4,5,0,0
+FILEVERSION     4,7,0,0
+PRODUCTVERSION  4,7,0,0
 FILEFLAGSMASK   0x3fL
 FILEFLAGS       0x0L
 FILEOS          VOS__WINDOWS32
@@ -20,11 +20,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "TeleStream Bot"
             VALUE "FileDescription",  "TeleStream Bot (C++23 + TDLib)"
-            VALUE "FileVersion",      "4.5.0.0"
-            VALUE "InternalName",     "tsb"
-            VALUE "OriginalFilename", "tsb.exe"
+            VALUE "FileVersion",      "4.7.0.0"
+            VALUE "InternalName",     "tsb-cpp-"
+            VALUE "OriginalFilename", "tsb-cpp-.exe"
             VALUE "ProductName",      "TeleStream Bot"
-            VALUE "ProductVersion",   "4.5.0-cpp23-tdlib"
+            VALUE "ProductVersion",   "4.7.0-cpp23-tdlib"
         END
     END
     BLOCK "VarFileInfo"

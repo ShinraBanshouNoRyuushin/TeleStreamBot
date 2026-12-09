@@ -16,7 +16,7 @@ namespace tsb {
 
 using json = nlohmann::json;
 
-inline constexpr const char* kVersionString = "4.5.0-cpp23-tdlib";
+inline constexpr const char* kVersionString = "4.7.0-cpp23-tdlib";
 inline constexpr const char* kRuntimeSettingsFile = "telestreambot.settings.json";
 
 inline std::string trim_copy(std::string s) {
@@ -148,6 +148,19 @@ struct RuntimeSettings {
     int stream_chunk_size_kb = 1024;
     bool stream_adaptive_fallback = true;
 
+    // v4.7.0: Upload Auto-Retry, UI Defaults, Channel Order & Network Interface Routing
+    int upload_retry_interval_sec = 15;
+    int upload_max_retries = 0; // 0 = retry indefinitely in-order until succeeded or cancelled
+    std::string default_send_mode = "document";
+    std::string default_view_mode = "details-thumbs";
+    std::string default_sort_by = "date-desc";
+    std::string default_group_by = "date";
+    std::vector<std::string> channel_order;
+    std::vector<std::string> net_iface_priority;
+    std::string net_iface_upload = "auto";
+    std::string net_iface_download = "auto";
+    std::string net_iface_general = "auto";
+
     void normalize(const std::string& primary_bot_token) {
         userbot_rate_mode = to_lower_copy(trim_copy(userbot_rate_mode));
         if (userbot_rate_mode != "absolute") userbot_rate_mode = "rps";
@@ -172,6 +185,12 @@ struct RuntimeSettings {
         bot_rate_burst = std::clamp(bot_rate_burst, 1, 200);
         stream_prefetch_chunks = std::clamp(stream_prefetch_chunks, 1, 16);
         stream_chunk_size_kb = normalize_chunk_size_kb(stream_chunk_size_kb);
+        upload_retry_interval_sec = std::clamp(upload_retry_interval_sec, 3, 600);
+        upload_max_retries = std::clamp(upload_max_retries, 0, 100);
+        if (default_send_mode != "media") default_send_mode = "document";
+        if (net_iface_upload.empty()) net_iface_upload = "auto";
+        if (net_iface_download.empty()) net_iface_download = "auto";
+        if (net_iface_general.empty()) net_iface_general = "auto";
     }
 
     json to_json() const {
@@ -192,6 +211,17 @@ struct RuntimeSettings {
             {"stream_prefetch_chunks", stream_prefetch_chunks},
             {"stream_chunk_size_kb", stream_chunk_size_kb},
             {"stream_adaptive_fallback", stream_adaptive_fallback},
+            {"upload_retry_interval_sec", upload_retry_interval_sec},
+            {"upload_max_retries", upload_max_retries},
+            {"default_send_mode", default_send_mode},
+            {"default_view_mode", default_view_mode},
+            {"default_sort_by", default_sort_by},
+            {"default_group_by", default_group_by},
+            {"channel_order", channel_order},
+            {"net_iface_priority", net_iface_priority},
+            {"net_iface_upload", net_iface_upload},
+            {"net_iface_download", net_iface_download},
+            {"net_iface_general", net_iface_general},
         };
     }
 
@@ -234,6 +264,32 @@ struct RuntimeSettings {
             base.stream_chunk_size_kb = j["stream_chunk_size_kb"].get<int>();
         if (j.contains("stream_adaptive_fallback") && j["stream_adaptive_fallback"].is_boolean())
             base.stream_adaptive_fallback = j["stream_adaptive_fallback"].get<bool>();
+        if (j.contains("upload_retry_interval_sec") && j["upload_retry_interval_sec"].is_number())
+            base.upload_retry_interval_sec = j["upload_retry_interval_sec"].get<int>();
+        if (j.contains("upload_max_retries") && j["upload_max_retries"].is_number())
+            base.upload_max_retries = j["upload_max_retries"].get<int>();
+        if (j.contains("default_send_mode") && j["default_send_mode"].is_string())
+            base.default_send_mode = j["default_send_mode"].get<std::string>();
+        if (j.contains("default_view_mode") && j["default_view_mode"].is_string())
+            base.default_view_mode = j["default_view_mode"].get<std::string>();
+        if (j.contains("default_sort_by") && j["default_sort_by"].is_string())
+            base.default_sort_by = j["default_sort_by"].get<std::string>();
+        if (j.contains("default_group_by") && j["default_group_by"].is_string())
+            base.default_group_by = j["default_group_by"].get<std::string>();
+        if (j.contains("channel_order") && j["channel_order"].is_array()) {
+            base.channel_order.clear();
+            for (const auto& el : j["channel_order"]) if (el.is_string()) base.channel_order.push_back(el.get<std::string>());
+        }
+        if (j.contains("net_iface_priority") && j["net_iface_priority"].is_array()) {
+            base.net_iface_priority.clear();
+            for (const auto& el : j["net_iface_priority"]) if (el.is_string()) base.net_iface_priority.push_back(el.get<std::string>());
+        }
+        if (j.contains("net_iface_upload") && j["net_iface_upload"].is_string())
+            base.net_iface_upload = j["net_iface_upload"].get<std::string>();
+        if (j.contains("net_iface_download") && j["net_iface_download"].is_string())
+            base.net_iface_download = j["net_iface_download"].get<std::string>();
+        if (j.contains("net_iface_general") && j["net_iface_general"].is_string())
+            base.net_iface_general = j["net_iface_general"].get<std::string>();
         return base;
     }
 };
