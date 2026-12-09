@@ -4172,6 +4172,7 @@ public:
             if (truly_completed) {
                 target->uploaded_bytes = target->total_bytes;
                 target->progress_pct = 99.0;
+                target->speed_bps = 0.0; // v4.43.0 Visual LBBDSA Fix: never double-count finished item speed in group Avg!
                 target->eta_sec = 0.0;
             }
             updated = true;
@@ -4255,6 +4256,10 @@ public:
             // v4.37.0 Observation 1 Fix: Automatically prune completed items/groups from the Upload Queue
             // after a brief 2.5s visual confirmation window (preserving session completed_count in the header pill).
             if (ok) schedule_auto_prune_completed_uploads();
+        } else {
+            std::lock_guard<std::mutex> lk(uploads_mu_);
+            if (early_send_results_.size() > 256) early_send_results_.clear();
+            early_send_results_[old_msg_id] = {ok, err_msg};
         }
     }
 
@@ -4469,7 +4474,14 @@ public:
                 if (j.id == cur_id) {
                     j.td_message_id = tmid;
                     if (sent_fid > 0) j.td_file_id = sent_fid;
-                    if (already_sent) {
+                    bool early_ok = false;
+                    if (tmid != 0) {
+                        if (auto eit = early_send_results_.find(tmid); eit != early_send_results_.end()) {
+                            early_ok = eit->second.first;
+                            early_send_results_.erase(eit);
+                        }
+                    }
+                    if (already_sent || early_ok) {
                         j.uploaded_bytes = j.total_bytes;
                         j.progress_pct = 100.0;
                         j.status = "completed";
@@ -4841,7 +4853,14 @@ public:
                     if (j.id == group_snaps[i].id) {
                         j.td_message_id = tmid;
                         if (sfid > 0) j.td_file_id = sfid;
-                        if (already_sent) {
+                        bool early_ok = false;
+                        if (tmid != 0) {
+                            if (auto eit = early_send_results_.find(tmid); eit != early_send_results_.end()) {
+                                early_ok = eit->second.first;
+                                early_send_results_.erase(eit);
+                            }
+                        }
+                        if (already_sent || early_ok) {
                             j.uploaded_bytes = j.total_bytes;
                             j.progress_pct = 100.0;
                             j.status = "completed";
@@ -5502,6 +5521,7 @@ private:
 
     mutable std::mutex uploads_mu_;
     std::vector<UploadJob> upload_jobs_;
+    std::unordered_map<int64_t, std::pair<bool, std::string>> early_send_results_; // v4.43.0 LBBDSA race-fix
     uint64_t upload_seq_ = 0;
     uint64_t upload_group_seq_ = 0;
     uint64_t upload_batch_seq_ = 0;
