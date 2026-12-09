@@ -16,7 +16,7 @@ namespace tsb {
 
 using json = nlohmann::json;
 
-inline constexpr const char* kVersionString = "4.7.0-cpp23-tdlib";
+inline constexpr const char* kVersionString = "4.8.0-cpp23-tdlib";
 inline constexpr const char* kRuntimeSettingsFile = "telestreambot.settings.json";
 
 inline std::string trim_copy(std::string s) {
@@ -160,6 +160,22 @@ struct RuntimeSettings {
     std::string net_iface_upload = "auto";
     std::string net_iface_download = "auto";
     std::string net_iface_general = "auto";
+    std::string log_level = "TRACE"; // Default ALWAYS TRACE (TRACE|DEBUG|INFO|WARN|ERROR)
+    json ui_state = json{
+        {"filter_all", true},
+        {"filter_media", true},
+        {"filter_text", true},
+        {"filter_other", true},
+        {"active_tab", "channel-browser"},
+        {"selected_channel", ""},
+        {"case_sensitive", false},
+        {"search_query", ""},
+        {"win_x", -1},
+        {"win_y", -1},
+        {"win_w", 1280},
+        {"win_h", 820},
+        {"win_maximized", false}
+    };
 
     void normalize(const std::string& primary_bot_token) {
         userbot_rate_mode = to_lower_copy(trim_copy(userbot_rate_mode));
@@ -191,6 +207,15 @@ struct RuntimeSettings {
         if (net_iface_upload.empty()) net_iface_upload = "auto";
         if (net_iface_download.empty()) net_iface_download = "auto";
         if (net_iface_general.empty()) net_iface_general = "auto";
+        {
+            std::string lv = to_lower_copy(trim_copy(log_level));
+            if (lv == "debug") log_level = "DEBUG";
+            else if (lv == "info") log_level = "INFO";
+            else if (lv == "warn" || lv == "warning") log_level = "WARN";
+            else if (lv == "error") log_level = "ERROR";
+            else log_level = "TRACE";
+        }
+        if (!ui_state.is_object()) ui_state = json::object();
     }
 
     json to_json() const {
@@ -222,6 +247,8 @@ struct RuntimeSettings {
             {"net_iface_upload", net_iface_upload},
             {"net_iface_download", net_iface_download},
             {"net_iface_general", net_iface_general},
+            {"log_level", log_level},
+            {"ui_state", ui_state},
         };
     }
 
@@ -290,6 +317,12 @@ struct RuntimeSettings {
             base.net_iface_download = j["net_iface_download"].get<std::string>();
         if (j.contains("net_iface_general") && j["net_iface_general"].is_string())
             base.net_iface_general = j["net_iface_general"].get<std::string>();
+        if (j.contains("log_level") && j["log_level"].is_string())
+            base.log_level = j["log_level"].get<std::string>();
+        if (j.contains("ui_state") && j["ui_state"].is_object()) {
+            if (!base.ui_state.is_object()) base.ui_state = json::object();
+            for (auto& [k, v] : j["ui_state"].items()) base.ui_state[k] = v;
+        }
         return base;
     }
 };

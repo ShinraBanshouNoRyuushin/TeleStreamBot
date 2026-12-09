@@ -423,29 +423,7 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
       z-index: 2 !important;
       clear: both !important;
     }
-    @media (max-width: 1240px) {
-      .sidebar { width: 175px !important; min-width: 175px !important; }
-      .channel-browser-split, .channel-split, .browser-grid {
-        grid-template-columns: minmax(0, 1fr) 260px !important;
-        gap: 10px !important;
-      }
-      .tg-actions { flex-wrap: wrap !important; justify-content: flex-end !important; max-width: 240px !important; }
-      #tsb-upload-hud { min-width: 175px !important; max-width: 210px !important; }
-    }
-    @media (max-width: 1024px) {
-      .sidebar { width: 148px !important; min-width: 148px !important; padding: 10px 8px !important; }
-      .main-content, main { padding: 12px !important; }
-      .channel-browser-split, .channel-split, .browser-grid {
-        display: flex !important; flex-direction: column !important; gap: 12px !important;
-      }
-      #channel-inspector, .inspector-panel, .channel-properties {
-        width: 100% !important; max-width: 100% !important; min-height: 120px !important; max-height: 220px !important;
-      }
-      .tg-msg-row { flex-wrap: wrap !important; gap: 8px !important; }
-      .tg-right-col { width: 100% !important; align-items: flex-start !important; margin-left: 0 !important; }
-      .tg-actions { max-width: 100% !important; justify-content: flex-start !important; }
-      #tsb-upload-hud { margin-left: 0 !important; width: 100% !important; max-width: 100% !important; }
-    }
+    /* Proportional viewport zoom preserves 100% original desktop layout across all window sizes */
 
     /* Custom Drag-Sortable Channel Selector + Crisp Aligned Chevron */
     .tsb-chan-wrap {
@@ -756,7 +734,15 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
               for (const x of arr) if (!seen.has(x.message_id)) tgMasterItems.push(x);
             }
             for (const x of arr) tgItemCache.set(Number(x.message_id), x);
-            setTimeout(() => applyLiveFilterSortAndRender(true), 20);
+            setTimeout(() => {
+              if (!window.__tsbFilterHydrated) {
+                window.__tsbFilterHydrated = true;
+                ensureAllFilterOption();
+                applyFilterStateToCheckboxes(uiStateCache);
+                bindUiStatePersistence();
+              }
+              applyLiveFilterSortAndRender(true);
+            }, 25);
           }
         }).catch(() => {});
       }
@@ -1766,31 +1752,52 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
   else boot();
 
   // =========================================================================
-  // 8. v4.7.0 Custom Drag-Sortable Channel Dropdown (Crisp Aligned Chevron)
+  // 8. v4.8.0 Custom Drag-Sortable Channel Dropdown (Zero-Freeze Guarded DnD)
   // =========================================================================
   let chanOrder = [];
+  let isReorderingChannels = false;
+  let isDraggingChannel = false;
   try { chanOrder = JSON.parse(localStorage.getItem('tsb_channel_order') || '[]'); } catch (_) {}
 
   function applySavedChannelOrder(sel) {
-    if (!sel || !chanOrder.length) return;
+    if (!sel || !chanOrder.length || isReorderingChannels) return;
     const opts = Array.from(sel.options);
     if (opts.length <= 1) return;
-    const curVal = sel.value;
-    opts.sort((a, b) => {
+    const desired = opts.slice().sort((a, b) => {
       const ia = chanOrder.indexOf(a.value);
       const ib = chanOrder.indexOf(b.value);
       return (ia === -1 ? 9999 : ia) - (ib === -1 ? 9999 : ib);
     });
-    opts.forEach(o => sel.appendChild(o));
-    if (curVal) sel.value = curVal;
+    // Only mutate DOM if order actually differs (prevents infinite MutationObserver loop!)
+    let changed = false;
+    for (let i = 0; i < opts.length; i++) {
+      if (opts[i] !== desired[i]) { changed = true; break; }
+    }
+    if (!changed) return;
+    isReorderingChannels = true;
+    try {
+      const curVal = sel.value;
+      desired.forEach(o => sel.appendChild(o));
+      if (curVal) sel.value = curVal;
+    } finally {
+      setTimeout(() => { isReorderingChannels = false; }, 0);
+    }
   }
 
   function ensureCustomChannelDropdown() {
     const sel = document.getElementById('channel-select');
-    if (!sel) return;
+    if (!sel || isDraggingChannel) return;
     applySavedChannelOrder(sel);
-    if (document.getElementById('tsb-chan-wrap')) {
-      syncCustomChannelDropdown();
+    const existingWrap = document.getElementById('tsb-chan-wrap');
+    if (existingWrap) {
+      const menu = document.getElementById('tsb-chan-menu');
+      const lbl = document.getElementById('tsb-chan-btn-label');
+      const activeOpt = sel.options[sel.selectedIndex] || sel.options[0];
+      if (lbl && activeOpt) lbl.textContent = activeOpt.textContent.trim();
+      // NEVER rebuild open menu while user is interacting/dragging!
+      if (!menu || !menu.classList.contains('open')) {
+        syncCustomChannelDropdown();
+      }
       return;
     }
     const wrap = document.createElement('div');
@@ -1815,21 +1822,28 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
       btn.classList.toggle('open', open);
     });
     document.addEventListener('click', (e) => {
-      if (!wrap.contains(e.target)) {
+      if (!isDraggingChannel && !wrap.contains(e.target)) {
         menu.classList.remove('open');
         btn.classList.remove('open');
       }
     });
-    sel.addEventListener('change', syncCustomChannelDropdown);
-    const mo = new MutationObserver(() => {
-      applySavedChannelOrder(sel);
-      syncCustomChannelDropdown();
+    sel.addEventListener('change', () => {
+      if (!isReorderingChannels) {
+        syncCustomChannelDropdown();
+        persistUiStatePatch({ selected_channel: sel.value });
+      }
     });
-    mo.observe(sel, { childList: true, subtree: true });
+    const mo = new MutationObserver(() => {
+      if (isReorderingChannels || isDraggingChannel) return;
+      applySavedChannelOrder(sel);
+      if (!menu.classList.contains('open')) syncCustomChannelDropdown();
+    });
+    mo.observe(sel, { childList: true });
     syncCustomChannelDropdown();
   }
 
   function syncCustomChannelDropdown() {
+    if (isDraggingChannel) return;
     const sel = document.getElementById('channel-select');
     const lbl = document.getElementById('tsb-chan-btn-label');
     const menu = document.getElementById('tsb-chan-menu');
@@ -1859,12 +1873,16 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
         syncCustomChannelDropdown();
       });
       row.addEventListener('dragstart', (e) => {
+        isDraggingChannel = true;
         dragVal = opt.value;
         row.classList.add('dragging');
-        e.dataTransfer.effectAllowed = 'move';
-        e.dataTransfer.setData('text/plain', opt.value);
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'move';
+          try { e.dataTransfer.setData('text/plain', opt.value); } catch (_) {}
+        }
       });
       row.addEventListener('dragend', () => {
+        isDraggingChannel = false;
         row.classList.remove('dragging');
         menu.querySelectorAll('.tsb-chan-opt').forEach(x => x.classList.remove('drag-over'));
       });
@@ -1875,9 +1893,11 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
       row.addEventListener('dragleave', () => row.classList.remove('drag-over'));
       row.addEventListener('drop', (e) => {
         e.preventDefault();
+        e.stopPropagation();
         row.classList.remove('drag-over');
-        const fromVal = dragVal || e.dataTransfer.getData('text/plain');
+        const fromVal = dragVal || (e.dataTransfer ? e.dataTransfer.getData('text/plain') : '');
         const toVal = opt.value;
+        isDraggingChannel = false;
         if (!fromVal || fromVal === toVal) return;
         const order = Array.from(sel.options).map(o => o.value);
         const fi = order.indexOf(fromVal), ti = order.indexOf(toVal);
@@ -2076,6 +2096,7 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
       setV('tsb-s-group-by', rt.default_group_by || 'date');
       setV('tsb-s-prefetch', rt.stream_prefetch_chunks ?? 4);
       setV('tsb-s-chunkkb', rt.stream_chunk_size_kb ?? 1024);
+      setV('tsb-s-loglevel', rt.log_level || 'TRACE');
     } catch (_) {}
   }
 
@@ -2167,6 +2188,16 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
           </div>
           <div class="tsb-set-field"><label for="tsb-s-prefetch">Stream Prefetch Chunks</label><input type="number" id="tsb-s-prefetch" min="1" max="16" value="4"></div>
           <div class="tsb-set-field"><label for="tsb-s-chunkkb">Stream Chunk Size (KB)</label><input type="number" id="tsb-s-chunkkb" min="64" max="4096" value="1024"></div>
+          <div class="tsb-set-field">
+            <label for="tsb-s-loglevel">Centralized Log Level (Default: TRACE)</label>
+            <select id="tsb-s-loglevel">
+              <option value="TRACE">TRACE (All I/O &amp; Events — Default)</option>
+              <option value="DEBUG">DEBUG</option>
+              <option value="INFO">INFO</option>
+              <option value="WARN">WARN</option>
+              <option value="ERROR">ERROR</option>
+            </select>
+          </div>
         </div>
         <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:12px;">
           <label class="tsb-set-check"><input type="checkbox" id="tsb-s-ub-en"> Userbot Enabled</label>
@@ -2203,7 +2234,8 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
           default_sort_by: document.getElementById('tsb-s-sort-by').value,
           default_group_by: document.getElementById('tsb-s-group-by').value,
           stream_prefetch_chunks: Number(document.getElementById('tsb-s-prefetch').value) || 4,
-          stream_chunk_size_kb: Number(document.getElementById('tsb-s-chunkkb').value) || 1024
+          stream_chunk_size_kb: Number(document.getElementById('tsb-s-chunkkb').value) || 1024,
+          log_level: (document.getElementById('tsb-s-loglevel')?.value || 'TRACE')
         }
       };
       try {
@@ -2232,6 +2264,116 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
     ensureCustomChannelDropdown();
     ensureSettingsPanels();
   }, 500);
+
+
+  // =========================================================================
+  // 10. v4.8.0 Proportional Layout Scaling (Preserves 100% Original Layout)
+  // =========================================================================
+  function applyProportionalScale() {
+    const DESIGN_W = 1400;
+    const vw = window.innerWidth || DESIGN_W;
+    const vh = window.innerHeight || 860;
+    document.documentElement.style.zoom = '1';
+    if (vw < DESIGN_W) {
+      const z = Math.max(0.50, vw / DESIGN_W);
+      document.body.style.width = DESIGN_W + 'px';
+      document.body.style.minWidth = DESIGN_W + 'px';
+      document.body.style.minHeight = Math.ceil(vh / z) + 'px';
+      document.body.style.zoom = z.toFixed(5);
+    } else {
+      document.body.style.width = '';
+      document.body.style.minWidth = '';
+      document.body.style.minHeight = '';
+      document.body.style.zoom = '1';
+    }
+  }
+  applyProportionalScale();
+  window.addEventListener('resize', applyProportionalScale);
+
+  // =========================================================================
+  // 11. v4.8.0 Default "All" Filter Always + Full Persistent GUI State Config
+  // =========================================================================
+  let uiStateLoaded = false;
+  let uiStateCache = { filter_all: true, filter_media: true, filter_text: true, filter_other: true };
+  let uiSaveTimer = null;
+
+  function persistUiStatePatch(patch) {
+    Object.assign(uiStateCache, patch || {});
+    if (uiSaveTimer) clearTimeout(uiSaveTimer);
+    uiSaveTimer = setTimeout(() => {
+      fetch('/api/config/ui-state', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(uiStateCache)
+      }).catch(() => {});
+    }, 180);
+  }
+
+  function applyFilterStateToCheckboxes(st) {
+    const cbAll = document.getElementById('tsb-filter-all-cb');
+    const cbM = document.getElementById('channel-filter-media');
+    const cbT = document.getElementById('channel-filter-text');
+    const cbO = document.getElementById('channel-filter-empty');
+    if (!cbM || !cbT || !cbO) return false;
+    const fAll = st.filter_all !== undefined ? !!st.filter_all : true;
+    const fM = st.filter_media !== undefined ? !!st.filter_media : true;
+    const fT = st.filter_text !== undefined ? !!st.filter_text : true;
+    const fO = st.filter_other !== undefined ? !!st.filter_other : true;
+    cbM.checked = fAll ? true : fM;
+    cbT.checked = fAll ? true : fT;
+    cbO.checked = fAll ? true : fO;
+    if (cbAll) cbAll.checked = (cbM.checked && cbT.checked && cbO.checked);
+    updateFilterButtonLabel();
+    applyLiveFilterSortAndRender(true);
+    return true;
+  }
+
+  function bindUiStatePersistence() {
+    const cbAll = document.getElementById('tsb-filter-all-cb');
+    const cbM = document.getElementById('channel-filter-media');
+    const cbT = document.getElementById('channel-filter-text');
+    const cbO = document.getElementById('channel-filter-empty');
+    if (cbM && !cbM.dataset.tsbPersistBound) {
+      cbM.dataset.tsbPersistBound = '1';
+      const saveFilters = () => {
+        const m = !!cbM.checked, t = !!(cbT && cbT.checked), o = !!(cbO && cbO.checked);
+        persistUiStatePatch({ filter_all: (m && t && o), filter_media: m, filter_text: t, filter_other: o });
+      };
+      [cbAll, cbM, cbT, cbO].filter(Boolean).forEach(el => el.addEventListener('change', saveFilters));
+    }
+    // Persist active sidebar tab clicks
+    document.querySelectorAll('.nav-item[data-page]').forEach(nav => {
+      if (nav.dataset.tsbNavBound) return;
+      nav.dataset.tsbNavBound = '1';
+      nav.addEventListener('click', () => {
+        persistUiStatePatch({ active_tab: nav.getAttribute('data-page') || 'channel-browser' });
+      });
+    });
+  }
+
+  async function initPersistentUiState() {
+    if (uiStateLoaded) return;
+    uiStateLoaded = true;
+    try {
+      const r = await fetch('/api/config/ui-state');
+      const d = await r.json();
+      if (d && d.ok && d.ui_state && typeof d.ui_state === 'object') {
+        uiStateCache = Object.assign({ filter_all: true, filter_media: true, filter_text: true, filter_other: true }, d.ui_state);
+      }
+    } catch (_) {}
+    // Ensure All is applied as soon as filter checkboxes exist
+    const tryApply = () => {
+      ensureAllFilterOption();
+      if (applyFilterStateToCheckboxes(uiStateCache)) {
+        bindUiStatePersistence();
+      } else {
+        setTimeout(tryApply, 200);
+      }
+    };
+    tryApply();
+  }
+  initPersistentUiState();
+  setInterval(bindUiStatePersistence, 1000);
 
 })();
 )TSBTG";

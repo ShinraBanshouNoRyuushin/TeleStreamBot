@@ -1,3 +1,5 @@
+#include "../third_party/json.hpp"
+#include <fstream>
 #pragma once
 #ifdef _WIN32
 
@@ -255,17 +257,76 @@ private:
     std::atomic<ULONG> ref_{1};
 };
 
+
+inline void save_win32_window_state(HWND hwnd) {
+    if (!hwnd) return;
+    WINDOWPLACEMENT wp{};
+    wp.length = sizeof(WINDOWPLACEMENT);
+    if (!GetWindowPlacement(hwnd, &wp)) return;
+    bool maximized = (wp.showCmd == SW_SHOWMAXIMIZED);
+    RECT rc = wp.rcNormalPosition;
+    int w = rc.right - rc.left;
+    int h = rc.bottom - rc.top;
+    if (w < 400 || h < 300) return;
+    try {
+        nlohmann::json root = nlohmann::json::object();
+        {
+            std::ifstream ifs("telestreambot.settings.json");
+            if (ifs.is_open()) { try { ifs >> root; } catch (...) { root = nlohmann::json::object(); } }
+        }
+        if (!root.is_object()) root = nlohmann::json::object();
+        if (!root.contains("ui_state") || !root["ui_state"].is_object()) root["ui_state"] = nlohmann::json::object();
+        root["ui_state"]["win_x"] = static_cast<int>(rc.left);
+        root["ui_state"]["win_y"] = static_cast<int>(rc.top);
+        root["ui_state"]["win_w"] = w;
+        root["ui_state"]["win_h"] = h;
+        root["ui_state"]["win_maximized"] = maximized;
+        std::ofstream ofs("telestreambot.settings.json", std::ios::trunc);
+        if (ofs.is_open()) { ofs << root.dump(2); ofs.flush(); }
+    } catch (...) {}
+}
+
+inline void load_win32_window_state(int& x, int& y, int& w, int& h, bool& maximized) {
+    try {
+        std::ifstream ifs("telestreambot.settings.json");
+        if (!ifs.is_open()) return;
+        nlohmann::json root;
+        ifs >> root;
+        if (!root.is_object() || !root.contains("ui_state") || !root["ui_state"].is_object()) return;
+        const auto& ui = root["ui_state"];
+        int lw = ui.value("win_w", 0);
+        int lh = ui.value("win_h", 0);
+        int lx = ui.value("win_x", -1);
+        int ly = ui.value("win_y", -1);
+        if (lw >= 640 && lw <= 7680) w = lw;
+        if (lh >= 480 && lh <= 4320) h = lh;
+        int sw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        int sh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if (lx >= -100 && lx < sw - 120) x = lx;
+        if (ly >= -100 && ly < sh - 120) y = ly;
+        maximized = ui.value("win_maximized", false);
+    } catch (...) {}
+}
+
 inline LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
+    case WM_EXITSIZEMOVE:
+        save_win32_window_state(hwnd);
+        return 0;
+
     case WM_SIZE:
         if (g_gui.controller) {
             RECT bounds{};
             GetClientRect(hwnd, &bounds);
             g_gui.controller->put_Bounds(bounds);
         }
+        if (wParam == SIZE_MAXIMIZED || wParam == SIZE_RESTORED) {
+            save_win32_window_state(hwnd);
+        }
         return 0;
 
     case WM_CLOSE:
+        save_win32_window_state(hwnd);
         // Hide to system tray instead of closing (exact Go TSB parity)
         ShowWindow(hwnd, SW_HIDE);
         return 0;
@@ -412,6 +473,8 @@ inline void run_windows_gui(const AppConfig& cfg, ConsoleHub& hub) {
     int screen_h = GetSystemMetrics(SM_CYSCREEN);
     int x = (screen_w > width) ? (screen_w - width) / 2 : CW_USEDEFAULT;
     int y = (screen_h > height) ? (screen_h - height) / 2 : CW_USEDEFAULT;
+    bool start_maximized = false;
+    load_win32_window_state(x, y, width, height, start_maximized);
 
     HWND hwnd = CreateWindowExW(
         0,

@@ -786,6 +786,39 @@ private:
             return;
         }
 
+        hub_.io_trace("IN", "http_req", req.method + " " + req.path, static_cast<int64_t>(req.body.size()),
+                      {{"method", req.method}, {"path", req.path}, {"query_count", req.query.size()}});
+
+        if (req.path == "/api/config/ui-state" && req.method == "GET") {
+            auto rs = cfg_.get_runtime();
+            send_json(fd, 200, {{"ok", true}, {"ui_state", rs.ui_state}, {"log_level", rs.log_level}});
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/config/ui-state" && (req.method == "PUT" || req.method == "POST")) {
+            try {
+                json body = json::parse(req.body);
+                auto rs = cfg_.get_runtime();
+                if (!rs.ui_state.is_object()) rs.ui_state = json::object();
+                if (body.is_object()) {
+                    for (auto& [k, v] : body.items()) rs.ui_state[k] = v;
+                }
+                RuntimeSettings saved;
+                std::string serr;
+                if (!cfg_.save_runtime(rs, saved, serr)) {
+                    send_json(fd, 400, {{"error", serr}});
+                } else {
+                    hub_.io_trace("WRITE", "ui_state", kRuntimeSettingsFile, static_cast<int64_t>(req.body.size()), {{"keys", body.size()}});
+                    send_json(fd, 200, {{"ok", true}, {"ui_state", saved.ui_state}});
+                }
+            } catch (const std::exception& e) {
+                send_json(fd, 400, {{"error", e.what()}});
+            }
+            close_socket(fd);
+            return;
+        }
+
         if (req.path == "/ui") {
             auto asset = assets::find_asset("control_room.html");
             if (asset) {
@@ -1264,7 +1297,8 @@ private:
                     }
                     td_.update_rate_limit(saved.bot_rate_rps, saved.bot_rate_burst);
                 }
-                hub_.log("INFO", "Saved application settings (v4.7.0)");
+                hub_.set_log_level(saved.log_level);
+                hub_.log("INFO", "Saved application settings (v4.8.0, log_level=" + saved.log_level + ")");
                 send_json(fd, 200, {{"ok", true}, {"runtime", saved.to_json()}});
             } catch (const std::exception& e) {
                 send_json(fd, 400, {{"error", e.what()}});
@@ -1411,6 +1445,7 @@ private:
                         std::ofstream ofs(saved_path, std::ios::binary | std::ios::trunc);
                         ofs.write(pdata.data(), static_cast<std::streamsize>(pdata.size()));
                         ofs.flush();
+                        hub_.io_trace("WRITE", "upload_stage", saved_path, static_cast<int64_t>(pdata.size()), {{"file_name", file_name}});
                         total_bytes = static_cast<int64_t>(pdata.size());
                     }
                 }
@@ -1492,6 +1527,7 @@ private:
         }
 
         if (req.path == "/api/diag" || req.path == "/api/ui-event") {
+            hub_.io_trace("IN", "ui_event", req.path, static_cast<int64_t>(req.body.size()), {{"raw", req.body.substr(0, 512)}});
             send_json(fd, 200, {{"ok", true}});
             close_socket(fd);
             return;

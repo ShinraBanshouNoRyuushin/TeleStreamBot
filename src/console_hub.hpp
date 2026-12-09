@@ -81,7 +81,45 @@ public:
         return trace_file_path_;
     }
 
+    static int level_rank(const std::string& lv) {
+        if (lv == "TRACE") return 0;
+        if (lv == "DEBUG") return 1;
+        if (lv == "INFO")  return 2;
+        if (lv == "WARN" || lv == "WARNING") return 3;
+        if (lv == "ERROR") return 4;
+        return 2;
+    }
+
+    void set_log_level(const std::string& lv) {
+        std::string u = lv;
+        for (auto& c : u) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        if (u != "TRACE" && u != "DEBUG" && u != "INFO" && u != "WARN" && u != "ERROR") u = "TRACE";
+        min_level_rank_.store(level_rank(u));
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            min_level_name_ = u;
+        }
+        trace("logging", "level_changed", {{"level", u}});
+    }
+
+    std::string get_log_level() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return min_level_name_;
+    }
+
+    void io_trace(const std::string& direction, const std::string& component,
+                  const std::string& target, int64_t bytes, const json& extra = json::object()) {
+        if (min_level_rank_.load() > 0) return; // TRACE level
+        json f = extra.is_object() ? extra : json::object();
+        f["dir"] = direction;
+        f["component"] = component;
+        f["target"] = target;
+        f["bytes"] = bytes;
+        trace("io." + component, direction, f);
+    }
+
     void log(const std::string& level, const std::string& msg) {
+        if (level_rank(level) < min_level_rank_.load()) return;
         std::string ts = iso_now();
         std::function<void(const std::string&)> cb;
         {
@@ -112,8 +150,12 @@ public:
     }
 
     void trace(const std::string& category, const std::string& event, const json& fields = json::object()) {
+        if (min_level_rank_.load() > 0 && category != "lifecycle") return;
+        uint64_t seq = ++trace_seq_;
         std::string ts = iso_now();
         json rec = {
+            {"seq", seq},
+            {"level", "TRACE"},
             {"timestamp", ts},
             {"category", category},
             {"event", event},
@@ -375,6 +417,9 @@ private:
     std::ofstream trace_file_;
     std::string log_file_path_;
     std::string trace_file_path_;
+    std::atomic<int> min_level_rank_{0}; // Default ALWAYS TRACE (0)
+    std::string min_level_name_ = "TRACE";
+    std::atomic<uint64_t> trace_seq_{0};
     std::chrono::steady_clock::time_point start_time_;
     std::atomic<int64_t> total_requests_{0};
     std::atomic<int64_t> active_streams_{0};
