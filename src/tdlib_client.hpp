@@ -522,14 +522,26 @@ public:
             pending_[extra] = std::move(prom);
         }
 
-        lib_.send(td_client_id, req.dump());
+        const std::string req_type = req.value("@type", "unknown");
+        const std::string req_dump = req.dump();
+        lib_.send(td_client_id, req_dump);
 
         if (fut.wait_for(std::chrono::milliseconds(timeout_ms)) == std::future_status::ready) {
-            return fut.get();
+            auto r = fut.get();
+            if (r.is_object() && r.value("@type", "") == "error") {
+                hub_.io_trace("ERR", "tdlib_rpc_err", req_type, static_cast<int64_t>(req_dump.size()),
+                              {{"client_id", td_client_id}, {"code", r.value("code", 0)},
+                               {"message", r.value("message", "")}});
+            }
+            return r;
         }
 
-        std::lock_guard<std::mutex> lk(pending_mu_);
-        pending_.erase(extra);
+        {
+            std::lock_guard<std::mutex> lk(pending_mu_);
+            pending_.erase(extra);
+        }
+        hub_.io_trace("ERR", "tdlib_rpc_timeout", req_type, static_cast<int64_t>(req_dump.size()),
+                      {{"client_id", td_client_id}, {"timeout_ms", timeout_ms}});
         return std::nullopt;
     }
 
@@ -3234,6 +3246,9 @@ public:
     void apply_network_adapter_routing() {
         auto rs = cfg_.get_runtime();
         auto scanned = apply_priority_order(scan_network_interfaces(), rs.net_iface_priority);
+        hub_.io_trace("NET", "net_iface_scan", "apply_network_adapter_routing", static_cast<int64_t>(scanned.size()),
+                      {{"iface_count", scanned.size()}, {"pref_upload", rs.net_iface_upload},
+                       {"pref_download", rs.net_iface_download}, {"pref_general", rs.net_iface_general}});
 
         auto find_iface = [&](const std::string& pref, const std::string& fallback_pref) -> const NetworkInterfaceInfo* {
             std::string p = pref;
@@ -3258,6 +3273,13 @@ public:
                 role_proxy_status_[role] = RoleProxyStatus{};
                 return;
             }
+            px.set_trace_callback([this, role](const std::string& dir, const std::string& ep, int64_t bytes,
+                                               const std::string& ad, const std::string& bip,
+                                               int64_t txb, int64_t rxb, const std::string& det) {
+                hub_.io_trace("PROXY_" + dir, "adapter_proxy", ep, bytes,
+                              {{"role", role}, {"adapter", ad}, {"bind_ip", bip},
+                               {"tx_bytes", txb}, {"rx_bytes", rxb}, {"detail", det}});
+            });
             if (!px.start(*chosen, log_fn)) {
                 hub_.log("ERROR", "Failed to start local " + role + " SOCKS5 proxy for '" + chosen->name + "' (" + chosen->ipv4 + ")");
             } else {
@@ -4321,7 +4343,10 @@ public:
                         else
                             ftype = "fileTypeVideo";
                     }
-                    int prio = std::max(1, 32 - static_cast<int>(idx));
+                    // v4.33.0 Point 2 Fix: Equal TDLib priority (32) for ALL active slots in the strict-FIFO window!
+                    // Descending priorities (32, 31, 30...) caused TDLib ResourceManager strict priority preemption
+                    // (starving slots 2..N at 0 B/s). Equal priority shares upload connections across all N active files simultaneously!
+                    const int prio = 32;
                     auto t_pre0 = std::chrono::steady_clock::now();
                     json pre_req = {
                         {"@type", "preliminaryUploadFile"},
@@ -4331,21 +4356,36 @@ public:
                     };
                     auto pre_res = send_sync(cid, pre_req, 15000);
                     auto pre_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t_pre0).count();
+                    const int pfid = (pre_res && pre_res->value("@type", "") == "file") ? pre_res->value("id", 0) : 0;
+                    const bool has_remote = pre_res && pre_res->contains("remote") && (*pre_res)["remote"].is_object();
+                    const bool already_up = has_remote && (*pre_res)["remote"].value("is_uploading_completed", false);
+                    const int64_t up_sz = has_remote ? (*pre_res)["remote"].value("uploaded_size", int64_t{0}) : 0;
+                    const std::string rem_id = has_remote ? (*pre_res)["remote"].value("id", "") : "";
                     hub_.io_trace("UPLOAD", "tdlib_pre_upload", item.file_name, item.total_bytes,
                                   {{"fifo_idx", idx}, {"priority", prio}, {"grp_conc", grp_conc}, {"duration_ms", pre_ms},
+                                   {"td_file_id", pfid}, {"already_up", already_up}, {"uploaded_size", up_sz},
+                                   {"remote_id_len", static_cast<int>(rem_id.size())},
+                                   {"active_window", static_cast<int>(active_indices.size()) + (already_up ? 0 : 1)},
                                    {"td_type", pre_res ? pre_res->value("@type", "") : "timeout"},
                                    {"td_error", (pre_res && pre_res->value("@type", "") == "error") ? pre_res->value("message", "") : ""}});
-                    if (!pre_res || pre_res->value("@type", "") != "file") return false;
-                    int pfid = pre_res->value("id", 0);
-                    if (pfid <= 0) return false;
+                    if (!pre_res || pre_res->value("@type", "") != "file" || pfid <= 0) return false;
                     {
                         std::lock_guard<std::mutex> lk(uploads_mu_);
                         for (auto& j : upload_jobs_) {
-                            if (j.id == item.id) { j.td_file_id = pfid; break; }
+                            if (j.id == item.id) {
+                                j.td_file_id = pfid;
+                                if (already_up) {
+                                    j.uploaded_bytes = j.total_bytes;
+                                    j.progress_pct = 100.0;
+                                } else if (up_sz > j.uploaded_bytes && j.total_bytes > 0) {
+                                    j.uploaded_bytes = std::min(up_sz, j.total_bytes);
+                                    j.progress_pct = std::min(99.5, (static_cast<double>(j.uploaded_bytes) * 100.0) / static_cast<double>(j.total_bytes));
+                                }
+                                break;
+                            }
                         }
+                        if (already_up) broadcast_upload_sync(true);
                     }
-                    bool already_up = pre_res->contains("remote") && (*pre_res)["remote"].is_object() &&
-                                      (*pre_res)["remote"].value("is_uploading_completed", false);
                     if (!already_up) active_indices.push_back(idx);
                     return true;
                 };
@@ -4755,13 +4795,19 @@ private:
                 }
             } else if (type == "updateMessageSendSucceeded") {
                 int64_t old_mid = msg.value("old_message_id", int64_t{0});
+                int64_t new_mid = (msg.contains("message") && msg["message"].is_object()) ? msg["message"].value("id", int64_t{0}) : 0;
                 handle_upload_send_result(old_mid, true, "");
                 int64_t ch_id = (msg.contains("message") && msg["message"].is_object()) ? msg["message"].value("chat_id", int64_t{0}) : 0;
+                hub_.io_trace("EVENT", "tdlib_event", type, 0,
+                              {{"client_id", cid}, {"chat_id", ch_id}, {"old_mid", old_mid}, {"new_mid", new_mid}});
                 invalidate_items_cache();
                 hub_.broadcast_event("tg_sync", {{"kind", type}, {"chat_id", to_positive_chat_id(ch_id)}, {"td_chat_id", ch_id}});
             } else if (type == "updateMessageSendFailed") {
                 int64_t old_mid = msg.value("old_message_id", int64_t{0});
                 std::string em = (msg.contains("error") && msg["error"].is_object()) ? msg["error"].value("message", "Send failed") : "Send failed";
+                int ecode = (msg.contains("error") && msg["error"].is_object()) ? msg["error"].value("code", 0) : 0;
+                hub_.io_trace("ERR", "tdlib_event", type, 0,
+                              {{"client_id", cid}, {"old_mid", old_mid}, {"code", ecode}, {"message", em}});
                 handle_upload_send_result(old_mid, false, em);
                 hub_.log("ERROR", "TDLib updateMessageSendFailed (old_mid=" + std::to_string(old_mid) + "): " + em);
             } else if (type == "updateChatDraftMessage") {

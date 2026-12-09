@@ -142,6 +142,19 @@ public:
                 log_file_ << "[" << ts << "] [" << level << "] " << msg << "\n";
                 log_file_.flush();
             }
+            if (trace_file_.is_open()) {
+                uint64_t seq = ++trace_seq_;
+                json trec = {
+                    {"seq", seq},
+                    {"level", level},
+                    {"timestamp", ts},
+                    {"category", "log"},
+                    {"event", level},
+                    {"fields", {{"message", msg}}}
+                };
+                trace_file_ << trec.dump() << "\n";
+                trace_file_.flush();
+            }
         }
 #ifndef _WIN32
         std::fprintf(stderr, "[%s] [%s] %s\n", ts.c_str(), level.c_str(), msg.c_str());

@@ -6885,8 +6885,73 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     }
     .tsb-sfb-icon-btn:hover { background: rgba(148,163,184,0.14); color: #fff; }
     #tsb-sfb-list {
-      flex: 1 1 auto; overflow-y: auto; max-height: 360px; padding: 4px 14px 8px;
+      flex: 1 1 auto; overflow-y: auto; max-height: 360px; padding: 4px 10px 8px 14px;
       display: flex; flex-direction: column; gap: 4px;
+    }
+    /* v4.33.0 Point 1 Fix: Signature Colorful Neon Cyan-Violet-Crimson Scrollbar across Send File Box & ALL TSB Modals/Panels */
+    #tsb-sfb-list,
+    #tsb-sfb-caption,
+    .tsb-uq-body,
+    .tsb-uq-group-items,
+    .tsb-tg-chat-list,
+    .tsb-tg-special-body,
+    .tsb-tg-feed,
+    .tsb-tg-drawer-body {
+      scrollbar-width: thin !important;
+      scrollbar-color: #ff4d88 rgba(8, 19, 41, 0.88) !important;
+    }
+    #tsb-sfb-list::-webkit-scrollbar,
+    #tsb-sfb-caption::-webkit-scrollbar,
+    .tsb-uq-body::-webkit-scrollbar,
+    .tsb-uq-group-items::-webkit-scrollbar,
+    .tsb-tg-chat-list::-webkit-scrollbar,
+    .tsb-tg-special-body::-webkit-scrollbar,
+    .tsb-tg-feed::-webkit-scrollbar,
+    .tsb-tg-drawer-body::-webkit-scrollbar {
+      width: 10px !important;
+      height: 10px !important;
+    }
+    #tsb-sfb-list::-webkit-scrollbar-track,
+    #tsb-sfb-caption::-webkit-scrollbar-track,
+    .tsb-uq-body::-webkit-scrollbar-track,
+    .tsb-uq-group-items::-webkit-scrollbar-track,
+    .tsb-tg-chat-list::-webkit-scrollbar-track,
+    .tsb-tg-special-body::-webkit-scrollbar-track,
+    .tsb-tg-feed::-webkit-scrollbar-track,
+    .tsb-tg-drawer-body::-webkit-scrollbar-track {
+      margin-block: 6px;
+      border-radius: 999px !important;
+      background: linear-gradient(180deg, rgba(17, 41, 78, 0.94) 0%, rgba(8, 19, 41, 0.96) 100%) !important;
+      border: 1px solid rgba(74, 112, 178, 0.42) !important;
+    }
+    #tsb-sfb-list::-webkit-scrollbar-thumb,
+    #tsb-sfb-caption::-webkit-scrollbar-thumb,
+    .tsb-uq-body::-webkit-scrollbar-thumb,
+    .tsb-uq-group-items::-webkit-scrollbar-thumb,
+    .tsb-tg-chat-list::-webkit-scrollbar-thumb,
+    .tsb-tg-special-body::-webkit-scrollbar-thumb,
+    .tsb-tg-feed::-webkit-scrollbar-thumb,
+    .tsb-tg-drawer-body::-webkit-scrollbar-thumb {
+      border-radius: 999px !important;
+      background: linear-gradient(180deg, #38d3ff 0%, #a855f7 50%, #ff4d88 100%) !important;
+      border: 2px solid rgba(8, 19, 41, 0.88) !important;
+      box-shadow: 0 0 12px rgba(255, 77, 136, 0.42) !important;
+    }
+    #tsb-sfb-list::-webkit-scrollbar-thumb:hover,
+    #tsb-sfb-caption::-webkit-scrollbar-thumb:hover,
+    .tsb-uq-body::-webkit-scrollbar-thumb:hover,
+    .tsb-uq-group-items::-webkit-scrollbar-thumb:hover,
+    .tsb-tg-chat-list::-webkit-scrollbar-thumb:hover,
+    .tsb-tg-special-body::-webkit-scrollbar-thumb:hover,
+    .tsb-tg-feed::-webkit-scrollbar-thumb:hover,
+    .tsb-tg-drawer-body::-webkit-scrollbar-thumb:hover {
+      background: linear-gradient(180deg, #66e2ff 0%, #c084fc 50%, #ff79ab 100%) !important;
+      box-shadow: 0 0 16px rgba(255, 121, 171, 0.60) !important;
+    }
+    #tsb-sfb-list::-webkit-scrollbar-corner,
+    .tsb-uq-body::-webkit-scrollbar-corner,
+    .tsb-uq-group-items::-webkit-scrollbar-corner {
+      background: transparent !important;
     }
     .tsb-sfb-row {
       display: flex; align-items: center; gap: 12px; padding: 7px 6px; border-radius: 10px;
@@ -9386,6 +9451,13 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     ];
     sel.innerHTML = opts.map(([v, t]) => `<option value="${v}">${t}</option>`).join('');
     if (opts.some(([v]) => v === prevVal)) sel.value = prevVal;
+    sel.addEventListener('change', () => {
+      const m = String(sel.value || 'queue');
+      const n = m === 'queue' ? 1 : (parseInt(m.replace('parallel', ''), 10) || 4);
+      const concEl = document.getElementById('tsb-s-max-conc');
+      if (concEl) concEl.value = String(n);
+      window.__tsbMaxConcurrentUploads = n;
+    });
   }
 
   setInterval(() => {

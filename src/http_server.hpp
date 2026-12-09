@@ -413,10 +413,17 @@ private:
         oss << "\r\n";
         std::string hdr = oss.str();
         send_all(fd, hdr.data(), hdr.size());
+        int64_t sent_total = static_cast<int64_t>(hdr.size());
         if (!head_only && body && body_len > 0) {
             send_all(fd, body, body_len);
+            sent_total += static_cast<int64_t>(body_len);
         }
+        tl_http_status() = status;
+        tl_http_bytes() += sent_total;
     }
+
+    static int& tl_http_status() { thread_local int s = 0; return s; }
+    static int64_t& tl_http_bytes() { thread_local int64_t b = 0; return b; }
 
     static void send_json(socket_t fd, int status, const json& j) {
         std::string s = j.dump();
@@ -864,6 +871,8 @@ private:
             return;
         }
 
+        tl_http_status() = 0;
+        tl_http_bytes() = 0;
         auto http_req_t0 = std::chrono::steady_clock::now();
         hub_.io_trace("IN", "http_req", req.method + " " + req.path, static_cast<int64_t>(req.body.size()),
                       {{"method", req.method}, {"path", req.path}, {"query_count", req.query.size()}});
@@ -873,8 +882,8 @@ private:
             std::chrono::steady_clock::time_point t0;
             ~HttpTraceExitGuard() {
                 auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-                hub.io_trace("OUT", "http_res", method + " " + path, 0,
-                             {{"method", method}, {"path", path}, {"duration_ms", ms}});
+                hub.io_trace("OUT", "http_res", method + " " + path, tl_http_bytes(),
+                             {{"method", method}, {"path", path}, {"status", tl_http_status()}, {"duration_ms", ms}});
             }
         } http_trace_exit_guard{hub_, req.method, req.path, http_req_t0};
 
@@ -1143,6 +1152,12 @@ private:
                     std::string eerr;
                     cfg_.save_env_file(eerr);
                 }
+                hub_.io_trace("WRITE", "config_save", "/api/config/userbot-settings", static_cast<int64_t>(req.body.size()),
+                              {{"channel_multi_upload_mode", saved.channel_multi_upload_mode},
+                               {"max_concurrent_uploads", saved.max_concurrent_uploads},
+                               {"effective_concurrent", saved.effective_concurrent_uploads()},
+                               {"startup_page", saved.startup_page},
+                               {"log_level", saved.log_level}});
                 send_json(fd, 200, {
                     {"ok", true},
                     {"settings", saved.to_json()},

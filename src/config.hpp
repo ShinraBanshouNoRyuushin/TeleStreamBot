@@ -16,7 +16,7 @@ namespace tsb {
 
 using json = nlohmann::json;
 
-inline constexpr const char* kVersionString = "4.32.0-cpp23-tdlib";
+inline constexpr const char* kVersionString = "4.33.0-cpp23-tdlib";
 inline constexpr const char* kRuntimeSettingsFile = "telestreambot.settings.json";
 
 inline std::string trim_copy(std::string s) {
@@ -323,7 +323,9 @@ struct RuntimeSettings {
             base.userbot_upload_connections = j["userbot_upload_connections"].get<int>();
         if (j.contains("userbot_allowed_chats") && j["userbot_allowed_chats"].is_string())
             base.userbot_allowed_chats = j["userbot_allowed_chats"].get<std::string>();
-        if (j.contains("channel_multi_upload_mode") && j["channel_multi_upload_mode"].is_string())
+        const bool has_mode_key = j.contains("channel_multi_upload_mode") && j["channel_multi_upload_mode"].is_string();
+        const bool has_conc_key = j.contains("max_concurrent_uploads") && j["max_concurrent_uploads"].is_number();
+        if (has_mode_key)
             base.channel_multi_upload_mode = j["channel_multi_upload_mode"].get<std::string>();
         if (j.contains("startup_page") && j["startup_page"].is_string())
             base.startup_page = j["startup_page"].get<std::string>();
@@ -394,6 +396,14 @@ struct RuntimeSettings {
         if (j.contains("ui_state") && j["ui_state"].is_object()) {
             if (!base.ui_state.is_object()) base.ui_state = json::object();
             for (auto& [k, v] : j["ui_state"].items()) base.ui_state[k] = v;
+        }
+        base.normalize("");
+        if (has_mode_key && !has_conc_key) {
+            base.max_concurrent_uploads = base.effective_concurrent_uploads();
+        } else if (has_conc_key && !has_mode_key) {
+            base.channel_multi_upload_mode = (base.max_concurrent_uploads <= 1)
+                ? "queue"
+                : ("parallel" + std::to_string(std::clamp(base.max_concurrent_uploads, 2, 8)));
         }
         return base;
     }
