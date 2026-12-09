@@ -3639,6 +3639,61 @@ public:
             jobs_arr.push_back(j.to_json());
         }
         const int total_done = completed_count + static_cast<int>(pruned_completed_uploads_.load(std::memory_order_relaxed));
+        // v4.39.0 Live Wire TX Telemetry (catches TDLib ForceUploadActor silent re-uploads when remote_.is_full_alive suppresses updateFile!)
+        const uint64_t cur_wire_tx = upload_proxy_.bytes_tx() + general_proxy_.bytes_tx();
+        double wire_tx_bps = 0.0;
+        uint64_t wire_batch_tx = 0;
+        {
+            static std::mutex wire_mu;
+            static uint64_t prev_wire_tx = 0;
+            static int64_t prev_wire_ms = 0;
+            static double ema_wire_bps = 0.0;
+            static int64_t last_nonzero_ms = 0;
+            static uint64_t batch_base_tx = 0;
+            static bool batch_active = false;
+            static int64_t last_wire_trace_ms = 0;
+            auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+            std::lock_guard<std::mutex> wlk(wire_mu);
+            if (active_count > 0 && !batch_active) {
+                batch_active = true;
+                batch_base_tx = cur_wire_tx;
+                prev_wire_tx = cur_wire_tx;
+                prev_wire_ms = now_ms;
+                ema_wire_bps = 0.0;
+            } else if (active_count == 0 && queued_count == 0) {
+                batch_active = false;
+                batch_base_tx = cur_wire_tx;
+                ema_wire_bps = 0.0;
+            }
+            if (prev_wire_ms == 0) {
+                prev_wire_tx = cur_wire_tx;
+                prev_wire_ms = now_ms;
+            } else {
+                int64_t dt_ms = now_ms - prev_wire_ms;
+                if (dt_ms >= 350) {
+                    if (cur_wire_tx > prev_wire_tx) {
+                        double inst = 1000.0 * static_cast<double>(cur_wire_tx - prev_wire_tx) / static_cast<double>(dt_ms);
+                        ema_wire_bps = (ema_wire_bps > 1.0) ? (0.60 * ema_wire_bps + 0.40 * inst) : inst;
+                        last_nonzero_ms = now_ms;
+                    } else if ((now_ms - last_nonzero_ms) >= 2500) {
+                        ema_wire_bps = 0.0;
+                    }
+                    prev_wire_tx = cur_wire_tx;
+                    prev_wire_ms = now_ms;
+                }
+            }
+            wire_tx_bps = (active_count > 0) ? ema_wire_bps : 0.0;
+            wire_batch_tx = (batch_active && cur_wire_tx >= batch_base_tx) ? (cur_wire_tx - batch_base_tx) : 0;
+            if (active_count > 0 && wire_tx_bps > 4096.0 && (now_ms - last_wire_trace_ms) >= 5000) {
+                last_wire_trace_ms = now_ms;
+                hub_.io_trace("PROXY_LIVE_TX", "adapter_proxy", "upload_wire_telemetry", static_cast<int64_t>(wire_batch_tx),
+                              {{"wire_tx_bps", static_cast<int64_t>(wire_tx_bps)},
+                               {"wire_mbps", std::round((wire_tx_bps * 8.0 / 1000000.0) * 10.0) / 10.0},
+                               {"wire_batch_tx_bytes", static_cast<int64_t>(wire_batch_tx)},
+                               {"active_count", active_count}});
+            }
+        }
         return json{
             {"queue_rev", queue_rev_.load(std::memory_order_relaxed)},
             {"cancel_gen", upload_cancel_gen_.load(std::memory_order_relaxed)},
@@ -3648,6 +3703,8 @@ public:
             {"in_queue_completed_count", completed_count},
             {"failed_count", failed_count},
             {"remaining_count", active_count + queued_count},
+            {"wire_tx_bps", wire_tx_bps},
+            {"wire_batch_tx_bytes", wire_batch_tx},
             {"current", current},
             {"jobs", jobs_arr}
         };
@@ -4004,9 +4061,11 @@ public:
                 std::chrono::steady_clock::now().time_since_epoch()).count();
             if (expected > 0) target->total_bytes = expected;
 
-            // v4.38.0 Fix: Detect when TDLib invalidates a stale cached remote.id and starts a fresh byte-0 upload!
-            const bool dropped_bytes = (!completed && uploaded < target->uploaded_bytes);
-            const bool active_from_cached = (!completed && is_up_active && target->progress_pct >= 98.5 && target->total_bytes > 0 && uploaded < target->total_bytes);
+            // v4.39.0 Fix: In TDLib FileManager.cpp:4139, is_uploading_completed stays true during ForceUploadActor
+            // re-upload while persistent_file_id is cached; is_uploading_active ALWAYS takes precedence!
+            const bool truly_completed = completed && !is_up_active;
+            const bool dropped_bytes = (!truly_completed && uploaded < target->uploaded_bytes);
+            const bool active_from_cached = (!truly_completed && is_up_active && target->progress_pct >= 98.5 && target->total_bytes > 0 && uploaded < target->total_bytes);
             if (dropped_bytes || active_from_cached || target->started_at_ms == 0) {
                 reupload_reset = (dropped_bytes || active_from_cached);
                 target->started_at_ms = now_ms;
@@ -4043,13 +4102,13 @@ public:
                     target->eta_sec = 0.0;
                 }
             }
-            if (completed) {
+            if (truly_completed) {
                 target->uploaded_bytes = target->total_bytes;
                 target->progress_pct = 99.0;
                 target->eta_sec = 0.0;
             }
             updated = true;
-            was_done = completed;
+            was_done = truly_completed;
         }
         }
         if (updated) {
@@ -4488,9 +4547,11 @@ public:
                         return false;
                     }
                     const bool has_remote = pre_res && pre_res->contains("remote") && (*pre_res)["remote"].is_object();
-                    const bool already_up = has_remote && (*pre_res)["remote"].value("is_uploading_completed", false);
                     const int64_t up_sz = has_remote ? (*pre_res)["remote"].value("uploaded_size", int64_t{0}) : 0;
                     const std::string rem_id = has_remote ? (*pre_res)["remote"].value("id", "") : "";
+                    const bool pre_is_active = has_remote && (*pre_res)["remote"].value("is_uploading_active", false);
+                    const bool already_up = has_remote && (*pre_res)["remote"].value("is_uploading_completed", false)
+                                            && !pre_is_active && rem_id.size() >= 48;
                     hub_.io_trace("UPLOAD", "tdlib_pre_upload", item.file_name, item.total_bytes,
                                   {{"fifo_idx", idx}, {"priority", prio}, {"grp_conc", grp_conc}, {"duration_ms", pre_ms},
                                    {"td_file_id", pfid}, {"already_up", already_up}, {"uploaded_size", up_sz},

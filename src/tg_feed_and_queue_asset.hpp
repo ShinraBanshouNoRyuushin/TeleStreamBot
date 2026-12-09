@@ -3316,6 +3316,8 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       grp.items.push(j);
     });
 
+    const wireBps = Math.max(0, Number((snap && snap.wire_tx_bps) || 0));
+    const wireSent = Math.max(0, Number((snap && snap.wire_batch_tx_bytes) || 0));
     const calcGroupSummary = (items) => {
       let done = 0, activeSpeedSum = 0, remainingBytes = 0, activeCount = 0;
       items.forEach(x => {
@@ -3336,8 +3338,14 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           metricsText = `Avg: ${fmtSpeed(activeSpeedSum)} • ${fmtEta(remainingBytes / activeSpeedSum)}`;
         } else if (activeSpeedSum > 0 && remainingBytes === 0) {
           metricsText = `Avg: ${fmtSpeed(activeSpeedSum)} • Finalizing…`;
+        } else if (wireBps > 4096) {
+          metricsText = wireSent > 0
+            ? `Uploading: ${fmtSpeed(wireBps)} • ${fmtBytes(wireSent)} sent`
+            : `Uploading: ${fmtSpeed(wireBps)}`;
         } else if (remainingBytes === 0) {
-          metricsText = 'Finalizing on Telegram…';
+          metricsText = wireSent > 0
+            ? `Finalizing on Telegram… (${fmtBytes(wireSent)} sent)`
+            : 'Finalizing on Telegram…';
         } else {
           metricsText = 'Avg: starting…';
         }
