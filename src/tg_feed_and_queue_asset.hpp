@@ -398,6 +398,55 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     .tsb-uq-cancel { background: rgba(239, 68, 68, 0.16); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.4); border-radius: 50%; width: 26px; height: 26px; cursor: pointer; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; padding: 0; }
     .tsb-uq-cancel:hover { background: #ef4444; color: #fff; }
     .tsb-uq-cancel svg, .tsb-uq-cancel path { pointer-events: none; }
+    /* v4.25.0 1:1 Telegram RichMessage & PageBlock Table */
+    .tg-rich-wrap { display: flex; flex-direction: column; gap: 8px; width: 100%; }
+    .tg-rich-table-wrap { width: 100%; overflow-x: auto; border-radius: 8px; }
+    .tg-rich-table-cap { text-align: center; font-weight: 700; font-size: 14px; color: #f8fafc; padding: 6px 8px 8px; letter-spacing: 0.01em; }
+    .tg-rich-table { width: 100%; border-collapse: collapse; font-size: 13px; color: #e2e8f0; background: rgba(11, 18, 36, 0.55); }
+    .tg-rich-table.is-bordered th, .tg-rich-table.is-bordered td { border: 1px solid rgba(148, 163, 184, 0.24); }
+    .tg-rich-table th, .tg-rich-table td { padding: 7px 10px; vertical-align: middle; line-height: 1.42; border-bottom: 1px solid rgba(148, 163, 184, 0.16); }
+    .tg-rich-table.is-compact th, .tg-rich-table.is-compact td { padding: 4px 7px; font-size: 12.2px; }
+    .tg-rich-table { word-break: normal; overflow-wrap: break-word; }
+    .tg-rich-table th { font-weight: 700; color: #f8fafc; background: rgba(30, 41, 59, 0.72); white-space: nowrap; }
+    .tg-rich-table .tg-hashtag { white-space: nowrap; }
+    .tg-rich-table.is-striped tbody tr:nth-child(even) { background: rgba(255, 255, 255, 0.03); }
+    .tg-rich-table tbody tr:hover { background: rgba(56, 189, 248, 0.08); }
+    .tg-rich-h1 { font-size: 16px; font-weight: 800; color: #f8fafc; margin: 2px 0; }
+    .tg-rich-h2 { font-size: 14.5px; font-weight: 700; color: #e2e8f0; margin: 2px 0; }
+    .tg-rich-p { font-size: 13.5px; line-height: 1.48; color: #e2e8f0; }
+    .tg-rich-divider { border: 0; border-top: 1px solid rgba(148, 163, 184, 0.22); margin: 6px 0; }
+    .tg-rich-list { margin: 2px 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; }
+    .tg-rich-details { background: rgba(15, 23, 42, 0.55); border: 1px solid rgba(148, 163, 184, 0.18); border-radius: 8px; padding: 6px 10px; }
+    .tg-rich-details summary { cursor: pointer; font-weight: 600; color: #93c5fd; }
+    .tg-marked { background: rgba(250, 204, 21, 0.25); color: #fef08a; padding: 0 3px; border-radius: 3px; }
+    .tg-pin-table-ico { display: inline-block; margin-left: 5px; font-size: 12px; opacity: 0.85; vertical-align: baseline; }
+
+    /* v4.25.0 1:1 Telegram Box 8 Search Results Mode (Images 4-7) */
+    #tsb-box8-search-panel { display: none; flex: 1 1 auto; min-height: 0; flex-direction: column; overflow: hidden; background: #0b1326; }
+    #tsb-box8-search-panel.active { display: flex; }
+    .tsb-srch-subhdr { padding: 6px 10px 4px; font-size: 11px; color: #7c93b8; font-weight: 600; }
+    .tsb-srch-scope-bar { display: flex; align-items: center; gap: 8px; padding: 5px 10px 8px; border-bottom: 1px solid rgba(255,255,255,0.07); }
+    .tsb-srch-scope-av { width: 22px; height: 22px; border-radius: 50%; object-fit: cover; flex-shrink: 0; background: #1e293b; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 700; color: #fff; overflow: hidden; }
+    .tsb-srch-scope-av img { width: 100%; height: 100%; object-fit: cover; }
+    #tsb-box8-search-scope { flex: 1; min-width: 0; background: transparent; color: #e2e8f0; border: none; font-size: 13px; font-weight: 600; outline: none; cursor: pointer; }
+    #tsb-box8-search-scope option { background: #0f172a; color: #e2e8f0; }
+    #tsb-box8-search-close { background: transparent; border: none; color: #94a3b8; font-size: 15px; width: 26px; height: 26px; border-radius: 50%; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+    #tsb-box8-search-close:hover { background: rgba(255,255,255,0.08); color: #fff; }
+    #tsb-box8-search-count { padding: 6px 12px; font-size: 11.5px; color: #7c93b8; font-weight: 600; background: rgba(15, 23, 42, 0.55); border-bottom: 1px solid rgba(255,255,255,0.05); }
+    #tsb-box8-search-results { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+    .tsb-srch-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; min-height: 220px; gap: 12px; color: #64748b; font-size: 13px; text-align: center; padding: 20px; }
+    .tsb-srch-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; cursor: pointer; border-bottom: 1px solid rgba(255,255,255,0.04); transition: background 0.12s; }
+    .tsb-srch-row:hover { background: rgba(255,255,255,0.06); }
+    .tsb-srch-row.active { background: rgba(225, 29, 72, 0.18); }
+    .tsb-srch-row-av { position: relative; width: 38px; height: 38px; border-radius: 50%; flex-shrink: 0; background: #1e293b; overflow: hidden; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; color: #fff; }
+    .tsb-srch-row-av img { width: 100%; height: 100%; object-fit: cover; }
+    .tsb-srch-row-body { flex: 1; min-width: 0; }
+    .tsb-srch-row-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .tsb-srch-row-title { font-size: 12.8px; font-weight: 700; color: #f1f5f9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .tsb-srch-row-date { font-size: 11px; color: #7c93b8; flex-shrink: 0; }
+    .tsb-srch-row-snip { font-size: 12px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+    .tsb-srch-hl { color: #38bdf8; font-weight: 700; }
+
     .tsb-uq-meta { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: #93aed4; }
     .tsb-uq-badge { font-size: 10px; font-weight: 700; padding: 1px 7px; border-radius: 999px; text-transform: uppercase; }
     .tsb-uq-badge.uploading { background: rgba(233,69,96,0.2); color: #ff7a92; }
@@ -1402,12 +1451,154 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           case 'textEntityTypeMention':
           case 'textEntityTypeMentionName': chunk = `<span class="tg-mention" data-mention="${escHtml(segText)}">${chunk}</span>`; break;
           case 'textEntityTypeBotCommand': chunk = `<span class="tg-bot-cmd">${chunk}</span>`; break;
+          case 'textEntityTypeCustomEmoji': chunk = `<span class="tg-custom-emoji" title="Custom Emoji">${chunk}</span>`; break;
+          case 'textEntityTypeDateTime': chunk = `<span class="tg-datetime" style="text-decoration:underline dotted;">${chunk}</span>`; break;
+          case 'textEntityTypeMediaTimestamp': chunk = `<span class="tg-link">${chunk}</span>`; break;
+          case 'textEntityTypeBankCardNumber':
+          case 'textEntityTypeTonAddress': chunk = `<code class="tg-code" data-copy-code="1" title="Click to copy">${chunk}</code>`; break;
           default: break;
         }
       }
       out += chunk;
     }
     return out;
+  }
+
+  // 1:1 TDLib RichText & PageBlock (pageBlockTable, headings, lists, quotes, details, math) renderer
+  function renderTelegramRichText(rt) {
+    if (!rt) return '';
+    if (typeof rt === 'string') return formatTelegramText(rt, []);
+    const t = rt['@type'] || '';
+    switch (t) {
+      case 'richTextPlain':
+        return formatTelegramText(rt.text || '', []);
+      case 'richTextBold':
+        return `<strong>${renderTelegramRichText(rt.text)}</strong>`;
+      case 'richTextItalic':
+        return `<em>${renderTelegramRichText(rt.text)}</em>`;
+      case 'richTextUnderline':
+        return `<u style="text-underline-offset:2px;">${renderTelegramRichText(rt.text)}</u>`;
+      case 'richTextStrikethrough':
+        return `<s>${renderTelegramRichText(rt.text)}</s>`;
+      case 'richTextSpoiler':
+        return `<span class="tg-spoiler" data-spoiler="1" title="Click to reveal spoiler">${renderTelegramRichText(rt.text)}</span>`;
+      case 'richTextSubscript':
+        return `<sub>${renderTelegramRichText(rt.text)}</sub>`;
+      case 'richTextSuperscript':
+        return `<sup>${renderTelegramRichText(rt.text)}</sup>`;
+      case 'richTextMarked':
+        return `<mark class="tg-marked">${renderTelegramRichText(rt.text)}</mark>`;
+      case 'richTextFixed':
+        return `<code class="tg-code" data-copy-code="1" title="Click to copy">${renderTelegramRichText(rt.text)}</code>`;
+      case 'richTextUrl': {
+        const u = rt.url || '#';
+        return `<a class="tg-link" href="${escHtml(u)}" target="_blank" rel="noopener">${renderTelegramRichText(rt.text)}</a>`;
+      }
+      case 'richTextEmailAddress':
+        return `<a class="tg-link" href="mailto:${escHtml(rt.email_address || '')}">${renderTelegramRichText(rt.text)}</a>`;
+      case 'richTextPhoneNumber':
+        return `<a class="tg-link" href="tel:${escHtml(rt.phone_number || '')}">${renderTelegramRichText(rt.text)}</a>`;
+      case 'richTextHashtag': {
+        const tag = rt.hashtag || '';
+        return `<span class="tg-hashtag" data-tag="${escHtml(tag)}">${renderTelegramRichText(rt.text) || escHtml(tag)}</span>`;
+      }
+      case 'richTextCashtag': {
+        const tag = rt.cashtag || '';
+        return `<span class="tg-hashtag" data-tag="${escHtml(tag)}">${renderTelegramRichText(rt.text) || escHtml(tag)}</span>`;
+      }
+      case 'richTextMention':
+      case 'richTextMentionName':
+        return `<span class="tg-mention">${renderTelegramRichText(rt.text)}</span>`;
+      case 'richTextBotCommand':
+        return `<span class="tg-bot-cmd">${renderTelegramRichText(rt.text)}</span>`;
+      case 'richTextCustomEmoji':
+        return `<span class="tg-custom-emoji">${escHtml(rt.alternative_text || '')}</span>`;
+      case 'richTextDateTime':
+        return `<span class="tg-datetime">${renderTelegramRichText(rt.text)}</span>`;
+      case 'richTextMathematicalExpression':
+        return `<code class="tg-code tg-math">${escHtml(rt.expression || '')}</code>`;
+      case 'richTexts':
+        return Array.isArray(rt.texts) ? rt.texts.map(renderTelegramRichText).join('') : '';
+      default:
+        return rt.text ? renderTelegramRichText(rt.text) : '';
+    }
+  }
+
+  function renderTelegramPageBlock(blk) {
+    if (!blk || typeof blk !== 'object') return '';
+    const bt = blk['@type'] || '';
+    switch (bt) {
+      case 'pageBlockTable': {
+        const capHtml = blk.caption ? renderTelegramRichText(blk.caption) : '';
+        const cls = ['tg-rich-table'];
+        if (blk.is_bordered !== false) cls.push('is-bordered');
+        if (blk.is_striped) cls.push('is-striped');
+        if (blk.is_compact) cls.push('is-compact');
+        const rows = Array.isArray(blk.cells) ? blk.cells : [];
+        let thead = '', tbody = '';
+        rows.forEach((row, rIdx) => {
+          if (!Array.isArray(row)) return;
+          const allHeader = row.length > 0 && row.every(c => c && c.is_header);
+          const cellsHtml = row.map(cell => {
+            if (!cell || typeof cell !== 'object') return '<td></td>';
+            const tag = cell.is_header ? 'th' : 'td';
+            const cs = cell.colspan > 1 ? ` colspan="${Number(cell.colspan)}"` : '';
+            const rs = cell.rowspan > 1 ? ` rowspan="${Number(cell.rowspan)}"` : '';
+            let align = '';
+            const alType = cell.align && cell.align['@type'] || '';
+            if (alType.includes('Center')) align = 'text-align:center;';
+            else if (alType.includes('Right')) align = 'text-align:right;';
+            let valign = '';
+            const vlType = cell.valign && cell.valign['@type'] || '';
+            if (vlType.includes('Top')) valign = 'vertical-align:top;';
+            else if (vlType.includes('Bottom')) valign = 'vertical-align:bottom;';
+            const st = (align || valign) ? ` style="${align}${valign}"` : '';
+            return `<${tag}${cs}${rs}${st}>${renderTelegramRichText(cell.text)}</${tag}>`;
+          }).join('');
+          if (allHeader && rIdx === 0) thead += `<tr>${cellsHtml}</tr>`;
+          else tbody += `<tr>${cellsHtml}</tr>`;
+        });
+        return `<div class="tg-rich-table-wrap">${capHtml ? `<div class="tg-rich-table-cap">${capHtml}</div>` : ''}<table class="${cls.join(' ')}">${thead ? `<thead>${thead}</thead>` : ''}<tbody>${tbody}</tbody></table></div>`;
+      }
+      case 'pageBlockTitle':
+      case 'pageBlockHeader':
+        return `<div class="tg-rich-h1">${renderTelegramRichText(blk.title || blk.header)}</div>`;
+      case 'pageBlockSubtitle':
+      case 'pageBlockSubheader':
+      case 'pageBlockSectionHeading':
+      case 'pageBlockKicker':
+        return `<div class="tg-rich-h2">${renderTelegramRichText(blk.subtitle || blk.subheader || blk.text || blk.kicker)}</div>`;
+      case 'pageBlockParagraph':
+        return `<div class="tg-rich-p">${renderTelegramRichText(blk.text)}</div>`;
+      case 'pageBlockPreformatted':
+        return `<pre class="tg-pre"><div class="tg-pre-hdr"><span>${escHtml(blk.language || 'code')}</span><button type="button" class="tg-pre-copy" data-copy-pre="1">Copy</button></div><code>${renderTelegramRichText(blk.text)}</code></pre>`;
+      case 'pageBlockBlockQuote':
+      case 'pageBlockExpandableBlockQuote':
+        return `<blockquote class="tg-quote">${renderTelegramPageBlocks(blk.blocks)}${blk.credit ? `<div style="font-size:11.5px;opacity:0.75;margin-top:4px;">— ${renderTelegramRichText(blk.credit)}</div>` : ''}</blockquote>`;
+      case 'pageBlockPullQuote':
+        return `<blockquote class="tg-quote">${renderTelegramRichText(blk.text)}</blockquote>`;
+      case 'pageBlockDivider':
+        return '<hr class="tg-rich-divider">';
+      case 'pageBlockList': {
+        const items = Array.isArray(blk.items) ? blk.items : [];
+        return `<ul class="tg-rich-list">${items.map(li => `<li>${li.has_checkbox ? (li.is_checked ? '☑ ' : '☐ ') : (li.label ? escHtml(li.label) + ' ' : '')}${renderTelegramPageBlocks(li.blocks)}</li>`).join('')}</ul>`;
+      }
+      case 'pageBlockDetails':
+        return `<details class="tg-rich-details"${blk.is_open ? ' open' : ''}><summary>${renderTelegramRichText(blk.header)}</summary><div style="margin-top:6px;">${renderTelegramPageBlocks(blk.blocks)}</div></details>`;
+      case 'pageBlockFooter':
+        return `<div style="font-size:12px;color:#94a3b8;">${renderTelegramRichText(blk.footer)}</div>`;
+      case 'pageBlockMathematicalExpression':
+        return `<code class="tg-code tg-math">${escHtml(blk.expression || '')}</code>`;
+      default:
+        if (Array.isArray(blk.blocks)) return renderTelegramPageBlocks(blk.blocks);
+        if (blk.text) return `<div class="tg-rich-p">${renderTelegramRichText(blk.text)}</div>`;
+        return '';
+    }
+  }
+
+  function renderTelegramPageBlocks(blocks) {
+    if (!Array.isArray(blocks) || !blocks.length) return '';
+    return `<div class="tg-rich-wrap">${blocks.map(renderTelegramPageBlock).join('')}</div>`;
   }
 
   // Interactive Spoiler click-to-reveal & Code click-to-copy (exact Telegram Desktop behavior)
@@ -1466,6 +1657,9 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
   let __tsbInHistoryWindow = false;
   let __tsbRenderedChatId = '';
   let __tsbRenderedMode = '';
+  let __tsbAtBottomPinned = true;
+  let __tsbChatOpenUntil = 0;
+  let __tsbJumpLockUntil = 0;
 
   const _origFetch = window.fetch.bind(window);
   window.fetch = async function (input, init) {
@@ -2016,7 +2210,8 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
 
         const midKey = String(it.message_id);
         const rxSig = Array.isArray(it.reactions) ? it.reactions.map(r => r.emoji + r.count).join(',') : '';
-        const rowSig = `${it.text || ''}|${it.edit_date || 0}|${it.reply_count || 0}|${it.views || 0}|${rxSig}|${it.file_name || ''}`;
+        const rmSig = (it.rich_message && Array.isArray(it.rich_message.blocks)) ? ('rm:' + it.rich_message.blocks.length) : '';
+        const rowSig = `${it.text || ''}|${it.edit_date || 0}|${it.reply_count || 0}|${it.views || 0}|${rxSig}|${it.file_name || ''}|${rmSig}`;
         const cachedRow = existingRowMap.get(midKey);
         if (cachedRow && cachedRow.dataset.tsbSig === rowSig) {
           frag.appendChild(cachedRow);
@@ -2153,7 +2348,11 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
 
           const body = document.createElement('div');
           body.className = 'tg-bubble-body';
-          const capHtml = captionText ? formatTelegramText(captionText, it.entities) : ((!isDocOrAudio && it.file_name) ? escHtml(it.file_name) : '');
+          const hasRichBlocks = !!(it.rich_message && Array.isArray(it.rich_message.blocks) && it.rich_message.blocks.length > 0);
+          if (hasRichBlocks) row.style.maxWidth = '720px';
+          const capHtml = hasRichBlocks
+            ? renderTelegramPageBlocks(it.rich_message.blocks)
+            : (captionText ? formatTelegramText(captionText, it.entities) : ((!isDocOrAudio && it.file_name) ? escHtml(it.file_name) : ''));
           const editLabel = it.edit_date
             ? `edited on ${new Date(it.edit_date * 1000).toLocaleDateString()} at ${fmtTime(it.edit_date)}`
             : fmtTime((it.date_unix || it.date || 0));
@@ -2235,18 +2434,25 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       if (opts && opts.preserveScrollAnchor) {
         const delta = feed.scrollHeight - prevScrollHeight;
         feed.scrollTop = Math.max(0, prevScrollTop + delta);
+      } else if (opts && opts.skipAutoScroll) {
+        // Explicit jump handler controls exact scrollTop directly
       } else if (!sameChat) {
+        __tsbAtBottomPinned = true;
+        __tsbChatOpenUntil = Date.now() + 1000;
         feed.dataset.tsbUserScrolledUp = '';
         if (viewPrefs.sortBy === 'date-asc') {
           feed.scrollTop = feed.scrollHeight;
           requestAnimationFrame(() => {
-            if (feed && !feed.dataset.tsbUserScrolledUp) feed.scrollTop = feed.scrollHeight;
+            if (feed && __tsbAtBottomPinned && Date.now() > __tsbJumpLockUntil) feed.scrollTop = feed.scrollHeight;
           });
+          setTimeout(() => {
+            if (feed && __tsbAtBottomPinned && Date.now() > __tsbJumpLockUntil) feed.scrollTop = feed.scrollHeight;
+          }, 180);
         }
-      } else if (feed.dataset.tsbUserScrolledUp === '1') {
-        feed.scrollTop = prevScrollTop;
-      } else if (viewPrefs.sortBy === 'date-asc') {
+      } else if (__tsbAtBottomPinned && Date.now() > __tsbJumpLockUntil && viewPrefs.sortBy === 'date-asc') {
         feed.scrollTop = feed.scrollHeight;
+      } else {
+        feed.scrollTop = prevScrollTop;
       }
     } finally {
       rendering = false;
@@ -2840,6 +3046,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
   }
 
   async function scanNetworkInterfaces() {
+    if (window.__tsbNetDragging) return;
     try {
       const r = await fetch('/api/network/interfaces');
       const d = await r.json();
@@ -2951,7 +3158,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       return;
     }
 
-    let dragId = null;
+    window.__tsbNetDragId = null;
     netState.interfaces.forEach((iface, idx) => {
       const isUpRole = netState.upload_interface === iface.id;
       const isDlRole = netState.download_interface === iface.id;
@@ -2998,21 +3205,27 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       });
 
       row.addEventListener('dragstart', (e) => {
-        dragId = iface.id;
+        window.__tsbNetDragId = iface.id;
+        window.__tsbNetDragging = true;
         row.classList.add('dragging');
-        e.dataTransfer.effectAllowed = 'move';
-        e.dataTransfer.setData('text/plain', iface.id);
+        e.stopPropagation();
+        try { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', iface.id); } catch (_) {}
       });
       row.addEventListener('dragend', () => {
+        window.__tsbNetDragging = false;
+        window.__tsbNetDragId = null;
         row.classList.remove('dragging');
         listEl.querySelectorAll('.tsb-net-row').forEach(x => x.classList.remove('drag-over'));
       });
-      row.addEventListener('dragover', (e) => { e.preventDefault(); row.classList.add('drag-over'); });
+      row.addEventListener('dragover', (e) => { e.preventDefault(); e.stopPropagation(); row.classList.add('drag-over'); });
       row.addEventListener('dragleave', () => row.classList.remove('drag-over'));
       row.addEventListener('drop', (e) => {
         e.preventDefault();
+        e.stopPropagation();
+        window.__tsbNetDragging = false;
         row.classList.remove('drag-over');
-        const fromId = dragId || e.dataTransfer.getData('text/plain');
+        const fromId = window.__tsbNetDragId || (e.dataTransfer ? e.dataTransfer.getData('text/plain') : '');
+        window.__tsbNetDragId = null;
         const toId = iface.id;
         if (!fromId || fromId === toId) return;
         const fi = netState.interfaces.findIndex(x => x.id === fromId);
@@ -3020,7 +3233,9 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         if (fi < 0 || ti < 0) return;
         const [moved] = netState.interfaces.splice(fi, 1);
         netState.interfaces.splice(ti, 0, moved);
+        netState.priority = netState.interfaces.map(x => x.id);
         renderNetworkInterfacesUI();
+        saveNetworkRouting();
       });
       listEl.appendChild(row);
     });
@@ -3418,6 +3633,10 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
   function executeCommittedSearch(explicitTerm) {
     const qInput = document.getElementById('channel-search');
     const raw = explicitTerm !== undefined ? String(explicitTerm) : (qInput ? qInput.value : '');
+    if (typeof window.__tsbTriggerTelegramSearch === 'function' && raw.trim()) {
+      window.__tsbTriggerTelegramSearch(raw.trim());
+      return;
+    }
     const parts = raw.split(';').map(x => x.trim()).filter(Boolean);
     for (const t of parts) {
       if (!committedSearchTags.includes(t)) committedSearchTags.push(t);
@@ -7153,15 +7372,9 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           e.stopPropagation();
           const tag = tagEl.getAttribute('data-tag') || tagEl.textContent.trim();
           forceSwitchChatAndRun(sp.chat_id, () => {
-            const b7 = document.getElementById('tsb-box7-input');
-            const origSearch = document.getElementById('channel-search-input');
-            if (b7) b7.value = tag;
-            if (origSearch) {
-              origSearch.value = tag;
-              origSearch.dispatchEvent(new Event('input', { bubbles: true }));
+            if (typeof window.__tsbTriggerTelegramSearch === 'function') {
+              window.__tsbTriggerTelegramSearch(tag);
             }
-            const sBtn = document.getElementById('channel-search-btn');
-            if (sBtn) sBtn.click();
           });
         });
       });
@@ -7226,10 +7439,13 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       bar.dataset.pinMsgId = String(pin.message_id || '');
       const txtEl = bar.querySelector('.tsb-pin-text');
       if (txtEl) {
-        if (pin.text && Array.isArray(pin.entities) && pin.entities.length && typeof formatTelegramText === 'function') {
-          txtEl.innerHTML = formatTelegramText(pin.text, pin.entities);
+        const tblBadge = pin.has_table ? '<span class="tg-pin-table-ico" title="Table">⊞</span>' : '';
+        if (pin.rich_caption && typeof pin.rich_caption === 'object') {
+          txtEl.innerHTML = renderTelegramRichText(pin.rich_caption) + tblBadge;
+        } else if (pin.text && Array.isArray(pin.entities) && pin.entities.length && typeof formatTelegramText === 'function') {
+          txtEl.innerHTML = formatTelegramText(pin.text, pin.entities) + tblBadge;
         } else {
-          txtEl.textContent = pin.text || ('Message #' + pin.message_id);
+          txtEl.innerHTML = escHtml(pin.text || ('Message #' + pin.message_id)) + tblBadge;
         }
       }
       bar.classList.add('visible');
@@ -7510,6 +7726,19 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           </div>
         </div>
         <div id="tsb-box8-chats"></div>
+        <div id="tsb-box8-search-panel">
+          <div class="tsb-srch-subhdr">Search messages in</div>
+          <div class="tsb-srch-scope-bar">
+            <div class="tsb-srch-scope-av" id="tsb-srch-scope-av">💬</div>
+            <select id="tsb-box8-search-scope" title="Search scope">
+              <option value="current">This Channel</option>
+              <option value="all">All Chats</option>
+            </select>
+            <button type="button" id="tsb-box8-search-close" title="Close search">✕</button>
+          </div>
+          <div id="tsb-box8-search-count" style="display:none;"></div>
+          <div id="tsb-box8-search-results"></div>
+        </div>
         <div id="tsb-box8-special-wrap">
           <div class="tsb-spec-hdr">
             <span>📌 Special Messages</span>
@@ -7581,47 +7810,193 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       const legacyCase = document.getElementById('channel-search-case') || document.querySelector('button[title*="Case"]');
       if (legacyCase) legacyCase.click();
     });
+    const srchPanel = shell.querySelector('#tsb-box8-search-panel');
+    const srchScope = shell.querySelector('#tsb-box8-search-scope');
+    const srchClose = shell.querySelector('#tsb-box8-search-close');
+    const srchCount = shell.querySelector('#tsb-box8-search-count');
+    const srchList  = shell.querySelector('#tsb-box8-search-results');
+    const srchAv    = shell.querySelector('#tsb-srch-scope-av');
+    const chatsPane = shell.querySelector('#tsb-box8-chats');
+    let __tsbSearchModeActive = false;
+    let __tsbSearchSeq = 0;
+    let __tsbSearchDebounce = null;
+
+    function syncSearchScopeHeader() {
+      const cid = getActiveChatId();
+      const meta = (window.__tsbChannelsMeta && window.__tsbChannelsMeta[String(cid)]) || {};
+      const title = getActiveChannelTitle() || 'This Channel';
+      const firstOpt = srchScope?.querySelector('option[value="current"]');
+      if (firstOpt) firstOpt.textContent = meta.broadcast ? 'This Channel' : 'This Chat';
+      if (srchAv) {
+        if (cid) {
+          srchAv.innerHTML = `<img src="/api/channel-browser/chat-photo/${cid}" onerror="this.remove();" alt="">`;
+        } else {
+          srchAv.textContent = (title[0] || 'C').toUpperCase();
+        }
+      }
+    }
+
+    function renderSearchEmptyPrompt() {
+      if (srchCount) srchCount.style.display = 'none';
+      if (srchList) {
+        srchList.innerHTML = `
+          <div class="tsb-srch-empty">
+            <svg viewBox="0 0 24 24" width="44" height="44" fill="none" stroke="#64748b" stroke-width="1.6"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+            <div>Search for messages</div>
+          </div>`;
+      }
+    }
+
+    function enterBox8SearchMode() {
+      __tsbSearchModeActive = true;
+      syncSearchScopeHeader();
+      if (chatsPane) chatsPane.style.display = 'none';
+      if (srchPanel) srchPanel.classList.add('active');
+    }
+
+    function exitBox8SearchMode() {
+      __tsbSearchModeActive = false;
+      sInp.value = '';
+      sClr.classList.remove('vis');
+      committedSearchTags = [];
+      tgSearchResults = null;
+      if (srchPanel) srchPanel.classList.remove('active');
+      if (chatsPane) chatsPane.style.display = '';
+      if (srchList) srchList.innerHTML = '';
+      if (srchCount) srchCount.style.display = 'none';
+      syncBox3And5Header();
+    }
+
+    async function executeBox8Search(queryRaw) {
+      const q = String(queryRaw || '').trim();
+      sClr.classList.toggle('vis', q.length > 0);
+      if (!q) {
+        if (__tsbSearchModeActive) renderSearchEmptyPrompt();
+        return;
+      }
+      enterBox8SearchMode();
+      const mySeq = ++__tsbSearchSeq;
+      const caseSensitive = caseBtn.classList.contains('active');
+      const scopeVal = (srchScope && srchScope.value) || 'current';
+      const activeCid = getActiveChatId();
+      const selEl = document.getElementById('channel-select');
+      const targetChatIds = (scopeVal === 'all' && selEl)
+        ? Array.from(selEl.options).map(o => Number(o.value)).filter(Boolean)
+        : (activeCid ? [activeCid] : []);
+
+      if (srchCount) { srchCount.style.display = 'block'; srchCount.textContent = 'Searching...'; }
+      const terms = q.split(';').map(t => t.trim()).filter(Boolean);
+      const primaryTerm = terms[0] || q;
+      let allMatches = [];
+      try {
+        for (const cid of targetChatIds) {
+          const r = await _origFetch(`/api/channel-browser/items?chat_id=${encodeURIComponent(cid)}&q=${encodeURIComponent(primaryTerm)}&limit=71`);
+          if (mySeq !== __tsbSearchSeq) return;
+          if (r.ok) {
+            const arr = await r.json();
+            if (Array.isArray(arr)) {
+              for (const m of arr) {
+                const hay = `${m.text || ''} ${m.file_name || ''}`;
+                const ok = terms.every(t => caseSensitive ? hay.includes(t) : hay.toLowerCase().includes(t.toLowerCase()));
+                if (ok) allMatches.push(m);
+              }
+            }
+          }
+        }
+      } catch (_) {}
+      if (mySeq !== __tsbSearchSeq) return;
+      allMatches.sort((a, b) => (b.date_unix || 0) - (a.date_unix || 0) || (b.message_id - a.message_id));
+      if (srchCount) {
+        srchCount.style.display = 'block';
+        srchCount.textContent = allMatches.length === 1 ? '1 message found' : `${allMatches.length} messages found`;
+      }
+      if (!srchList) return;
+      if (!allMatches.length) {
+        srchList.innerHTML = '<div class="tsb-srch-empty"><div>No messages found</div></div>';
+        return;
+      }
+      const escRe = primaryTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const hlRe = escRe ? new RegExp(`(${escRe})`, caseSensitive ? 'g' : 'gi') : null;
+      srchList.innerHTML = '';
+      for (const m of allMatches) {
+        const mCid = Number(m.chat_id || activeCid || 0);
+        const meta = (window.__tsbChannelsMeta && window.__tsbChannelsMeta[String(mCid)]) || {};
+        const cTitle = meta.title || getActiveChannelTitle() || ('Chat ' + mCid);
+        const snipRaw = (m.text || m.file_name || ('Message #' + m.message_id)).replace(/\s+/g, ' ').trim();
+        const snipHtml = hlRe ? escHtml(snipRaw).replace(hlRe, '<span class="tsb-srch-hl">$1</span>') : escHtml(snipRaw);
+        const row = document.createElement('div');
+        row.className = 'tsb-srch-row';
+        row.dataset.chatId = String(mCid);
+        row.dataset.messageId = String(m.message_id);
+        row.innerHTML = `
+          <div class="tsb-srch-row-av" style="background:#3b82f6;">${escHtml((cTitle.match(/\b\w/g)||["C"]).slice(0,2).join("").toUpperCase())}<img src="/api/channel-browser/chat-photo/${mCid}" style="position:absolute;inset:0;" onerror="this.remove();" alt=""></div>
+          <div class="tsb-srch-row-body">
+            <div class="tsb-srch-row-top">
+              <div class="tsb-srch-row-title">${escHtml(cTitle)}</div>
+              <div class="tsb-srch-row-date">${escHtml(fmtDialogDate(m.date_unix || 0))}</div>
+            </div>
+            <div class="tsb-srch-row-snip">${snipHtml}</div>
+          </div>`;
+        row.addEventListener('click', () => {
+          srchList.querySelectorAll('.tsb-srch-row.active').forEach(x => x.classList.remove('active'));
+          row.classList.add('active');
+          forceSwitchChatAndRun(mCid, () => {
+            window.__tsbJumpToMessageInstant(mCid, m.message_id);
+          });
+        });
+        srchList.appendChild(row);
+      }
+    }
+
+    window.__tsbTriggerTelegramSearch = function(queryStr) {
+      sInp.value = String(queryStr || '');
+      enterBox8SearchMode();
+      executeBox8Search(sInp.value);
+      sInp.focus();
+    };
+
     const runBox7Search = () => {
       const q = sInp.value || '';
       sClr.classList.toggle('vis', q.length > 0);
-      const sc = scopeSel.value;
-      if (sc && sc !== 'current' && sc !== 'all') {
-        const sel = document.getElementById('channel-select');
-        if (sel && sel.value !== sc) {
-          sel.value = sc;
-          sel.dispatchEvent(new Event('change', { bubbles: true }));
-          syncBox8ChatsList();
-          syncBox3And5Header();
-        }
-      }
-      const origSearch = document.getElementById('channel-search-input');
-      if (origSearch) {
-        origSearch.value = q;
-        origSearch.dispatchEvent(new Event('input', { bubbles: true }));
-      }
-      // Also filter left chat list if scope == 'all'
-      if (sc === 'all') {
-        const ql = q.toLowerCase();
-        document.querySelectorAll('#tsb-box8-chats .tsb-dlg-row').forEach(r => {
-          r.style.display = (!ql || r.textContent.toLowerCase().includes(ql)) ? 'flex' : 'none';
-        });
-      } else {
-        document.querySelectorAll('#tsb-box8-chats .tsb-dlg-row').forEach(r => { r.style.display = 'flex'; });
+      if (q.length > 0) {
+        enterBox8SearchMode();
+        if (__tsbSearchDebounce) clearTimeout(__tsbSearchDebounce);
+        __tsbSearchDebounce = setTimeout(() => executeBox8Search(q), 220);
+      } else if (__tsbSearchModeActive) {
+        if (__tsbSearchDebounce) clearTimeout(__tsbSearchDebounce);
+        renderSearchEmptyPrompt();
       }
     };
     sInp.addEventListener('input', runBox7Search);
+    sInp.addEventListener('focus', () => {
+      if (__tsbSearchModeActive && !sInp.value.trim()) renderSearchEmptyPrompt();
+    });
     sInp.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
-        runBox7Search();
-        document.getElementById('channel-search-btn')?.click();
+        if (__tsbSearchDebounce) clearTimeout(__tsbSearchDebounce);
+        executeBox8Search(sInp.value);
+      } else if (e.key === 'Escape' && __tsbSearchModeActive) {
+        e.preventDefault();
+        exitBox8SearchMode();
       }
     });
     sClr.addEventListener('click', () => {
       sInp.value = '';
-      runBox7Search();
+      sClr.classList.remove('vis');
+      if (__tsbSearchModeActive) renderSearchEmptyPrompt();
+      sInp.focus();
     });
-    scopeSel.addEventListener('change', runBox7Search);
+    srchClose?.addEventListener('click', exitBox8SearchMode);
+    srchScope?.addEventListener('change', () => {
+      if (sInp.value.trim()) executeBox8Search(sInp.value);
+    });
+    scopeSel.addEventListener('change', () => {
+      if (srchScope && (scopeSel.value === 'current' || scopeSel.value === 'all')) {
+        srchScope.value = scopeSel.value;
+      }
+      if (sInp.value.trim()) executeBox8Search(sInp.value);
+    });
 
     // Observe #channel-select options & #channel-status so Box 8 / Box 3 / Box 5 stay 100% live-synced
     const sel = document.getElementById('channel-select');
@@ -7664,17 +8039,27 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       const mid = Number(targetMid || 0);
       const chatId = Number(targetChatId || getActiveChatId() || 0);
       if (!mid || !chatId) return;
-      const tryFlash = () => {
-        const row = document.querySelector(`#channel-items .tg-msg-row[data-message-id="${mid}"]`);
-        if (!row) return false;
+      __tsbAtBottomPinned = false;
+      __tsbJumpLockUntil = Date.now() + 1200;
+      const scrollExactToRow = () => {
         const feedEl = document.getElementById('channel-items');
-        if (feedEl) feedEl.dataset.tsbUserScrolledUp = '1';
-        row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        const row = feedEl ? feedEl.querySelector(`.tg-msg-row[data-message-id="${mid}"]`) : null;
+        if (!feedEl || !row) return false;
+        feedEl.dataset.tsbUserScrolledUp = '1';
+        const targetTop = Math.max(0, row.offsetTop - Math.floor((feedEl.clientHeight - row.offsetHeight) / 2));
+        feedEl.scrollTop = targetTop;
+        requestAnimationFrame(() => {
+          const r2 = feedEl.querySelector(`.tg-msg-row[data-message-id="${mid}"]`);
+          if (r2) feedEl.scrollTop = Math.max(0, r2.offsetTop - Math.floor((feedEl.clientHeight - r2.offsetHeight) / 2));
+        });
+        row.classList.remove('tsb-jump-flash');
+        void row.offsetWidth;
         row.classList.add('tsb-jump-flash');
         setTimeout(() => row.classList.remove('tsb-jump-flash'), 2000);
+        document.getElementById('tsb-scroll-bottom-btn')?.classList.add('visible');
         return true;
       };
-      if (Number(getActiveChatId()) === chatId && tryFlash()) return;
+      if (Number(getActiveChatId()) === chatId && scrollExactToRow()) return;
       try {
         const r = await _origFetch(`/api/channel-browser/around?chat_id=${encodeURIComponent(chatId)}&message_id=${encodeURIComponent(mid)}&limit=45`);
         if (r.ok) {
@@ -7685,13 +8070,11 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
             __tsbInHistoryWindow = true;
             __tsbHasMoreOlder = true;
             arr.forEach(x => tgItemCache.set(Number(x.message_id), x));
-            const feedEl = document.getElementById('channel-items');
-            if (feedEl) feedEl.dataset.tsbUserScrolledUp = '1';
-            applyLiveFilterSortAndRender(true);
-            requestAnimationFrame(() => {
-              if (!tryFlash()) showTgToast(`Loaded history around #${mid}`);
-              document.getElementById('tsb-scroll-bottom-btn')?.classList.add('visible');
-            });
+            const base = tgMasterItems.slice();
+            tgVisibleItems = base.sort((a, b) => (a.date_unix || a.date || 0) - (b.date_unix || b.date || 0) || (a.message_id - b.message_id));
+            renderFeedView(true, { skipAutoScroll: true });
+            if (!scrollExactToRow()) showTgToast(`Loaded history around #${mid}`);
+            setTimeout(scrollExactToRow, 120);
             return;
           }
         }
@@ -7701,6 +8084,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
 
     window.__tsbLoadOlderAtTop = async function() {
       if (__tsbLoadingOlder || !__tsbHasMoreOlder || committedSearchTags.length > 0) return;
+      if (__tsbAtBottomPinned || Date.now() < __tsbChatOpenUntil) return;
       const chatId = getActiveChatId();
       if (!chatId || !tgMasterItems.length) return;
       let oldestId = Infinity;
@@ -7757,23 +8141,45 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     });
 
     const sbBtn = shell.querySelector('#tsb-scroll-bottom-btn');
-    // Keep chronological Telegram feed anchored at bottom as thumbnails/photos finish decoding
+    // User-gesture-only unpinning (1:1 with Telegram Desktop HistoryWidget!)
+    feed.addEventListener('wheel', (e) => {
+      if (e.deltaY < 0) __tsbAtBottomPinned = false;
+    }, { passive: true });
+    feed.addEventListener('pointerdown', () => {
+      if (feed.scrollHeight > feed.clientHeight + 40) __tsbAtBottomPinned = false;
+    }, { passive: true });
+    document.addEventListener('keydown', (e) => {
+      if (['ArrowUp', 'PageUp', 'Home'].includes(e.key) && document.activeElement && !['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName) && !document.activeElement.isContentEditable) {
+        __tsbAtBottomPinned = false;
+      }
+    });
     feed.addEventListener('load', () => {
-      if (viewPrefs.sortBy === 'date-asc' && !feed.dataset.tsbUserScrolledUp) {
+      if (viewPrefs.sortBy === 'date-asc' && __tsbAtBottomPinned && Date.now() > __tsbJumpLockUntil) {
         feed.scrollTop = feed.scrollHeight;
       }
     }, true);
+    if (typeof ResizeObserver === 'function') {
+      new ResizeObserver(() => {
+        if (viewPrefs.sortBy === 'date-asc' && __tsbAtBottomPinned && Date.now() > __tsbJumpLockUntil) {
+          feed.scrollTop = feed.scrollHeight;
+        }
+      }).observe(feed);
+    }
     feed.addEventListener('scroll', () => {
       const dist = feed.scrollHeight - feed.scrollTop - feed.clientHeight;
-      const up = dist > 180 || __tsbInHistoryWindow;
+      if (dist <= 24 && !__tsbInHistoryWindow && Date.now() > __tsbJumpLockUntil) {
+        __tsbAtBottomPinned = true;
+      }
+      const up = (!__tsbAtBottomPinned && dist > 180) || __tsbInHistoryWindow;
       feed.dataset.tsbUserScrolledUp = up ? '1' : '';
       if (sbBtn) sbBtn.classList.toggle('visible', up);
-      // ONLY load older messages when user explicitly scrolls to the TOP!
-      if (feed.scrollTop < 120 && feed.scrollHeight > feed.clientHeight + 160 && dist > 120) {
+      if (!__tsbAtBottomPinned && Date.now() >= __tsbChatOpenUntil && feed.scrollTop < 100 && feed.scrollHeight > feed.clientHeight + 160 && dist > 120) {
         window.__tsbLoadOlderAtTop();
       }
     });
     sbBtn?.addEventListener('click', async () => {
+      __tsbAtBottomPinned = true;
+      __tsbJumpLockUntil = 0;
       feed.dataset.tsbUserScrolledUp = '';
       if (__tsbInHistoryWindow) {
         __tsbInHistoryWindow = false;

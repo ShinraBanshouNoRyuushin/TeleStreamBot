@@ -1411,6 +1411,143 @@ public:
         return true;
     }
 
+    // 1:1 TDLib RichText & RichMessage (PageBlock / pageBlockTable) extractors per official td_api.tl
+    static std::string extract_rich_text_plain(const json& rt, int depth = 0) {
+        if (depth > 12 || rt.is_null()) return "";
+        if (rt.is_string()) return rt.get<std::string>();
+        if (!rt.is_object()) return "";
+        std::string t = rt.value("@type", "");
+        if (t == "richTextPlain") return rt.value("text", "");
+        if (t == "richTextCustomEmoji") return rt.value("alternative_text", "");
+        if (t == "richTextMathematicalExpression") return rt.value("expression", "");
+        if (t == "richTexts" && rt.contains("texts") && rt["texts"].is_array()) {
+            std::string out;
+            for (const auto& sub : rt["texts"]) out += extract_rich_text_plain(sub, depth + 1);
+            return out;
+        }
+        if (t == "richTextButton" && rt.contains("button") && rt["button"].is_object()) {
+            return extract_rich_text_plain(rt["button"].value("text", json()), depth + 1);
+        }
+        if (rt.contains("text")) return extract_rich_text_plain(rt["text"], depth + 1);
+        return "";
+    }
+
+    static std::string extract_page_block_plain(const json& blk, int depth = 0) {
+        if (depth > 8 || !blk.is_object()) return "";
+        std::string bt = blk.value("@type", "");
+        if (bt == "pageBlockTable") {
+            std::string out;
+            if (blk.contains("caption")) {
+                std::string cap = extract_rich_text_plain(blk["caption"]);
+                if (!cap.empty()) out += cap + "\n";
+            }
+            if (blk.contains("cells") && blk["cells"].is_array()) {
+                for (const auto& row : blk["cells"]) {
+                    if (!row.is_array()) continue;
+                    std::string rstr;
+                    for (const auto& cell : row) {
+                        if (!cell.is_object()) continue;
+                        std::string ct = cell.contains("text") ? extract_rich_text_plain(cell["text"]) : "";
+                        if (!rstr.empty()) rstr += " | ";
+                        rstr += ct;
+                    }
+                    if (!rstr.empty()) out += rstr + "\n";
+                }
+            }
+            return out;
+        }
+        for (const char* k : {"title", "subtitle", "header", "subheader", "kicker", "text", "footer", "author"}) {
+            if (blk.contains(k)) {
+                std::string v = extract_rich_text_plain(blk[k]);
+                if (!v.empty()) return v;
+            }
+        }
+        if (bt == "pageBlockMathematicalExpression") return blk.value("expression", "");
+        if (blk.contains("blocks") && blk["blocks"].is_array()) {
+            std::string out;
+            for (const auto& sub : blk["blocks"]) {
+                std::string s = extract_page_block_plain(sub, depth + 1);
+                if (!s.empty()) { if (!out.empty()) out += "\n"; out += s; }
+            }
+            return out;
+        }
+        if (bt == "pageBlockList" && blk.contains("items") && blk["items"].is_array()) {
+            std::string out;
+            for (const auto& it : blk["items"]) {
+                if (!it.is_object()) continue;
+                std::string lbl = it.value("label", "");
+                std::string body;
+                if (it.contains("blocks") && it["blocks"].is_array()) {
+                    for (const auto& sub : it["blocks"]) {
+                        std::string s = extract_page_block_plain(sub, depth + 1);
+                        if (!s.empty()) { if (!body.empty()) body += " "; body += s; }
+                    }
+                }
+                if (!lbl.empty() || !body.empty()) {
+                    if (!out.empty()) out += "\n";
+                    out += (lbl.empty() ? "• " : (lbl + " ")) + body;
+                }
+            }
+            return out;
+        }
+        return "";
+    }
+
+    static std::string extract_rich_message_full_text(const json& rm) {
+        if (!rm.is_object() || !rm.contains("blocks") || !rm["blocks"].is_array()) return "";
+        std::string out;
+        for (const auto& b : rm["blocks"]) {
+            std::string s = extract_page_block_plain(b, 0);
+            if (!s.empty()) {
+                if (!out.empty() && out.back() != '\n') out += "\n";
+                out += s;
+            }
+        }
+        while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+        return out;
+    }
+
+    static std::string extract_rich_message_preview(const json& rm, json& out_rich_caption, bool& out_has_table) {
+        out_rich_caption = json(nullptr);
+        out_has_table = false;
+        if (!rm.is_object() || !rm.contains("blocks") || !rm["blocks"].is_array()) return "";
+        for (const auto& b : rm["blocks"]) {
+            if (!b.is_object()) continue;
+            if (b.value("@type", "") == "pageBlockTable") {
+                out_has_table = true;
+                if (b.contains("caption") && b["caption"].is_object()) {
+                    std::string cap = extract_rich_text_plain(b["caption"]);
+                    if (!cap.empty()) {
+                        out_rich_caption = b["caption"];
+                        return cap;
+                    }
+                }
+                if (b.contains("cells") && b["cells"].is_array() && !b["cells"].empty()) {
+                    std::string first_row = extract_page_block_plain(b, 0);
+                    auto nl = first_row.find('\n');
+                    if (nl != std::string::npos) first_row = first_row.substr(0, nl);
+                    if (!first_row.empty()) return first_row;
+                }
+            }
+        }
+        for (const auto& b : rm["blocks"]) {
+            if (!b.is_object()) continue;
+            for (const char* k : {"title", "header", "text", "subtitle", "subheader"}) {
+                if (b.contains(k) && b[k].is_object()) {
+                    std::string s = extract_rich_text_plain(b[k]);
+                    if (!s.empty()) { out_rich_caption = b[k]; return s; }
+                }
+            }
+            std::string s = extract_page_block_plain(b, 0);
+            if (!s.empty()) {
+                auto nl = s.find('\n');
+                if (nl != std::string::npos) s = s.substr(0, nl);
+                return s;
+            }
+        }
+        return "";
+    }
+
     bool userbot_list_items(int64_t chat_id, const std::string& query, int limit, int64_t offset_id,
                             json& out_items, std::string& err) {
         int cid = browser_client_id();
@@ -1536,6 +1673,7 @@ public:
                 }
                 std::string text;
                 json entities = json::array();
+                json rich_message_obj = json(nullptr);
                 int duration = 0, media_w = 0, media_h = 0, thumb_w = 0, thumb_h = 0;
                 if (m.contains("content") && m["content"].is_object()) {
                     const auto& c = m["content"];
@@ -1562,6 +1700,10 @@ public:
                         }
                     }
                     std::string ct = c.value("@type", "");
+                    if (ct == "messageRichMessage" && c.contains("message") && c["message"].is_object()) {
+                        rich_message_obj = c["message"];
+                        if (text.empty()) text = extract_rich_message_full_text(c["message"]);
+                    }
                     auto read_thumb_dims = [&](const json& obj) {
                         if (obj.contains("thumbnail") && obj["thumbnail"].is_object()) {
                             thumb_w = obj["thumbnail"].value("width", 0);
@@ -1597,7 +1739,7 @@ public:
                 std::string ferr;
                 auto fi = extract_file_info(m, ferr);
                 // Skip empty/unsupported/service phantom messages that have neither text nor media
-                if (trim_copy(text).empty() && !fi.has_value()) continue;
+                if (trim_copy(text).empty() && !fi.has_value() && rich_message_obj.is_null()) continue;
                 json item = {
                     {"message_id", msg_id},
                     {"chat_id", pos_id},
@@ -1614,6 +1756,7 @@ public:
                     {"entities", entities},
                     {"has_media", fi.has_value()}
                 };
+                if (!rich_message_obj.is_null()) item["rich_message"] = rich_message_obj;
                 if (fi) {
                     item["file_name"] = fi->file_name;
                     item["mime_type"] = fi->mime_type;
@@ -2427,6 +2570,7 @@ public:
             }
             std::string text;
             json entities = json::array();
+            json rich_message_obj = json(nullptr);
             int duration = 0, media_w = 0, media_h = 0, thumb_w = 0, thumb_h = 0;
             if (m.contains("content") && m["content"].is_object()) {
                 const auto& c = m["content"];
@@ -2452,6 +2596,10 @@ public:
                     }
                 }
                 std::string ct = c.value("@type", "");
+                if (ct == "messageRichMessage" && c.contains("message") && c["message"].is_object()) {
+                    rich_message_obj = c["message"];
+                    if (text.empty()) text = extract_rich_message_full_text(c["message"]);
+                }
                 auto read_thumb_dims = [&](const json& obj) {
                     if (obj.contains("thumbnail") && obj["thumbnail"].is_object()) {
                         thumb_w = obj["thumbnail"].value("width", 0);
@@ -2484,7 +2632,7 @@ public:
             }
             std::string ferr;
             auto fi = extract_file_info(m, ferr);
-            if (trim_copy(text).empty() && !fi.has_value() && msg_id != target_msg_id) continue;
+            if (trim_copy(text).empty() && !fi.has_value() && rich_message_obj.is_null() && msg_id != target_msg_id) continue;
             json item = {
                 {"message_id", msg_id},
                 {"chat_id", pos_id},
@@ -2501,6 +2649,7 @@ public:
                 {"entities", entities},
                 {"has_media", fi.has_value()}
             };
+            if (!rich_message_obj.is_null()) item["rich_message"] = rich_message_obj;
             if (fi) {
                 item["file_name"] = fi->file_name;
                 item["mime_type"] = fi->mime_type;
@@ -2602,22 +2751,46 @@ public:
             }
         };
 
-        // Recursive fallback walker for any TDLib MessageContent schema (including messageChecklist.list.title, paidMedia, etc.)
+        json rich_caption = json(nullptr);
+        bool has_table = false;
+        // Recursive fallback walker for any TDLib MessageContent schema (objects AND arrays: RichMessage blocks, RichText, checklists, etc.)
         std::function<void(const json&, int)> walk_for_text = [&](const json& node, int depth) {
-            if (!preview.empty() || depth > 5 || !node.is_object()) return;
-            if (node.value("@type", "") == "formattedText") {
+            if (!preview.empty() || depth > 8) return;
+            if (node.is_array()) {
+                for (const auto& el : node) {
+                    walk_for_text(el, depth + 1);
+                    if (!preview.empty()) return;
+                }
+                return;
+            }
+            if (!node.is_object()) return;
+            std::string nt = node.value("@type", "");
+            if (nt == "formattedText") {
                 extract_ft(node);
                 if (!preview.empty()) return;
             }
+            if (nt.rfind("richText", 0) == 0) {
+                std::string s = extract_rich_text_plain(node);
+                if (!s.empty()) { preview = s; return; }
+            }
             for (const char* k : {"text", "title", "caption", "question", "file_name"}) {
                 if (node.contains(k)) {
-                    if (node[k].is_object()) extract_ft(node[k]);
-                    else if (node[k].is_string() && !node[k].get<std::string>().empty()) preview = node[k].get<std::string>();
+                    if (node[k].is_object()) {
+                        std::string kt = node[k].value("@type", "");
+                        if (kt.rfind("richText", 0) == 0) {
+                            std::string s = extract_rich_text_plain(node[k]);
+                            if (!s.empty()) preview = s;
+                        } else {
+                            extract_ft(node[k]);
+                        }
+                    } else if (node[k].is_string() && !node[k].get<std::string>().empty()) {
+                        preview = node[k].get<std::string>();
+                    }
                     if (!preview.empty()) return;
                 }
             }
             for (auto it = node.begin(); it != node.end(); ++it) {
-                if (it.value().is_object()) {
+                if (it.value().is_object() || it.value().is_array()) {
                     walk_for_text(it.value(), depth + 1);
                     if (!preview.empty()) return;
                 }
@@ -2627,7 +2800,10 @@ public:
         if (m.contains("content") && m["content"].is_object()) {
             const auto& c = m["content"];
             content_type = c.value("@type", "");
-            if (c.contains("text")) extract_ft(c["text"]);
+            if (content_type == "messageRichMessage" && c.contains("message") && c["message"].is_object()) {
+                preview = extract_rich_message_preview(c["message"], rich_caption, has_table);
+            }
+            if (preview.empty() && c.contains("text")) extract_ft(c["text"]);
             if (preview.empty() && c.contains("caption")) extract_ft(c["caption"]);
             // TDLib messageChecklist uses "list": { "title": formattedText }
             if (preview.empty() && c.contains("list") && c["list"].is_object()) {
@@ -2675,6 +2851,8 @@ public:
             {"chat_id", to_positive_chat_id(td_chat_id)},
             {"content_type", content_type},
             {"text", preview},
+            {"has_table", has_table},
+            {"rich_caption", rich_caption},
             {"entities", entities},
             {"date_unix", m.value("date", 0)}
         };
