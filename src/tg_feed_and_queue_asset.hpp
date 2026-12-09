@@ -420,6 +420,15 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     .tg-rich-details summary { cursor: pointer; font-weight: 600; color: #93c5fd; }
     .tg-marked { background: rgba(250, 204, 21, 0.25); color: #fef08a; padding: 0 3px; border-radius: 3px; }
     .tg-pin-table-ico { display: inline-block; margin-left: 5px; font-size: 12px; opacity: 0.85; vertical-align: baseline; }
+    /* v4.26.0 1:1 Telegram Formatting & Tables inside Special Messages Sidebar */
+    .tsb-spec-body { overflow-x: auto; overflow-y: auto; max-height: 260px; padding-top: 4px; }
+    .tsb-spec-body .tg-rich-table-wrap { max-width: 100%; overflow-x: auto; }
+    .tsb-spec-body .tg-rich-table-cap { font-size: 12.5px; padding: 3px 4px 5px; }
+    .tsb-spec-body .tg-rich-table { font-size: 11.2px; }
+    .tsb-spec-body .tg-rich-table th, .tsb-spec-body .tg-rich-table td { padding: 4px 6px; }
+    .tsb-spec-body .tg-code { font-size: 11px; padding: 1px 4px; }
+    .tsb-spec-body .tg-spoiler { transition: filter 0.2s ease, background 0.2s ease; cursor: pointer; }
+
 
     /* v4.25.0 1:1 Telegram Box 8 Search Results Mode (Images 4-7) */
     #tsb-box8-search-panel { display: none; flex: 1 1 auto; min-height: 0; flex-direction: column; overflow: hidden; background: #0b1326; }
@@ -1660,6 +1669,49 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
   let __tsbAtBottomPinned = true;
   let __tsbChatOpenUntil = 0;
   let __tsbJumpLockUntil = 0;
+  let __tsbChatSwitchGen = 0;
+  let __tsbLastActiveChatId = '';
+  let __tsbPendingRestore = null;
+  let __tsbChatScrollMem = {};
+  try {
+    const rawMem = JSON.parse(localStorage.getItem('tsb_chat_scroll_mem_v1') || '{}');
+    if (rawMem && typeof rawMem === 'object') __tsbChatScrollMem = rawMem;
+  } catch (_) {}
+
+  function persistChatScrollMem() {
+    try { localStorage.setItem('tsb_chat_scroll_mem_v1', JSON.stringify(__tsbChatScrollMem)); } catch (_) {}
+  }
+
+  function saveCurrentChatScrollState(explicitChatId) {
+    const cid = String(explicitChatId || __tsbLastActiveChatId || getActiveChatId() || '');
+    const feed = document.getElementById('channel-items');
+    if (!cid || !feed) return;
+    const rows = Array.from(feed.querySelectorAll('.tg-msg-row[data-message-id]'));
+    if (!rows.length) return;
+    const dist = feed.scrollHeight - feed.scrollTop - feed.clientHeight;
+    if ((__tsbAtBottomPinned || dist <= 28) && !__tsbInHistoryWindow) {
+      __tsbChatScrollMem[cid] = { atBottom: true, anchorMsgId: 0, anchorOffsetPx: 0, inHistoryWindow: false };
+      persistChatScrollMem();
+      return;
+    }
+    // Find topmost visible message row (1:1 with Telegram Desktop History::scrollTopItem + scrollTopOffset)
+    const st = feed.scrollTop;
+    let anchor = rows[0];
+    for (const r of rows) {
+      if (r.offsetTop + r.offsetHeight > st + 4) { anchor = r; break; }
+    }
+    const mid = Number(anchor.dataset.messageId || 0);
+    if (mid > 0) {
+      __tsbChatScrollMem[cid] = {
+        atBottom: false,
+        anchorMsgId: mid,
+        anchorOffsetPx: Math.round(st - anchor.offsetTop),
+        inHistoryWindow: !!__tsbInHistoryWindow
+      };
+      persistChatScrollMem();
+    }
+  }
+  window.__tsbGetChatScrollMem = () => __tsbChatScrollMem;
 
   const _origFetch = window.fetch.bind(window);
   window.fetch = async function (input, init) {
@@ -1677,6 +1729,11 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         clone.json().then(arr => {
           if (Array.isArray(arr)) {
             const isQueryFetch = url.includes('&q=') || url.includes('?q=');
+            // Guard against stale fast-switch responses from a previous chat!
+            const mCid = url.match(/[?&]chat_id=([^&]+)/);
+            const reqCid = mCid ? decodeURIComponent(mCid[1]) : '';
+            const curCid = String(getActiveChatId() || '');
+            if (reqCid && curCid && reqCid !== curCid && !isQueryFetch) return;
             if (!url.includes('offset_id=')) {
               if (isQueryFetch) {
                 tgSearchResults = arr.slice();
@@ -1698,6 +1755,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
               for (const x of arr) if (!seen.has(x.message_id)) tgSearchResults.push(x);
             }
             for (const x of arr) tgItemCache.set(Number(x.message_id), x);
+            if (typeof hydrateSpecialMessagesFromCache === 'function') hydrateSpecialMessagesFromCache(arr);
             setTimeout(() => {
               if (!window.__tsbFilterHydrated) {
                 window.__tsbFilterHydrated = true;
@@ -2437,17 +2495,44 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       } else if (opts && opts.skipAutoScroll) {
         // Explicit jump handler controls exact scrollTop directly
       } else if (!sameChat) {
-        __tsbAtBottomPinned = true;
-        __tsbChatOpenUntil = Date.now() + 1000;
-        feed.dataset.tsbUserScrolledUp = '';
-        if (viewPrefs.sortBy === 'date-asc') {
-          feed.scrollTop = feed.scrollHeight;
-          requestAnimationFrame(() => {
-            if (feed && __tsbAtBottomPinned && Date.now() > __tsbJumpLockUntil) feed.scrollTop = feed.scrollHeight;
-          });
-          setTimeout(() => {
-            if (feed && __tsbAtBottomPinned && Date.now() > __tsbJumpLockUntil) feed.scrollTop = feed.scrollHeight;
-          }, 180);
+        const mem = __tsbChatScrollMem[curChatIdStr];
+        if (mem && mem.atBottom === false && mem.anchorMsgId > 0) {
+          // Mechanism B: Restore exact last-scrolled message for THIS specific chat!
+          __tsbAtBottomPinned = false;
+          __tsbJumpLockUntil = Date.now() + 1200;
+          feed.dataset.tsbUserScrolledUp = '1';
+          const targetRow = feed.querySelector(`.tg-msg-row[data-message-id="${mem.anchorMsgId}"]`);
+          if (targetRow) {
+            const pos = Math.max(0, targetRow.offsetTop + Number(mem.anchorOffsetPx || 0));
+            feed.scrollTop = pos;
+            requestAnimationFrame(() => {
+              const r2 = feed.querySelector(`.tg-msg-row[data-message-id="${mem.anchorMsgId}"]`);
+              if (r2) feed.scrollTop = Math.max(0, r2.offsetTop + Number(mem.anchorOffsetPx || 0));
+            });
+          } else if (mem.inHistoryWindow && typeof window.__tsbJumpToMessageInstant === 'function') {
+            window.__tsbJumpToMessageInstant(curChatIdStr, mem.anchorMsgId, { silentFlash: true, offsetPx: mem.anchorOffsetPx });
+          } else {
+            // Fallback to Mechanism A if saved message is unavailable
+            __tsbAtBottomPinned = true;
+            __tsbChatOpenUntil = Date.now() + 1000;
+            feed.dataset.tsbUserScrolledUp = '';
+            feed.scrollTop = feed.scrollHeight;
+          }
+        } else {
+          // Mechanism A: Absolutely stay at the latest message until explicit older retrieval!
+          __tsbAtBottomPinned = true;
+          __tsbInHistoryWindow = false;
+          __tsbChatOpenUntil = Date.now() + 1000;
+          feed.dataset.tsbUserScrolledUp = '';
+          if (viewPrefs.sortBy === 'date-asc') {
+            feed.scrollTop = feed.scrollHeight;
+            requestAnimationFrame(() => {
+              if (feed && __tsbAtBottomPinned && Date.now() > __tsbJumpLockUntil) feed.scrollTop = feed.scrollHeight;
+            });
+            setTimeout(() => {
+              if (feed && __tsbAtBottomPinned && Date.now() > __tsbJumpLockUntil) feed.scrollTop = feed.scrollHeight;
+            }, 180);
+          }
         }
       } else if (__tsbAtBottomPinned && Date.now() > __tsbJumpLockUntil && viewPrefs.sortBy === 'date-asc') {
         feed.scrollTop = feed.scrollHeight;
@@ -7294,24 +7379,71 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     }).catch(() => {});
   }
 
+  function hydrateSpecialMessagesFromCache(itemsArr) {
+    if (!Array.isArray(itemsArr) || !itemsArr.length || !__tsbSpecialMessages.length) return;
+    let changed = false;
+    for (const sp of __tsbSpecialMessages) {
+      const match = itemsArr.find(it => it && Number(it.message_id) === Number(sp.message_id) && (!it.chat_id || Number(it.chat_id) === Number(sp.chat_id)));
+      if (!match) continue;
+      if (match.rich_message && !sp.rich_message) {
+        sp.rich_message = match.rich_message;
+        changed = true;
+      }
+      if (Array.isArray(match.entities) && match.entities.length && (!Array.isArray(sp.entities) || !sp.entities.length)) {
+        sp.entities = match.entities;
+        changed = true;
+      }
+      if (match.text && match.text !== sp.text) {
+        sp.text = match.text;
+        changed = true;
+      }
+    }
+    if (changed) {
+      persistSpecialMessages();
+      renderSpecialMessagesList();
+    }
+  }
+
+  // Silently upgrade any legacy plain-text Special Messages (e.g. pinned before v4.26.0) on startup
+  let __tsbSpecHydrateRequested = new Set();
+  function autoUpgradeLegacySpecialMessages() {
+    (__tsbSpecialMessages || []).forEach(sp => {
+      if (!sp || !sp.chat_id || !sp.message_id || sp.rich_message) return;
+      const k = `${sp.chat_id}:${sp.message_id}`;
+      if (__tsbSpecHydrateRequested.has(k)) return;
+      __tsbSpecHydrateRequested.add(k);
+      _origFetch(`/api/channel-browser/around?chat_id=${encodeURIComponent(sp.chat_id)}&message_id=${encodeURIComponent(sp.message_id)}&limit=5`)
+        .then(r => r.ok ? r.json() : null)
+        .then(arr => { if (Array.isArray(arr)) hydrateSpecialMessagesFromCache(arr); })
+        .catch(() => {});
+    });
+  }
+  setTimeout(autoUpgradeLegacySpecialMessages, 1800);
+
   window.__tsbPinSpecialMessage = function(it) {
     if (!it || !it.message_id) return;
     const chatId = Number(it.chat_id || getActiveChatId() || 0);
     const mid = Number(it.message_id);
-    const exists = __tsbSpecialMessages.some(x => Number(x.chat_id) === chatId && Number(x.message_id) === mid);
-    if (!exists) {
+    const existing = __tsbSpecialMessages.find(x => Number(x.chat_id) === chatId && Number(x.message_id) === mid);
+    if (!existing) {
       __tsbSpecialMessages.unshift({
         chat_id: chatId,
         chat_title: getActiveChannelTitle() || String(chatId),
         message_id: mid,
         text: it.text || it.caption || it.file_name || '',
-        entities: Array.isArray(it.entities) ? it.entities : []
+        entities: Array.isArray(it.entities) ? it.entities : [],
+        rich_message: it.rich_message || null
       });
       persistSpecialMessages();
       renderSpecialMessagesList();
       showTgToast('Pinned to Sidebar Special Messages');
     } else {
-      showTgToast('Already in Special Messages');
+      existing.text = it.text || it.caption || it.file_name || existing.text || '';
+      if (Array.isArray(it.entities)) existing.entities = it.entities;
+      if (it.rich_message) existing.rich_message = it.rich_message;
+      persistSpecialMessages();
+      renderSpecialMessagesList();
+      showTgToast('Updated Special Message formatting');
     }
   };
 
@@ -7345,7 +7477,10 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     __tsbSpecialMessages.forEach((sp, idx) => {
       const card = document.createElement('div');
       card.className = 'tsb-spec-card';
-      const bodyHtml = sp.text ? formatTelegramText(sp.text, sp.entities || []) : '';
+      const hasRich = !!(sp.rich_message && Array.isArray(sp.rich_message.blocks) && sp.rich_message.blocks.length > 0);
+      const bodyHtml = hasRich
+        ? renderTelegramPageBlocks(sp.rich_message.blocks)
+        : (sp.text ? formatTelegramText(sp.text, sp.entities || []) : '');
       card.innerHTML = `
         <div class="tsb-spec-card-top">
           <span class="tsb-spec-chan" title="${escHtml(sp.chat_title || '')}">${escHtml(sp.chat_title || ('Chat ' + sp.chat_id))}</span>
@@ -8009,7 +8144,19 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         }
       };
       new MutationObserver(() => { syncBox8ChatsList(); syncBox3And5Header(); maybeRefreshPin(); }).observe(sel, { childList: true, subtree: true });
-      sel.addEventListener('change', () => { syncBox8ChatsList(); syncBox3And5Header(); maybeRefreshPin(); });
+      sel.addEventListener('change', () => {
+        if (__tsbLastActiveChatId && __tsbLastActiveChatId !== String(sel.value || '')) {
+          saveCurrentChatScrollState(__tsbLastActiveChatId);
+        }
+        __tsbChatSwitchGen++;
+        __tsbLastActiveChatId = String(sel.value || '');
+        __tsbInHistoryWindow = false;
+        __tsbLoadingOlder = false;
+        __tsbJumpLockUntil = 0;
+        syncBox8ChatsList();
+        syncBox3And5Header();
+        maybeRefreshPin();
+      });
     }
     const legacyStatus = document.getElementById('channel-status');
     if (legacyStatus) {
@@ -8035,41 +8182,57 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       refreshChannelsMetadata();
     });
 
-    window.__tsbJumpToMessageInstant = async function(targetChatId, targetMid) {
+    window.__tsbJumpToMessageInstant = async function(targetChatId, targetMid, jumpOpts) {
       const mid = Number(targetMid || 0);
       const chatId = Number(targetChatId || getActiveChatId() || 0);
       if (!mid || !chatId) return;
+      const myGen = __tsbChatSwitchGen;
       __tsbAtBottomPinned = false;
       __tsbJumpLockUntil = Date.now() + 1200;
       const scrollExactToRow = () => {
+        if (myGen !== __tsbChatSwitchGen || Number(getActiveChatId()) !== chatId) return false;
         const feedEl = document.getElementById('channel-items');
         const row = feedEl ? feedEl.querySelector(`.tg-msg-row[data-message-id="${mid}"]`) : null;
         if (!feedEl || !row) return false;
         feedEl.dataset.tsbUserScrolledUp = '1';
-        const targetTop = Math.max(0, row.offsetTop - Math.floor((feedEl.clientHeight - row.offsetHeight) / 2));
+        const hasExplicitOff = jumpOpts && typeof jumpOpts.offsetPx === 'number';
+        const targetTop = hasExplicitOff
+          ? Math.max(0, row.offsetTop + jumpOpts.offsetPx)
+          : Math.max(0, row.offsetTop - Math.floor((feedEl.clientHeight - row.offsetHeight) / 2));
         feedEl.scrollTop = targetTop;
         requestAnimationFrame(() => {
+          if (myGen !== __tsbChatSwitchGen) return;
           const r2 = feedEl.querySelector(`.tg-msg-row[data-message-id="${mid}"]`);
-          if (r2) feedEl.scrollTop = Math.max(0, r2.offsetTop - Math.floor((feedEl.clientHeight - r2.offsetHeight) / 2));
+          if (r2) {
+            feedEl.scrollTop = hasExplicitOff
+              ? Math.max(0, r2.offsetTop + jumpOpts.offsetPx)
+              : Math.max(0, r2.offsetTop - Math.floor((feedEl.clientHeight - r2.offsetHeight) / 2));
+          }
+          saveCurrentChatScrollState(chatId);
         });
-        row.classList.remove('tsb-jump-flash');
-        void row.offsetWidth;
-        row.classList.add('tsb-jump-flash');
-        setTimeout(() => row.classList.remove('tsb-jump-flash'), 2000);
+        if (!jumpOpts || !jumpOpts.silentFlash) {
+          row.classList.remove('tsb-jump-flash');
+          void row.offsetWidth;
+          row.classList.add('tsb-jump-flash');
+          setTimeout(() => row.classList.remove('tsb-jump-flash'), 2000);
+        }
         document.getElementById('tsb-scroll-bottom-btn')?.classList.add('visible');
         return true;
       };
       if (Number(getActiveChatId()) === chatId && scrollExactToRow()) return;
       try {
         const r = await _origFetch(`/api/channel-browser/around?chat_id=${encodeURIComponent(chatId)}&message_id=${encodeURIComponent(mid)}&limit=45`);
+        if (myGen !== __tsbChatSwitchGen || Number(getActiveChatId()) !== chatId) return;
         if (r.ok) {
           const arr = await r.json();
+          if (myGen !== __tsbChatSwitchGen || Number(getActiveChatId()) !== chatId) return;
           if (Array.isArray(arr) && arr.length) {
             tgMasterItems = arr.slice();
             tgSearchResults = null;
             __tsbInHistoryWindow = true;
             __tsbHasMoreOlder = true;
             arr.forEach(x => tgItemCache.set(Number(x.message_id), x));
+            hydrateSpecialMessagesFromCache(arr);
             const base = tgMasterItems.slice();
             tgVisibleItems = base.sort((a, b) => (a.date_unix || a.date || 0) - (b.date_unix || b.date || 0) || (a.message_id - b.message_id));
             renderFeedView(true, { skipAutoScroll: true });
@@ -8079,7 +8242,23 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           }
         }
       } catch (_) {}
-      showTgToast(`Message #${mid} could not be loaded`);
+      if (myGen === __tsbChatSwitchGen) {
+        if (jumpOpts && jumpOpts.silentFlash) {
+          // Silent fallback to Mechanism A (latest message at bottom) if saved history anchor is unavailable
+          __tsbAtBottomPinned = true;
+          __tsbInHistoryWindow = false;
+          __tsbJumpLockUntil = 0;
+          const feedEl = document.getElementById('channel-items');
+          if (feedEl) {
+            feedEl.dataset.tsbUserScrolledUp = '';
+            feedEl.scrollTop = feedEl.scrollHeight;
+          }
+          __tsbChatScrollMem[String(chatId)] = { atBottom: true, anchorMsgId: 0, anchorOffsetPx: 0, inHistoryWindow: false };
+          persistChatScrollMem();
+        } else {
+          showTgToast(`Message #${mid} could not be loaded`);
+        }
+      }
     };
 
     window.__tsbLoadOlderAtTop = async function() {
@@ -8173,6 +8352,10 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       const up = (!__tsbAtBottomPinned && dist > 180) || __tsbInHistoryWindow;
       feed.dataset.tsbUserScrolledUp = up ? '1' : '';
       if (sbBtn) sbBtn.classList.toggle('visible', up);
+      if (Date.now() >= __tsbChatOpenUntil) {
+        clearTimeout(feed.__tsbScrollSaveTimer);
+        feed.__tsbScrollSaveTimer = setTimeout(() => saveCurrentChatScrollState(getActiveChatId()), 120);
+      }
       if (!__tsbAtBottomPinned && Date.now() >= __tsbChatOpenUntil && feed.scrollTop < 100 && feed.scrollHeight > feed.clientHeight + 160 && dist > 120) {
         window.__tsbLoadOlderAtTop();
       }
@@ -8181,6 +8364,11 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       __tsbAtBottomPinned = true;
       __tsbJumpLockUntil = 0;
       feed.dataset.tsbUserScrolledUp = '';
+      const curId = String(getActiveChatId() || '');
+      if (curId) {
+        __tsbChatScrollMem[curId] = { atBottom: true, anchorMsgId: 0, anchorOffsetPx: 0, inHistoryWindow: false };
+        persistChatScrollMem();
+      }
       if (__tsbInHistoryWindow) {
         __tsbInHistoryWindow = false;
         const cid = getActiveChatId();
