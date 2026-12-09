@@ -3273,6 +3273,8 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       if (m > 0) return `ETA ${m}m ${r}s`;
       return `ETA ${r}s`;
     };
+    const wireBps = Math.max(0, Number((lastQueueSnap && lastQueueSnap.wire_tx_bps) || 0));
+    const wireSent = Math.max(0, Number((lastQueueSnap && lastQueueSnap.wire_batch_tx_bytes) || 0));
     const buildMetaText = (j) => {
       const tot = Math.max(0, Number(j.total_bytes || 0));
       const up = Math.max(0, Number(j.uploaded_bytes || 0));
@@ -3282,12 +3284,18 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       if (j.status === 'uploading') {
         const sp = fmtSpeed(j.speed_bps);
         if (tot > 0 && up >= tot) {
-          parts.push('Finalizing on Telegram…');
+          if (wireBps > 4096) {
+            parts.push(`Re-uploading via TDLib (${fmtSpeed(wireBps)} wire)…`);
+          } else {
+            parts.push('Finalizing on Telegram…');
+          }
         } else {
           if (sp) {
             parts.push(sp);
             const eta = fmtEta(j.eta_sec);
             if (eta) parts.push(eta);
+          } else if (wireBps > 4096) {
+            parts.push(`Uploading (${fmtSpeed(wireBps)} wire)…`);
           } else {
             parts.push('Starting upload…');
           }
@@ -3316,15 +3324,14 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       grp.items.push(j);
     });
 
-    const wireBps = Math.max(0, Number((snap && snap.wire_tx_bps) || 0));
-    const wireSent = Math.max(0, Number((snap && snap.wire_batch_tx_bytes) || 0));
     const calcGroupSummary = (items) => {
-      let done = 0, activeSpeedSum = 0, remainingBytes = 0, activeCount = 0;
+      let done = 0, activeSpeedSum = 0, remainingBytes = 0, totalGroupBytes = 0, activeCount = 0;
       items.forEach(x => {
         if (x.status === 'completed') { done++; return; }
         if (x.status === 'cancelled' || x.status === 'failed') return;
         const tot = Math.max(0, Number(x.total_bytes || 0));
         const up = Math.max(0, Number(x.uploaded_bytes || 0));
+        totalGroupBytes += tot;
         remainingBytes += Math.max(0, tot - up);
         if (x.status === 'uploading') {
           activeCount++;
@@ -3339,9 +3346,13 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         } else if (activeSpeedSum > 0 && remainingBytes === 0) {
           metricsText = `Avg: ${fmtSpeed(activeSpeedSum)} • Finalizing…`;
         } else if (wireBps > 4096) {
-          metricsText = wireSent > 0
-            ? `Uploading: ${fmtSpeed(wireBps)} • ${fmtBytes(wireSent)} sent`
-            : `Uploading: ${fmtSpeed(wireBps)}`;
+          if (wireSent > 0 && totalGroupBytes > wireSent) {
+            metricsText = `Uploading: ${fmtSpeed(wireBps)} • ${fmtBytes(wireSent)} / ${fmtBytes(totalGroupBytes)} • ${fmtEta((totalGroupBytes - wireSent) / wireBps)}`;
+          } else if (wireSent > 0) {
+            metricsText = `Uploading: ${fmtSpeed(wireBps)} • ${fmtBytes(wireSent)} sent`;
+          } else {
+            metricsText = `Uploading: ${fmtSpeed(wireBps)}`;
+          }
         } else if (remainingBytes === 0) {
           metricsText = wireSent > 0
             ? `Finalizing on Telegram… (${fmtBytes(wireSent)} sent)`
@@ -6241,6 +6252,8 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       remaining_count: rem,
       completed_count: done,
       failed_count: fail,
+      wire_tx_bps: Number(b.wire_tx_bps || 0),
+      wire_batch_tx_bytes: Number(b.wire_batch_tx_bytes || 0),
       current: active
     };
   }
