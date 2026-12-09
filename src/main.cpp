@@ -96,13 +96,18 @@ int main(int argc, char** argv) {
     // Smart Event-Driven / Periodic MTU Guard (runs ONLY when mtu_auto_fix_enabled=true; zero-op if MTU already matches)
     std::atomic<bool> mtu_stop{false};
     std::thread mtu_thread([&cfg, &hub, &mtu_stop]() {
+        bool warned_admin = false;
         while (!mtu_stop.load(std::memory_order_relaxed)) {
             auto rs = cfg.get_runtime();
             int sleep_sec = std::clamp(rs.mtu_check_interval_sec, 5, 600);
             if (rs.mtu_auto_fix_enabled && !rs.net_iface_download.empty() && rs.net_iface_download != "auto") {
                 auto r = tsb::check_and_apply_adapter_mtu(rs.net_iface_download, rs.mtu_target_value);
-                if (r.changed || r.needs_admin) {
+                if (r.changed) {
                     hub.log(r.ok ? "INFO" : "WARN", "MTU Guard: " + r.detail);
+                    warned_admin = false;
+                } else if (r.needs_admin && !warned_admin) {
+                    hub.log("WARN", "MTU Guard: " + r.detail + " (further identical warnings suppressed for this session)");
+                    warned_admin = true;
                 }
                 hub.io_trace("NET", "mtu_guard", r.adapter_name, 0, r.to_json());
             }

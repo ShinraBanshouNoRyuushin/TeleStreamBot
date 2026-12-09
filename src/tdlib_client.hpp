@@ -1960,9 +1960,10 @@ public:
         return !out_bytes.empty();
     }
 
-    // Continuous Sliding-Window Async Prefetch Pipeline (saturates download adapter with 0 extra worker bots)
-    // Eliminates stop-and-wait stalls by keeping a large async TDLib downloadFile window in-flight so TDLib's
-    // internal multi-connection MTProto FileDownloader pipelines parallel DC chunks continuously.
+    // Per-File-Serialized Range Streamer with Non-Blocking Lookahead Prefetch (v4.17.0)
+    // Fixes concurrent MP4 Range livelock (header + EOF moov atom fighting over TDLib's single active
+    // downloadFile window per file_id) by serializing per-chunk TDLib downloadFile+read under a per-file_id
+    // mutex and releasing the lock BEFORE sink() writes to the HTTP socket.
     bool stream_browser_range(int64_t chat_id, int64_t message_id, int64_t start, int64_t end,
                               const std::atomic<bool>& cancelled,
                               const std::function<bool(const char*, size_t)>& sink,
@@ -1975,139 +1976,133 @@ public:
 
         auto rs = cfg_.get_runtime();
         int64_t chunk_sz = static_cast<int64_t>(normalize_chunk_size_kb(rs.stream_chunk_size_kb)) * 1024;
-        int64_t prefetch_mult = std::clamp(rs.stream_prefetch_chunks, 4, 16);
-        int64_t window_sz = std::clamp(chunk_sz * prefetch_mult, int64_t{8 * 1024 * 1024}, int64_t{32 * 1024 * 1024});
+        int64_t prefetch_mult = std::clamp(rs.stream_prefetch_chunks, 2, 8);
+        int64_t lookahead_sz = std::clamp(chunk_sz * prefetch_mult, int64_t{2 * 1024 * 1024}, int64_t{8 * 1024 * 1024});
 
         int64_t pos = start;
-        int64_t prefetched_until = start;
         std::string cached_local_path = fi->local_path;
+        auto file_mu = get_file_download_mutex(fi->td_file_id);
 
-        auto issue_sliding_prefetch = [&](int64_t from_pos) {
-            int64_t rem = (end - from_pos) + 1;
-            if (rem <= 0) return;
-            int64_t win = std::min(window_sz, rem);
-            auto dl = send_sync(cid, {
-                {"@type", "downloadFile"},
-                {"file_id", fi->td_file_id},
-                {"priority", 32},
-                {"offset", from_pos},
-                {"limit", win},
-                {"synchronous", false}
-            }, 4000, &cancelled);
-            if (dl && dl->value("@type", "") == "file" && dl->contains("local")) {
-                std::string lp = (*dl)["local"].value("path", "");
-                if (!lp.empty()) cached_local_path = lp;
+        auto read_chunk_bytes = [&](int64_t offset, int64_t count, std::string& out) -> bool {
+            out.clear();
+            if (!cached_local_path.empty()) {
+                std::ifstream f(cached_local_path, std::ios::binary);
+                if (f) {
+                    f.seekg(offset);
+                    if (f.good()) {
+                        out.resize(static_cast<size_t>(count));
+                        f.read(out.data(), count);
+                        auto got = f.gcount();
+                        if (got > 0) {
+                            out.resize(static_cast<size_t>(got));
+                            return true;
+                        }
+                    }
+                }
             }
-            prefetched_until = from_pos + win;
+            auto rd = send_sync(cid, {
+                {"@type", "readFilePart"},
+                {"file_id", fi->td_file_id},
+                {"offset", offset},
+                {"count", count}
+            }, 10000, &cancelled);
+            if (rd && rd->value("@type", "") == "data" && rd->contains("data")) {
+                out = base64_decode(rd->value("data", ""));
+                return !out.empty();
+            }
+            return false;
+        };
+
+        auto get_prefix_ready = [&](int64_t offset) -> int64_t {
+            auto pfx = send_sync(cid, {
+                {"@type", "getFileDownloadedPrefixSize"},
+                {"file_id", fi->td_file_id},
+                {"offset", offset}
+            }, 4000, &cancelled);
+            if (pfx && pfx->value("@type", "") == "fileDownloadedPrefixSize") {
+                return pfx->contains("size") ? pfx->value("size", int64_t{0}) : pfx->value("count", int64_t{0});
+            }
+            return 0;
         };
 
         hub_.io_trace("STREAM", "stream_start", fi->file_name, (end - start + 1),
                       {{"chat_id", chat_id}, {"message_id", message_id}, {"file_id", fi->td_file_id}, {"start", start}, {"end", end}});
-        // Kick off initial full sliding window immediately
-        issue_sliding_prefetch(pos);
 
         while (pos <= end && !cancelled.load(std::memory_order_relaxed)) {
             int64_t lim = std::min(chunk_sz, (end - pos) + 1);
-            // Keep sliding window ahead whenever buffered-ahead drops below 50% of window_sz
-            if (prefetched_until < end + 1 && (prefetched_until - pos) < (window_sz / 2)) {
-                issue_sliding_prefetch(pos);
-            }
-
-            // Wait event-driven (via updateFile CV) until at least `lim` bytes are ready at `pos`
-            int64_t ready_bytes = 0;
-            auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(18);
-            while (!cancelled.load(std::memory_order_relaxed)) {
-                auto pfx = send_sync(cid, {
-                    {"@type", "getFileDownloadedPrefixSize"},
-                    {"file_id", fi->td_file_id},
-                    {"offset", pos}
-                }, 4000, &cancelled);
-                if (pfx && pfx->value("@type", "") == "fileDownloadedPrefixSize") {
-                    ready_bytes = pfx->contains("size") ? pfx->value("size", int64_t{0}) : pfx->value("count", int64_t{0});
-                }
-                if (ready_bytes >= lim || (ready_bytes > 0 && pos + ready_bytes > end)) {
-                    break;
-                }
-                if (std::chrono::steady_clock::now() >= deadline) {
-                    break;
-                }
-                std::unique_lock<std::mutex> lk(file_update_mu_);
-                file_update_cv_.wait_for(lk, std::chrono::milliseconds(60));
-            }
-
-            int64_t to_read = (ready_bytes > 0) ? std::min(lim, ready_bytes) : lim;
+            std::string chunk_buf;
             bool ok = false;
 
-            // Fast path: read directly from TDLib local file or readFilePart once prefix is ready
-            if (ready_bytes > 0) {
-                if (!cached_local_path.empty()) {
-                    std::ifstream f(cached_local_path, std::ios::binary);
-                    if (f) {
-                        f.seekg(pos);
-                        std::string buf(static_cast<size_t>(to_read), '\0');
-                        f.read(buf.data(), to_read);
-                        auto got = f.gcount();
-                        if (got > 0) {
-                            if (!sink(buf.data(), static_cast<size_t>(got))) return false;
-                            pos += got;
-                            ok = true;
-                        }
-                    }
-                }
-                if (!ok) {
-                    auto rd = send_sync(cid, {
-                        {"@type", "readFilePart"},
-                        {"file_id", fi->td_file_id},
-                        {"offset", pos},
-                        {"count", to_read}
-                    }, 8000, &cancelled);
-                    if (rd && rd->value("@type", "") == "data" && rd->contains("data")) {
-                        std::string raw = base64_decode(rd->value("data", ""));
-                        if (!raw.empty()) {
-                            if (!sink(raw.data(), raw.size())) return false;
-                            pos += static_cast<int64_t>(raw.size());
-                            ok = true;
-                        }
-                    }
-                }
+            // Fast lock-free path: if TDLib already has this prefix cached locally (e.g., from lookahead or prior request)
+            int64_t ready_fast = get_prefix_ready(pos);
+            if (ready_fast >= lim || (ready_fast > 0 && pos + ready_fast > end)) {
+                int64_t to_read = std::min(lim, ready_fast);
+                ok = read_chunk_bytes(pos, to_read, chunk_buf);
             }
 
-            // Fallback path: synchronous single-chunk fetch if async prefix timed out
-            if (!ok) {
-                for (int attempt = 0; attempt < 2 && !cancelled.load(std::memory_order_relaxed); ++attempt) {
-                    auto dl = send_sync(cid, {
-                        {"@type", "downloadFile"},
-                        {"file_id", fi->td_file_id},
-                        {"priority", 32},
-                        {"offset", pos},
-                        {"limit", lim},
-                        {"synchronous", true}
-                    }, 15000, &cancelled);
-                    if (dl && dl->value("@type", "") == "file") {
-                        if (dl->contains("local")) {
-                            std::string lp = (*dl)["local"].value("path", "");
-                            if (!lp.empty()) cached_local_path = lp;
-                        }
-                        auto rd = send_sync(cid, {
-                            {"@type", "readFilePart"},
+            // Serialized per-file_id download path: prevents concurrent Range requests (e.g. MP4 header + moov atom)
+            // from overwriting each other's active TDLib downloadFile(offset, limit) window.
+            if (!ok && !cancelled.load(std::memory_order_relaxed)) {
+                std::unique_lock<std::mutex> file_lk(*file_mu);
+                if (cancelled.load(std::memory_order_relaxed)) return false;
+
+                // Re-check prefix inside lock in case another waiter or lookahead already fetched it
+                int64_t ready_locked = get_prefix_ready(pos);
+                if (ready_locked >= lim || (ready_locked > 0 && pos + ready_locked > end)) {
+                    ok = read_chunk_bytes(pos, std::min(lim, ready_locked), chunk_buf);
+                }
+
+                if (!ok) {
+                    for (int attempt = 0; attempt < 2 && !cancelled.load(std::memory_order_relaxed); ++attempt) {
+                        auto dl = send_sync(cid, {
+                            {"@type", "downloadFile"},
                             {"file_id", fi->td_file_id},
+                            {"priority", 32},
                             {"offset", pos},
-                            {"count", lim}
-                        }, 8000, &cancelled);
-                        if (rd && rd->value("@type", "") == "data" && rd->contains("data")) {
-                            std::string raw = base64_decode(rd->value("data", ""));
-                            if (!raw.empty()) {
-                                if (!sink(raw.data(), raw.size())) return false;
-                                pos += static_cast<int64_t>(raw.size());
+                            {"limit", lim},
+                            {"synchronous", true}
+                        }, 25000, &cancelled);
+                        if (dl && dl->value("@type", "") == "file") {
+                            if (dl->contains("local")) {
+                                std::string lp = (*dl)["local"].value("path", "");
+                                if (!lp.empty()) cached_local_path = lp;
+                            }
+                            if (read_chunk_bytes(pos, lim, chunk_buf)) {
                                 ok = true;
                                 break;
                             }
                         }
+                        std::this_thread::sleep_for(std::chrono::milliseconds(150 * (attempt + 1)));
                     }
-                    std::this_thread::sleep_for(std::chrono::milliseconds(150 * (attempt + 1)));
                 }
+
+                // Trigger non-blocking lookahead for the next sequential window while we still own the lock
+                if (ok && !cancelled.load(std::memory_order_relaxed)) {
+                    int64_t next_pos = pos + static_cast<int64_t>(chunk_buf.size());
+                    if (next_pos <= end) {
+                        int64_t next_ready = get_prefix_ready(next_pos);
+                        if (next_ready < chunk_sz) {
+                            int64_t next_win = std::min(lookahead_sz, (end - next_pos) + 1);
+                            send_sync(cid, {
+                                {"@type", "downloadFile"},
+                                {"file_id", fi->td_file_id},
+                                {"priority", 16},
+                                {"offset", next_pos},
+                                {"limit", next_win},
+                                {"synchronous", false}
+                            }, 2500, &cancelled);
+                        }
+                    }
+                }
+                // file_lk unlocks here BEFORE sink() so socket backpressure never blocks other Range requests!
             }
-            if (!ok) { err = "browser stream chunk failed"; return false; }
+
+            if (!ok || chunk_buf.empty()) {
+                err = "browser stream chunk failed";
+                return false;
+            }
+            if (!sink(chunk_buf.data(), chunk_buf.size())) return false;
+            pos += static_cast<int64_t>(chunk_buf.size());
         }
         return true;
     }
@@ -3225,6 +3220,15 @@ private:
     std::unordered_map<int, int> active_proxy_id_per_client_;
     std::mutex file_update_mu_;
     std::condition_variable file_update_cv_;
+    mutable std::mutex file_dl_map_mu_;
+    std::unordered_map<int, std::shared_ptr<std::mutex>> file_dl_mu_map_;
+
+    std::shared_ptr<std::mutex> get_file_download_mutex(int td_file_id) {
+        std::lock_guard<std::mutex> lk(file_dl_map_mu_);
+        auto& ptr = file_dl_mu_map_[td_file_id];
+        if (!ptr) ptr = std::make_shared<std::mutex>();
+        return ptr;
+    }
 
     struct CachedItems { json data; std::chrono::steady_clock::time_point ts; };
     struct CachedThumb { std::string bytes; std::string mime; };

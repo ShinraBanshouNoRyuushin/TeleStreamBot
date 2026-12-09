@@ -1103,6 +1103,36 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
       transform: translateX(0%); opacity: 1; pointer-events: auto;
     }
 
+    /* v4.17.0 Main Composer Single-Row Flex Layout ([📎] [Write a message...] [Send]) */
+    .telegram-composer {
+      display: flex !important;
+      align-items: center !important;
+      gap: 10px !important;
+      flex-wrap: nowrap !important;
+    }
+    .telegram-composer > #tsb-main-file-pick {
+      display: none !important;
+    }
+    .telegram-composer > #tsb-main-attach-btn {
+      flex: 0 0 38px !important;
+      width: 38px !important;
+      height: 38px !important;
+    }
+    .telegram-composer > textarea,
+    #channel-compose-input {
+      flex: 1 1 auto !important;
+      width: auto !important;
+      min-width: 0 !important;
+    }
+    .telegram-composer > button[type="submit"],
+    #channel-compose-submit {
+      flex: 0 0 auto !important;
+      width: auto !important;
+      min-width: 78px !important;
+      height: 38px !important;
+      padding: 0 20px !important;
+    }
+
     /* Paperclip Attach Button inside Composers */
     .tsb-attach-btn {
       width: 38px; height: 38px; border-radius: 8px; border: 1px solid #294574;
@@ -1117,6 +1147,8 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
       flex-direction: column; gap: 10px; pointer-events: none;
     }
     #tsb-main-split-drop.active { display: flex; pointer-events: auto; }
+    #tsb-main-split-drop .tsb-split-zone * { pointer-events: none; }
+    #channel-drop-zone { display: none !important; pointer-events: none !important; }
 
     /* Telegram SendFilesBox (1:1 boxes/send_files_box.cpp + send_files_box_reply_header.cpp) */
     .tsb-sfb-reply {
@@ -4546,14 +4578,21 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
           fd.append('send_mode', sendMode);
           fd.append('caption', cap);
           fd.append('file', f, f.name);
+          let lastErr = '';
           try {
             const r = await _origFetch('/api/channel-browser/upload', { method: 'POST', body: fd });
-            if (r.ok) queued++;
-          } catch (_) {}
+            if (r.ok) {
+              queued++;
+            } else {
+              const j = await r.json().catch(() => ({}));
+              lastErr = j.error || j.detail || (`HTTP ${r.status}`);
+            }
+          } catch (ex) { lastErr = String(ex && ex.message || ex || 'network error'); }
+          if (!queued && lastErr) window.__tsbLastUploadErr = lastErr;
         }
         showTgToast(queued > 0
           ? `Uploading ${queued} file(s)${replyToId > 0 ? ' as reply #' + replyToId : ''}`
-          : 'Upload enqueue failed');
+          : `Upload enqueue failed${window.__tsbLastUploadErr ? ': ' + window.__tsbLastUploadErr : ''}`);
         if (typeof pollUploadQueue === 'function') pollUploadQueue();
         if (isComment) setTimeout(() => { if (__tsbActiveCommentItem) loadTelegramComments(__tsbActiveCommentItem); }, 1000);
       });
@@ -4564,15 +4603,18 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
   }
 
   function ensureUnifiedMainAttachAndDrop() {
-    const inp = document.querySelector('#view-channel-browser textarea[placeholder*="message"], #channel-msg-input, textarea[placeholder*="Write a message"]');
+    const inp = document.querySelector('#channel-compose-input, #view-channel-browser textarea[placeholder*="message"], #channel-msg-input, textarea[placeholder*="Write a message"]');
     if (inp && !document.getElementById('tsb-main-attach-btn')) {
-      const pick = document.createElement('input');
-      pick.type = 'file'; pick.id = 'tsb-main-file-pick'; pick.multiple = true; pick.style.display = 'none';
+      let pick = document.getElementById('tsb-main-file-pick');
+      if (!pick) {
+        pick = document.createElement('input');
+        pick.type = 'file'; pick.id = 'tsb-main-file-pick'; pick.multiple = true; pick.style.display = 'none';
+        document.body.appendChild(pick);
+      }
       const btn = document.createElement('button');
       btn.type = 'button'; btn.id = 'tsb-main-attach-btn'; btn.className = 'tsb-attach-btn';
       btn.title = 'Attach media or files (supports Reply with Media)';
       btn.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>';
-      inp.parentElement?.insertBefore(pick, inp);
       inp.parentElement?.insertBefore(btn, inp);
       btn.addEventListener('click', () => pick.click());
       pick.addEventListener('change', () => {
@@ -4603,6 +4645,11 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
           </div>`;
         stage.appendChild(ov);
       }
+      const hasFiles = (dt) => !!(dt && dt.types && Array.from(dt.types).some(t => t === 'Files' || t === 'application/x-moz-file'));
+      const showOv = () => {
+        const o = document.getElementById('tsb-main-split-drop');
+        if (o) o.classList.add('active');
+      };
       const hideOv = () => {
         const o = document.getElementById('tsb-main-split-drop');
         if (o) {
@@ -4610,34 +4657,57 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
           o.querySelectorAll('.tsb-split-zone').forEach(z => z.classList.remove('zone-hover'));
         }
       };
-      view.addEventListener('dragenter', (e) => {
-        if (__tsbActiveCommentItem) return;
-        if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
+      // Neutralize legacy app.js window capture guard (which called stopPropagation() on drop outside hidden #channel-drop-zone)
+      if (typeof window.handleGlobalFileDragCapture === 'function') {
+        ['dragenter', 'dragover', 'dragleave', 'drop'].forEach((ev) => {
+          window.removeEventListener(ev, window.handleGlobalFileDragCapture, true);
+        });
+      }
+      const isChannelViewActive = () => {
+        if (__tsbActiveCommentItem) return false;
+        const p = document.getElementById('page-channel') || view;
+        if (!p) return false;
+        const st = getComputedStyle(p);
+        return st.display !== 'none' && st.visibility !== 'hidden';
+      };
+      // Safety fallback: clicking the overlay dismisses it if an OS drag was cancelled outside WebView2
+      ov?.addEventListener('click', hideOv);
+      window.addEventListener('dragenter', (e) => {
+        if (!isChannelViewActive()) return;
+        if (!hasFiles(e.dataTransfer)) return;
         e.preventDefault();
         e.stopImmediatePropagation();
-        document.getElementById('tsb-main-split-drop')?.classList.add('active');
+        showOv();
       }, true);
-      view.addEventListener('dragover', (e) => {
-        if (__tsbActiveCommentItem) return;
-        const o = document.getElementById('tsb-main-split-drop');
-        if (!o || !o.classList.contains('active')) return;
+      window.addEventListener('dragover', (e) => {
+        if (!isChannelViewActive()) return;
+        if (!hasFiles(e.dataTransfer)) return;
         e.preventDefault();
         e.stopImmediatePropagation();
+        try { e.dataTransfer.dropEffect = 'copy'; } catch (_) {}
+        showOv();
+        const o = document.getElementById('tsb-main-split-drop');
+        if (!o) return;
         const rect = o.getBoundingClientRect();
         const isTop = (e.clientY - rect.top) < (rect.height / 2);
         o.querySelector('.zone-media')?.classList.toggle('zone-hover', isTop);
         o.querySelector('.zone-doc')?.classList.toggle('zone-hover', !isTop);
       }, true);
-      view.addEventListener('drop', (e) => {
-        if (__tsbActiveCommentItem) return;
+      window.addEventListener('dragleave', (e) => {
+        if (!isChannelViewActive()) return;
+        const leftWin = (!e.relatedTarget) || (e.clientX <= 0 || e.clientY <= 0 || e.clientX >= window.innerWidth || e.clientY >= window.innerHeight);
+        if (leftWin) hideOv();
+      }, true);
+      window.addEventListener('drop', (e) => {
+        if (!isChannelViewActive()) return;
         const files = e.dataTransfer ? e.dataTransfer.files : null;
-        if (!files || !files.length) { hideOv(); return; }
         e.preventDefault();
         e.stopImmediatePropagation();
         const o = document.getElementById('tsb-main-split-drop');
         const rect = o ? o.getBoundingClientRect() : view.getBoundingClientRect();
         const isTop = (e.clientY - rect.top) < (rect.height / 2);
         hideOv();
+        if (!files || !files.length) return;
         openSendFilesBox(Array.from(files), { context: 'main', defaultMode: isTop ? 'media' : 'document' });
       }, true);
       window.addEventListener('dragend', hideOv);
