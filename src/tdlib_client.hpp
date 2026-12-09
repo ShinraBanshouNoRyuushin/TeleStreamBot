@@ -2330,34 +2330,106 @@ public:
         int cid = browser_client_id();
         if (cid < 0) { err = "TDLib client not connected"; return false; }
         int64_t td_chat_id = resolve_td_chat_id(chat_id);
-        auto res = send_sync(cid, {
-            {"@type", "searchChatMessages"},
-            {"chat_id", td_chat_id},
-            {"query", ""},
-            {"from_message_id", 0},
-            {"offset", 0},
-            {"limit", 1},
-            {"filter", {{"@type", "searchMessagesFilterPinned"}}}
+        std::optional<json> pin_msg;
+
+        // 1. Prefer TDLib's getChatPinnedMessage (1:1 with Telegram Desktop's PinnedTracker)
+        auto direct = send_sync(cid, {
+            {"@type", "getChatPinnedMessage"},
+            {"chat_id", td_chat_id}
         }, 4000);
-        if (!res || !res->contains("messages") || !(*res)["messages"].is_array() || (*res)["messages"].empty()) {
+        if (direct && direct->value("@type", "") == "message") {
+            pin_msg = direct;
+        }
+
+        // 2. Fallback to searchChatMessages(searchMessagesFilterPinned)
+        if (!pin_msg) {
+            auto res = send_sync(cid, {
+                {"@type", "searchChatMessages"},
+                {"chat_id", td_chat_id},
+                {"query", ""},
+                {"from_message_id", 0},
+                {"offset", 0},
+                {"limit", 1},
+                {"filter", {{"@type", "searchMessagesFilterPinned"}}}
+            }, 4000);
+            if (res && res->contains("messages") && (*res)["messages"].is_array() && !(*res)["messages"].empty()) {
+                pin_msg = (*res)["messages"][0];
+            }
+        }
+
+        if (!pin_msg || !pin_msg->is_object()) {
             out_pin = {{"has_pinned", false}};
             return true;
         }
-        const auto& m = (*res)["messages"][0];
+        const auto& m = *pin_msg;
         int64_t mid = m.value("id", int64_t{0}) >> 20;
         std::string preview;
+        json entities = json::array();
+
+        auto extract_ft = [&](const json& ft) {
+            if (!ft.is_object()) return;
+            std::string t = ft.value("text", "");
+            if (!t.empty()) {
+                preview = t;
+                if (ft.contains("entities") && ft["entities"].is_array()) {
+                    for (const auto& e : ft["entities"]) {
+                        if (!e.is_object() || !e.contains("type")) continue;
+                        json ej = {
+                            {"offset", e.value("offset", 0)},
+                            {"length", e.value("length", 0)},
+                            {"type", e["type"].value("@type", "")}
+                        };
+                        if (e["type"].contains("url")) ej["url"] = e["type"].value("url", "");
+                        entities.push_back(std::move(ej));
+                    }
+                }
+            }
+        };
+
         if (m.contains("content") && m["content"].is_object()) {
             const auto& c = m["content"];
-            if (c.contains("text") && c["text"].is_object()) preview = c["text"].value("text", "");
-            else if (c.contains("caption") && c["caption"].is_object()) preview = c["caption"].value("text", "");
-            if (preview.empty()) preview = "Pinned media message #" + std::to_string(mid);
+            if (c.contains("text")) extract_ft(c["text"]);
+            if (preview.empty() && c.contains("caption")) extract_ft(c["caption"]);
+            if (preview.empty() && c.contains("checklist") && c["checklist"].is_object()) {
+                if (c["checklist"].contains("title")) extract_ft(c["checklist"]["title"]);
+            }
+            if (preview.empty() && c.contains("poll") && c["poll"].is_object()) {
+                if (c["poll"].contains("question")) extract_ft(c["poll"]["question"]);
+            }
+            if (preview.empty() && c.contains("link_preview") && c["link_preview"].is_object()) {
+                preview = c["link_preview"].value("title", "");
+            }
+            if (preview.empty() && c.contains("web_page") && c["web_page"].is_object()) {
+                preview = c["web_page"].value("title", "");
+            }
+            if (preview.empty() && c.contains("document") && c["document"].is_object()) {
+                preview = c["document"].value("file_name", "");
+            }
+            if (preview.empty() && c.contains("video") && c["video"].is_object()) {
+                preview = c["video"].value("file_name", "");
+            }
+            if (preview.empty() && c.contains("audio") && c["audio"].is_object()) {
+                preview = c["audio"].value("title", "");
+                if (preview.empty()) preview = c["audio"].value("file_name", "");
+            }
+            if (preview.empty()) {
+                std::string ct = c.value("@type", "");
+                if (ct == "messagePhoto") preview = "Photo";
+                else if (ct == "messageVideo") preview = "Video";
+                else if (ct == "messageDocument") preview = "Document";
+                else if (ct == "messageAnimation") preview = "GIF";
+                else preview = "Message #" + std::to_string(mid);
+            }
         }
-        if (preview.size() > 160) preview = preview.substr(0, 157) + "...";
+        // Collapse newlines to spaces for the single-line pinned banner while keeping first line readable
+        for (char& ch : preview) { if (ch == '\r' || ch == '\n') ch = ' '; }
+        if (preview.size() > 200) preview = preview.substr(0, 197) + "...";
         out_pin = {
             {"has_pinned", true},
             {"message_id", mid},
             {"chat_id", to_positive_chat_id(td_chat_id)},
             {"text", preview},
+            {"entities", entities},
             {"date_unix", m.value("date", 0)}
         };
         return true;

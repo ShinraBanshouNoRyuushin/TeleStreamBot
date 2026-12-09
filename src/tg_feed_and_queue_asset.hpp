@@ -1427,9 +1427,15 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     }
   });
 
+  try {
+    if (!localStorage.getItem('tsb_sort_v423_migrated')) {
+      localStorage.setItem('tsb_sort_by', 'date-asc');
+      localStorage.setItem('tsb_sort_v423_migrated', '1');
+    }
+  } catch (_) {}
   const viewPrefs = {
     mode: localStorage.getItem('tsb_view_mode') || 'details-thumbs',
-    sortBy: localStorage.getItem('tsb_sort_by') || 'date-desc',
+    sortBy: localStorage.getItem('tsb_sort_by') || 'date-asc',
     groupBy: localStorage.getItem('tsb_group_by') || 'date'
   };
   window.TSBViewPrefs = viewPrefs;
@@ -1626,7 +1632,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         if (ra !== rb) return ra - rb;
       }
       switch (viewPrefs.sortBy) {
-        case 'date-asc':  return ((a.date_unix || a.date || 0) || 0) - ((b.date_unix || b.date || 0) || 0);
+        case 'date-asc':  return (((a.date_unix || a.date || 0) || 0) - ((b.date_unix || b.date || 0) || 0)) || ((a.message_id || 0) - (b.message_id || 0));
         case 'name-asc':  return getName(a).localeCompare(getName(b));
         case 'name-desc': return getName(b).localeCompare(getName(a));
         case 'size-desc': return ((b.file_size || b.size || 0) || 0) - ((a.file_size || a.size || 0) || 0);
@@ -5743,6 +5749,15 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     });
 
     div.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'a' || e.key === 'A')) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const range = document.createRange();
+        range.selectNodeContents(div);
+        const sel = window.getSelection();
+        if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+        return;
+      }
       if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
         if (__tsbMainComposeMode.mode !== 'none') return;
         e.preventDefault();
@@ -6320,9 +6335,25 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     }
     .tsb-spec-act:hover { background: #1e3154; color: #fff; }
     .tsb-spec-body {
-      color: #e2e8f0; line-height: 1.4; word-break: break-word;
-      max-height: 72px; overflow-y: auto;
+      color: #e2e8f0; line-height: 1.45; word-break: break-word;
+      white-space: pre-wrap; max-height: none; overflow-y: visible;
     }
+    #tsb-box8-special-wrap { max-height: 44% !important; }
+    body.tsb-tg-v421 .telegram-composer,
+    body.tsb-tg-v421 .tsb-wysiwyg-input,
+    body.tsb-tg-v421 #channel-compose-input {
+      user-select: text !important;
+      -webkit-user-select: text !important;
+    }
+    .tsb-dlg-drag {
+      width: 18px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
+      color: #64748b; font-size: 13px; letter-spacing: -1px; cursor: grab; user-select: none;
+      padding: 4px 2px; border-radius: 5px; touch-action: none;
+    }
+    .tsb-dlg-drag:hover { color: #93c5fd; background: rgba(148,163,184,0.14); }
+    .tsb-dlg-row.tsb-dlg-dragging { opacity: 0.42; outline: 1px dashed #38bdf8; }
+    .tsb-dlg-row.tsb-dlg-drop-above { border-top: 2px solid #38bdf8 !important; }
+    .tsb-dlg-row.tsb-dlg-drop-below { border-bottom: 2px solid #38bdf8 !important; }
 
     /* Right Column: Box 3 + Box 5 Header + Pinned Bar + Full-Width Area 1 + Composer */
     #tsb-tg-right-pane {
@@ -7087,7 +7118,13 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     if (pin && pin.has_pinned) {
       bar.dataset.pinMsgId = String(pin.message_id || '');
       const txtEl = bar.querySelector('.tsb-pin-text');
-      if (txtEl) txtEl.textContent = pin.text || ('Message #' + pin.message_id);
+      if (txtEl) {
+        if (pin.text && Array.isArray(pin.entities) && pin.entities.length && typeof formatTelegramText === 'function') {
+          txtEl.innerHTML = formatTelegramText(pin.text, pin.entities);
+        } else {
+          txtEl.textContent = pin.text || ('Message #' + pin.message_id);
+        }
+      }
       bar.classList.add('visible');
     } else {
       bar.classList.remove('visible');
@@ -7133,6 +7170,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       row.className = 'tsb-dlg-row' + (cid === activeVal ? ' active' : '');
       row.dataset.chatId = cid;
       row.innerHTML = `
+        <span class="tsb-dlg-drag" title="Drag to reorder chat">⋮⋮</span>
         <div class="tsb-dlg-av" style="background:${palette[idx % palette.length]}">
           <span>${escHtml(initials)}</span>
           ${meta.has_photo !== false ? `<img src="${photoUrl}" alt="" loading="lazy" onerror="this.remove()" style="position:absolute;inset:0;">` : ''}
@@ -7147,11 +7185,59 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           </div>
           <div class="tsb-dlg-bot">
             <div class="tsb-dlg-preview">${escHtml(preview)}</div>
-            ${unread > 0 ? `<span class="tsb-dlg-unread">${unread}</span>` : (meta.is_pinned ? '<span class="tsb-dlg-pin">📌</span>' : '')}
+            ${unread > 0 ? `<span class="tsb-dlg-unread">${unread}</span>` : ''}
           </div>
         </div>
       `;
-      row.addEventListener('click', () => {
+      const handle = row.querySelector('.tsb-dlg-drag');
+      handle?.addEventListener('pointerdown', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        row.classList.add('tsb-dlg-dragging');
+        let targetRow = null;
+        let insertAfter = false;
+        const onMove = (mv) => {
+          host.querySelectorAll('.tsb-dlg-row').forEach(r => r.classList.remove('tsb-dlg-drop-above', 'tsb-dlg-drop-below'));
+          const rows = Array.from(host.querySelectorAll('.tsb-dlg-row')).filter(r => r !== row);
+          targetRow = null;
+          for (const r of rows) {
+            const rc = r.getBoundingClientRect();
+            if (mv.clientY >= rc.top && mv.clientY <= rc.bottom) {
+              targetRow = r;
+              insertAfter = mv.clientY > (rc.top + rc.height / 2);
+              r.classList.add(insertAfter ? 'tsb-dlg-drop-below' : 'tsb-dlg-drop-above');
+              break;
+            }
+          }
+        };
+        const onUp = () => {
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          row.classList.remove('tsb-dlg-dragging');
+          host.querySelectorAll('.tsb-dlg-row').forEach(r => r.classList.remove('tsb-dlg-drop-above', 'tsb-dlg-drop-below'));
+          if (targetRow && targetRow !== row) {
+            if (insertAfter) targetRow.after(row);
+            else targetRow.before(row);
+            const newOrder = Array.from(host.querySelectorAll('.tsb-dlg-row')).map(r => String(r.dataset.chatId || '')).filter(Boolean);
+            const optMap = new Map(Array.from(sel.options).map(o => [String(o.value), o]));
+            const curVal = sel.value;
+            newOrder.forEach(id => { const o = optMap.get(id); if (o) sel.appendChild(o); });
+            sel.value = curVal;
+            _origFetch('/api/config/all-settings', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ runtime: { channel_order: newOrder } })
+            }).catch(() => {});
+          }
+        };
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+      });
+
+      row.addEventListener('click', (ev) => {
+        if (ev.target.closest('.tsb-dlg-drag')) return;
+        const feedEl = document.getElementById('channel-items');
+        if (feedEl) feedEl.dataset.tsbUserScrolledUp = '';
         sel.value = cid;
         sel.dispatchEvent(new Event('change', { bubbles: true }));
         syncBox8ChatsList();
@@ -7483,6 +7569,12 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     });
 
     const sbBtn = shell.querySelector('#tsb-scroll-bottom-btn');
+    // Keep chronological Telegram feed anchored at bottom as thumbnails/photos finish decoding
+    feed.addEventListener('load', () => {
+      if (viewPrefs.sortBy === 'date-asc' && !feed.dataset.tsbUserScrolledUp) {
+        feed.scrollTop = feed.scrollHeight;
+      }
+    }, true);
     feed.addEventListener('scroll', () => {
       const dist = feed.scrollHeight - feed.scrollTop - feed.clientHeight;
       const up = dist > 180;
@@ -7495,7 +7587,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     });
 
     if (composer && !composer.querySelector('#tsb-silent-toggle')) {
-      const sendBtn = composer.querySelector('button[type="submit"], #channel-send-btn, .send-btn');
+      const sendBtn = composer.querySelector('#channel-compose-submit, button[type="submit"], #channel-send-btn, .send-btn');
       const bellBtn = document.createElement('button');
       bellBtn.type = 'button';
       bellBtn.id = 'tsb-silent-toggle';

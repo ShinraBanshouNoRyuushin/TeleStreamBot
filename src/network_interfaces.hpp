@@ -16,6 +16,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
+#include <shellapi.h>
 #else
 #include <arpa/inet.h>
 #include <ifaddrs.h>
@@ -392,11 +393,59 @@ inline MtuApplyResult check_and_apply_adapter_mtu(const std::string& adapter_nam
         res.status = "applied";
         res.detail = "Applied MTU=" + std::to_string(res.target_mtu) + " on '" + friendly_name + "'";
     } else {
-        res.ok = false;
-        res.needs_admin = true;
-        res.status = "needs_admin";
-        res.detail = "netsh exited with ipv4=" + std::to_string(rc4) + ", ipv6=" + std::to_string(rc6) +
-                     " (Run TeleStream Bot as Administrator to modify OS interface MTU)";
+        // Spawn a 100% invisible elevated child process (SW_HIDE + SEE_MASK_NOCLOSEPROCESS)
+        // so TeleStream Bot itself NEVER needs to run as Administrator!
+        std::string batch;
+        if (!v4_ok) {
+            batch += "netsh interface ipv4 set subinterface \"" + friendly_name +
+                     "\" mtu=" + std::to_string(res.target_mtu) + " store=active";
+        }
+        if (!v6_ok) {
+            if (!batch.empty()) batch += " & ";
+            batch += "netsh interface ipv6 set subinterface \"" + friendly_name +
+                     "\" mtu=" + std::to_string(res.target_mtu) + " store=persistent";
+        }
+        std::string params = "/D /C " + batch;
+        int wlen = MultiByteToWideChar(CP_UTF8, 0, params.c_str(), static_cast<int>(params.size()), nullptr, 0);
+        std::wstring wparams(wlen, L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, params.c_str(), static_cast<int>(params.size()), wparams.data(), wlen);
+
+        SHELLEXECUTEINFOW sei{};
+        sei.cbSize = sizeof(sei);
+        sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+        sei.lpVerb = L"runas";
+        sei.lpFile = L"cmd.exe";
+        sei.lpParameters = wparams.c_str();
+        sei.nShow = SW_HIDE;
+
+        if (ShellExecuteExW(&sei) && sei.hProcess) {
+            WaitForSingleObject(sei.hProcess, 15000);
+            DWORD elev_code = 1;
+            GetExitCodeProcess(sei.hProcess, &elev_code);
+            CloseHandle(sei.hProcess);
+            uint32_t post_v4 = query_mtu(AF_INET);
+            uint32_t post_v6 = query_mtu(AF_INET6);
+            bool post_ok = (post_v4 == 0 || post_v4 == static_cast<uint32_t>(res.target_mtu)) &&
+                           (post_v6 == 0 || post_v6 == static_cast<uint32_t>(res.target_mtu));
+            if (elev_code == 0 || post_ok) {
+                res.ok = true;
+                res.changed = true;
+                res.needs_admin = false;
+                res.status = "applied";
+                res.detail = "Applied MTU=" + std::to_string(res.target_mtu) + " on '" + friendly_name +
+                             "' via invisible elevated child process";
+            } else {
+                res.ok = false;
+                res.needs_admin = true;
+                res.status = "needs_admin";
+                res.detail = "Elevated invisible helper exited with code " + std::to_string(elev_code);
+            }
+        } else {
+            res.ok = false;
+            res.needs_admin = true;
+            res.status = "needs_admin";
+            res.detail = "UAC elevation was canceled or declined by user";
+        }
     }
     return res;
 #else
