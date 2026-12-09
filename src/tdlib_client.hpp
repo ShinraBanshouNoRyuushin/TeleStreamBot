@@ -1785,6 +1785,7 @@ public:
                     {"reply_to_message_id", reply_to_mid},
                     {"is_outgoing", m.value("is_outgoing", false)},
                     {"is_pinned", m.value("is_pinned", false)},
+                    {"media_album_id", m.contains("media_album_id") ? (m["media_album_id"].is_string() ? m["media_album_id"].get<std::string>() : std::to_string(m.value("media_album_id", int64_t{0}))) : "0"},
                     {"text", text},
                     {"entities", entities},
                     {"has_media", fi.has_value()}
@@ -2679,6 +2680,7 @@ public:
                 {"reply_to_message_id", reply_to_mid},
                 {"is_outgoing", m.value("is_outgoing", false)},
                 {"is_pinned", m.value("is_pinned", false)},
+                {"media_album_id", m.contains("media_album_id") ? (m["media_album_id"].is_string() ? m["media_album_id"].get<std::string>() : std::to_string(m.value("media_album_id", int64_t{0}))) : "0"},
                 {"text", text},
                 {"entities", entities},
                 {"has_media", fi.has_value()}
@@ -2974,9 +2976,9 @@ public:
         auto rs = cfg_.get_runtime();
         int64_t chunk_sz = static_cast<int64_t>(normalize_chunk_size_kb(rs.stream_chunk_size_kb)) * 1024;
         int64_t prefetch_mult = std::clamp(rs.stream_prefetch_chunks, 4, 16);
-        // Continuous sliding lookahead window (8-32 MB) so TDLib keeps parallel CDN connections saturated
-        int64_t lookahead_sz = std::clamp(chunk_sz * std::max<int64_t>(prefetch_mult, 8),
-                                          int64_t{8 * 1024 * 1024}, int64_t{32 * 1024 * 1024});
+        // v4.37.0 Bandwidth Saturation Fix: Continuous sliding lookahead window (16-64 MB) so TDLib keeps parallel CDN connections saturated on 400 Mbps links
+        int64_t lookahead_sz = std::clamp(chunk_sz * std::max<int64_t>(prefetch_mult, 16),
+                                          int64_t{16 * 1024 * 1024}, int64_t{64 * 1024 * 1024});
 
         struct StreamTrackGuard {
             TdEngine* self;
@@ -3006,18 +3008,26 @@ public:
 
         int64_t pos = start;
         std::string cached_local_path = fi->local_path;
+        std::string open_local_path;
+        std::ifstream cached_stream;
         auto file_mu = get_file_download_mutex(fi->td_file_id);
 
         auto read_chunk_bytes = [&](int64_t offset, int64_t count, std::string& out) -> bool {
             out.clear();
             if (!cached_local_path.empty()) {
-                std::ifstream f(cached_local_path, std::ios::binary);
-                if (f) {
-                    f.seekg(offset);
-                    if (f.good()) {
+                if (open_local_path != cached_local_path || !cached_stream.is_open()) {
+                    cached_stream.close();
+                    cached_stream.clear();
+                    cached_stream.open(cached_local_path, std::ios::binary);
+                    open_local_path = cached_stream.is_open() ? cached_local_path : "";
+                }
+                if (cached_stream.is_open()) {
+                    cached_stream.clear();
+                    cached_stream.seekg(offset);
+                    if (cached_stream.good()) {
                         out.resize(static_cast<size_t>(count));
-                        f.read(out.data(), count);
-                        auto got = f.gcount();
+                        cached_stream.read(out.data(), count);
+                        auto got = cached_stream.gcount();
                         if (got > 0) {
                             out.resize(static_cast<size_t>(got));
                             return true;
@@ -3628,12 +3638,14 @@ public:
             }
             jobs_arr.push_back(j.to_json());
         }
+        const int total_done = completed_count + static_cast<int>(pruned_completed_uploads_.load(std::memory_order_relaxed));
         return json{
             {"queue_rev", queue_rev_.load(std::memory_order_relaxed)},
             {"cancel_gen", upload_cancel_gen_.load(std::memory_order_relaxed)},
             {"active_count", active_count},
             {"queued_count", queued_count},
-            {"completed_count", completed_count},
+            {"completed_count", total_done},
+            {"in_queue_completed_count", completed_count},
             {"failed_count", failed_count},
             {"remaining_count", active_count + queued_count},
             {"current", current},
@@ -3740,6 +3752,7 @@ public:
     void force_clear_all_uploads() {
         upload_cancel_gen_.fetch_add(1);
         queue_rev_.fetch_add(1, std::memory_order_relaxed);
+        pruned_completed_uploads_.store(0, std::memory_order_relaxed);
         int cid = browser_client_id();
         std::vector<int> files_to_cancel;
         std::vector<std::pair<int64_t, int64_t>> msgs_to_delete;
@@ -3791,17 +3804,24 @@ public:
                     active_groups.insert(j.group_id);
                 }
             }
+            int pruned_done = 0;
             upload_jobs_.erase(
                 std::remove_if(upload_jobs_.begin(), upload_jobs_.end(),
                                [&](const UploadJob& j) {
                                    if (j.status == "cancelled") return true;
                                    if (j.status == "completed") {
-                                       if (j.group_id.empty()) return true;
-                                       return active_groups.find(j.group_id) == active_groups.end();
+                                       if (j.group_id.empty() || active_groups.find(j.group_id) == active_groups.end()) {
+                                           ++pruned_done;
+                                           return true;
+                                       }
                                    }
                                    return false;
                                }),
                 upload_jobs_.end());
+            if (pruned_done > 0) {
+                pruned_completed_uploads_.fetch_add(pruned_done, std::memory_order_relaxed);
+                queue_rev_.fetch_add(1, std::memory_order_relaxed);
+            }
         }
         broadcast_upload_sync(true);
     }
@@ -4042,7 +4062,21 @@ public:
                 }
             }
         }
-        if (matched) broadcast_upload_sync(true);
+        if (matched) {
+            broadcast_upload_sync(true);
+            // v4.37.0 Observation 1 Fix: Automatically prune completed items/groups from the Upload Queue
+            // after a brief 2.5s visual confirmation window (preserving session completed_count in the header pill).
+            if (ok) schedule_auto_prune_completed_uploads();
+        }
+    }
+
+    void schedule_auto_prune_completed_uploads() {
+        uint64_t token = auto_prune_gen_.fetch_add(1, std::memory_order_relaxed) + 1;
+        std::thread([this, token]() {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+            if (auto_prune_gen_.load(std::memory_order_relaxed) != token) return;
+            clear_finished_uploads();
+        }).detach();
     }
 
     static std::string ext_lower_of(const std::string& name) {
@@ -4212,14 +4246,14 @@ public:
             return req;
         };
         auto t_send0 = std::chrono::steady_clock::now();
-        // v4.31.0 Point 6 Fix: Send native TDLib 1.8.x unwrapped InputFile schema FIRST (zero wasted parse-error round-trip)
-        auto res = send_sync(cid, make_send_req(true), 20000);
+        // v4.37.0 Fix: Send TDLib 1.8.65+/1.8.71 native wrapped schema (legacy_unwrapped=false) FIRST — zero 400 InputFile errors!
+        auto res = send_sync(cid, make_send_req(false), 20000);
         if (res && res->value("@type", "") == "error") {
             std::string em = res->value("message", "");
             if (em.find("InputFile is not specified") != std::string::npos ||
                 em.find("Unexpected type") != std::string::npos ||
                 em.find("Failed to parse") != std::string::npos) {
-                res = send_sync(cid, make_send_req(false), 20000);
+                res = send_sync(cid, make_send_req(true), 20000);
             }
         }
         auto send_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t_send0).count();
@@ -4500,7 +4534,7 @@ public:
                             auto now_tp = std::chrono::steady_clock::now();
                             auto dt_rr = std::chrono::duration_cast<std::chrono::milliseconds>(now_tp - last_rr_tp).count();
                             bool lead_missing = (std::find(active_indices.begin(), active_indices.end(), cur_lead_idx) == active_indices.end());
-                            if (!rr_logged || added_any || lead_missing || dt_rr >= 1500) {
+                            if (!rr_logged || added_any || lead_missing || dt_rr >= 4000) {
                                 last_rr_tp = now_tp;
                                 size_t next_lead = active_indices[static_cast<size_t>(rr_tick % active_indices.size())];
                                 ++rr_tick;
@@ -4525,7 +4559,7 @@ public:
                                     rr_logged = true;
                                     hub_.io_trace("UPLOAD", "tdlib_greedy_rr_multiplex", group_snaps[0].group_id,
                                                   static_cast<int64_t>(active_indices.size()),
-                                                  {{"grp_conc", grp_conc}, {"quantum_ms", 1500}, {"active_slots", active_indices.size()}, {"lead_idx", next_lead}});
+                                                  {{"grp_conc", grp_conc}, {"quantum_ms", 4000}, {"active_slots", active_indices.size()}, {"lead_idx", next_lead}});
                                 }
                             }
                         }
@@ -4602,14 +4636,14 @@ public:
         };
 
         auto t_alb0 = std::chrono::steady_clock::now();
-        // v4.31.0 Point 6 Fix: Send native TDLib 1.8.x unwrapped InputFile schema FIRST (zero wasted parse-error round-trip)
-        auto res = send_sync(cid, make_album_req(true), 30000);
+        // v4.37.0 Fix: Send TDLib 1.8.65+/1.8.71 native wrapped schema (legacy_unwrapped=false) FIRST — zero 400 InputFile errors!
+        auto res = send_sync(cid, make_album_req(false), 30000);
         if (res && res->value("@type", "") == "error") {
             std::string em = res->value("message", "");
             if (em.find("InputFile is not specified") != std::string::npos ||
                 em.find("Unexpected type") != std::string::npos ||
                 em.find("Failed to parse") != std::string::npos) {
-                res = send_sync(cid, make_album_req(false), 30000);
+                res = send_sync(cid, make_album_req(true), 30000);
             }
         }
         auto alb_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t_alb0).count();
@@ -5291,6 +5325,8 @@ private:
     uint64_t upload_group_seq_ = 0;
     uint64_t upload_batch_seq_ = 0;
     std::atomic<uint64_t> upload_cancel_gen_{0};
+    std::atomic<uint64_t> auto_prune_gen_{0};
+    std::atomic<int64_t> pruned_completed_uploads_{0};
     std::atomic<uint64_t> queue_rev_{0};
     std::atomic<bool> upload_worker_running_{false};
     std::atomic<int> active_upload_slots_{0};

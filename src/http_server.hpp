@@ -223,6 +223,8 @@ public:
             }
             int nodelay = 1;
             setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
+        int http_sndbuf = 2 * 1024 * 1024;
+        setsockopt(fd, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&http_sndbuf), sizeof(http_sndbuf));
 
             active_threads_.fetch_add(1, std::memory_order_relaxed);
             std::thread([this, fd]() {

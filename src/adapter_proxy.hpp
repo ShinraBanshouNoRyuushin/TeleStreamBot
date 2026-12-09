@@ -21,6 +21,7 @@
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -73,7 +74,10 @@ public:
         if (lfd == kInvalidSock) return false;
 
         int one = 1;
+        int init_buf = 4 * 1024 * 1024; // 4 MB TCP window for 200-400+ Mbps BDP saturation
         setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&one), sizeof(one));
+        setsockopt(lfd, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&init_buf), sizeof(init_buf));
+        setsockopt(lfd, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&init_buf), sizeof(init_buf));
 
         sockaddr_in addr{};
         addr.sin_family = AF_INET;
@@ -162,7 +166,7 @@ private:
     }
 
     static void pipe_one_way(sock_t src, sock_t dst, std::atomic<uint64_t>* counter, std::atomic<uint64_t>* conn_counter = nullptr) {
-        std::vector<uint8_t> buf(65536);
+        std::vector<uint8_t> buf(262144); // 256 KB relay buffer for high-BDP throughput
         while (true) {
             int r = ::recv(src, reinterpret_cast<char*>(buf.data()), static_cast<int>(buf.size()), 0);
             if (r <= 0) break;
@@ -281,6 +285,19 @@ private:
         }
 
         const std::string target_ep = target_host + ":" + std::to_string(target_port);
+        // v4.37.0 Bandwidth Saturation Fix: Configure 4 MB TCP send & receive buffers BEFORE ::connect()
+        // so RFC 7323 TCP Window Scaling negotiates a multi-megabyte window on both 200 Mbps upload & 400 Mbps download!
+        {
+            int nodelay_pre = 1;
+            int big_buf = 4 * 1024 * 1024; // 4 MB
+            setsockopt(rfd, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay_pre), sizeof(nodelay_pre));
+            setsockopt(rfd, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&big_buf), sizeof(big_buf));
+            setsockopt(rfd, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&big_buf), sizeof(big_buf));
+            setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay_pre), sizeof(nodelay_pre));
+            setsockopt(cfd, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&big_buf), sizeof(big_buf));
+            setsockopt(cfd, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&big_buf), sizeof(big_buf));
+        }
+
         // Explicitly bind outbound TCP socket to the chosen OS Network Adapter!
         bool bound = bind_outbound_socket_to_interface(rfd, &iface_copy);
 
@@ -310,12 +327,7 @@ private:
                      bound ? "bound_ok" : "unbound_fallback");
         }
 
-        int nodelay = 1;
-        int sock_buf = 262144;
-        setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
-        setsockopt(rfd, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
-        setsockopt(cfd, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&sock_buf), sizeof(sock_buf));
-        setsockopt(rfd, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&sock_buf), sizeof(sock_buf));
+        // Buffers (4 MB SO_SNDBUF & SO_RCVBUF) and TCP_NODELAY already configured pre-connect above.
 
         uint8_t ok[10] = {0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0};
         if (!send_all(cfd, ok, 10)) {

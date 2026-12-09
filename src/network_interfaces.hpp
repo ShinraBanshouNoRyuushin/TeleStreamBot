@@ -348,12 +348,15 @@ inline MtuApplyResult check_and_apply_adapter_mtu(const std::string& adapter_nam
     res.prev_ipv6_mtu = query_mtu(AF_INET6);
 
     const bool v4_ok = (res.prev_ipv4_mtu == 0 || res.prev_ipv4_mtu == static_cast<uint32_t>(res.target_mtu));
-    const bool v6_ok = (res.prev_ipv6_mtu == 0 || res.prev_ipv6_mtu == static_cast<uint32_t>(res.target_mtu));
+    // Note: Cellular/USB tethering drivers often lock IPv6 MTU (e.g. 1400) while accepting IPv4 MTU.
+    // Once IPv4 matches target (and IPv6 is >= 1280), do NOT spam netsh every 30s (which blips active TCP streams).
+    const bool v6_ok = (res.prev_ipv6_mtu == 0 || res.prev_ipv6_mtu == static_cast<uint32_t>(res.target_mtu) ||
+                        (v4_ok && res.prev_ipv6_mtu >= 1280));
     if (v4_ok && v6_ok) {
         res.ok = true;
         res.changed = false;
         res.status = "already_ok";
-        res.detail = "MTU already matches target (" + std::to_string(res.target_mtu) + ") — no netsh needed";
+        res.detail = "MTU already optimal/matches target (" + std::to_string(res.target_mtu) + ") — no netsh needed";
         return res;
     }
 

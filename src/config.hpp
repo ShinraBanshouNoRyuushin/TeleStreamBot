@@ -16,7 +16,7 @@ namespace tsb {
 
 using json = nlohmann::json;
 
-inline constexpr const char* kVersionString = "4.36.0-cpp23-tdlib";
+inline constexpr const char* kVersionString = "4.37.0-cpp23-tdlib";
 inline constexpr const char* kRuntimeSettingsFile = "telestreambot.settings.json";
 
 inline std::string trim_copy(std::string s) {
@@ -164,7 +164,7 @@ struct RuntimeSettings {
     std::string net_iface_download = "auto";
     std::string net_iface_general = "auto";
     bool mtu_auto_fix_enabled = false;       // Smart MTU guard for download adapter (only applies if MTU != target)
-    int mtu_target_value = 1280;             // Default 1280 for cellular USB tethering PMTUD stability
+    int mtu_target_value = 1500;             // Default 1500 for full gigabit/400Mbps throughput (user-configurable 576-1500)
     int mtu_check_interval_sec = 30;         // Check interval when enabled
     std::string log_level = "TRACE"; // Default ALWAYS TRACE (TRACE|DEBUG|INFO|WARN|ERROR)
     json special_messages = json::array(); // Box 8 Section C: pinned sidebar special messages

@@ -83,9 +83,73 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       -webkit-user-select: none !important;
     }
     .tg-marquee-box {
-      position: absolute; pointer-events: none; z-index: 95;
+      position: fixed; pointer-events: none; z-index: 9990;
       background: rgba(56, 189, 248, 0.22); border: 1.5px solid #38bdf8;
       box-shadow: 0 0 0 1px rgba(14, 165, 233, 0.35); border-radius: 4px;
+    }
+    /* v4.37.0 Telegram Desktop TopBarWidget Selection Action Bar (ported from history_view_top_bar_widget.cpp) */
+    #tsb-tg-sel-bar {
+      display: none; align-items: center; gap: 10px; flex: 1; min-width: 0;
+    }
+    #tsb-tg-chat-hdr.tsb-sel-active .tsb-hdr-left,
+    #tsb-tg-chat-hdr.tsb-sel-active #tsb-tg-hdr-right {
+      display: none !important;
+    }
+    #tsb-tg-chat-hdr.tsb-sel-active #tsb-tg-sel-bar {
+      display: flex !important;
+    }
+    .tsb-sel-act-btn {
+      display: inline-flex; align-items: center; gap: 7px;
+      padding: 6px 14px; border-radius: 6px; border: none;
+      font-size: 12.5px; font-weight: 800; letter-spacing: 0.4px;
+      cursor: pointer; text-transform: uppercase;
+      transition: transform 0.1s ease, filter 0.14s ease;
+    }
+    .tsb-sel-act-btn:hover { filter: brightness(1.12); transform: translateY(-1px); }
+    .tsb-sel-act-btn:active { transform: translateY(0); }
+    .tsb-sel-act-btn.forward { background: #22c55e; color: #052e16; }
+    .tsb-sel-act-btn.delete  { background: #e11d48; color: #ffffff; }
+    .tsb-sel-act-btn.playlist { background: #38bdf8; color: #082f49; }
+    .tsb-sel-cancel-btn {
+      margin-left: auto; background: transparent; border: 1px solid rgba(148,163,184,0.35);
+      color: #cbd5e1; padding: 6px 14px; border-radius: 6px; font-size: 12px;
+      font-weight: 700; letter-spacing: 0.5px; text-transform: uppercase; cursor: pointer;
+    }
+    .tsb-sel-cancel-btn:hover { background: rgba(255,255,255,0.08); color: #fff; }
+    /* Telegram Desktop right-side selection checkmark circle */
+    .tg-sel-check {
+      position: absolute; right: -34px; top: 50%; transform: translateY(-50%);
+      width: 22px; height: 22px; border-radius: 50%;
+      border: 2px solid rgba(148,163,184,0.55); background: rgba(10,18,36,0.85);
+      color: transparent; font-size: 12px; font-weight: 900;
+      display: none; align-items: center; justify-content: center;
+      pointer-events: none; z-index: 9;
+    }
+    #channel-items.tsb-has-selection .tg-sel-check { display: inline-flex; }
+    .tg-msg-row.selected .tg-sel-check {
+      display: inline-flex; background: #22c55e; border-color: #22c55e; color: #052e16;
+      box-shadow: 0 0 0 2px rgba(34,197,94,0.3);
+    }
+    /* v4.37.0 Grouped Telegram Album visual container (media_album_id != 0) */
+    .tg-album-group {
+      grid-column: 1 / -1;
+      display: flex; flex-direction: column; gap: 4px;
+      padding: 8px 10px 6px; margin-bottom: 10px;
+      border-radius: 14px;
+      background: rgba(16, 37, 70, 0.45);
+      border: 1px solid rgba(56, 189, 248, 0.32);
+      border-left: 3px solid #38bdf8;
+    }
+    .tg-album-group-hdr {
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 11px; font-weight: 700; color: #7dd3fc;
+      padding: 0 4px 4px; letter-spacing: 0.3px;
+    }
+    .tg-album-group .tg-msg-row {
+      margin-bottom: 4px !important;
+    }
+    .tg-album-group .tg-msg-row:last-child {
+      margin-bottom: 0 !important;
     }
 
     /* Sticky Date / Type Group Header */
@@ -2013,10 +2077,35 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     syncSelectionUI();
   }
 
-  function syncSelectionUI() {
+  let __tsbLastInspectorKey = '';
+  const __tsbFailedThumbUrls = new Set();
+
+  function updateSelectionHeaderBar() {
+    const hdr = document.getElementById('tsb-tg-chat-hdr');
+    const cnt = selState.orderedIds.length;
+    if (!hdr) return;
+    hdr.classList.toggle('tsb-sel-active', cnt > 0);
+    const fwdCnt = document.getElementById('tsb-sel-fwd-cnt');
+    const delCnt = document.getElementById('tsb-sel-del-cnt');
+    const plCnt  = document.getElementById('tsb-sel-pl-cnt');
+    if (fwdCnt) fwdCnt.textContent = String(cnt);
+    if (delCnt) delCnt.textContent = String(cnt);
+    if (plCnt)  plCnt.textContent  = String(cnt);
+  }
+
+  function clearAllSelection() {
+    selState.orderedIds = [];
+    selState.anchorId = 0;
+    selState.focusId = 0;
+    syncSelectionUI();
+  }
+
+  function syncSelectionUI(opts) {
     const feed = document.getElementById('channel-items');
     if (!feed) return;
-    const isMulti = selState.orderedIds.length > 1;
+    const selCount = selState.orderedIds.length;
+    const isMulti = selCount > 1;
+    feed.classList.toggle('tsb-has-selection', selCount > 0);
     const orderMap = new Map();
     selState.orderedIds.forEach((id, i) => orderMap.set(id, i + 1));
 
@@ -2030,7 +2119,11 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       if (badge) badge.textContent = ord > 0 ? String(ord) : '';
     });
 
-    updateInspectorPanel();
+    updateSelectionHeaderBar();
+    // v4.37.0 Fix: Never re-render inspector innerHTML (which re-fetches 404 thumbnails!) on every mousemove while dragging
+    if (!(opts && opts.skipInspector) && !window.__tsbIsMarqueeDragging) {
+      updateInspectorPanel();
+    }
     updateToolbarButtons();
   }
 
@@ -2038,20 +2131,24 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     const insp = document.getElementById('channel-inspector');
     if (!insp) return;
     const activeId = selState.focusId || (selState.orderedIds.length ? selState.orderedIds[selState.orderedIds.length - 1] : 0);
+    const selCount = selState.orderedIds.length;
+    const key = `${activeId}:${selCount}:${selState.orderedIds.slice(0, 8).join(',')}`;
+    if (key === __tsbLastInspectorKey) return;
+    __tsbLastInspectorKey = key;
     const it = tgItemCache.get(activeId);
     if (!it) {
       insp.innerHTML = '<div style="color:#8ea6cb;padding:12px;">Select a message to view its properties.</div>';
       return;
     }
-    const selCount = selState.orderedIds.length;
     const caption = (it.text && it.text.trim()) ? it.text : (it.file_name || '');
+    const showThumb = !!(it.thumbnail_url && !__tsbFailedThumbUrls.has(it.thumbnail_url));
     insp.innerHTML = `
       <div style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;">
         <div style="font-size:14px;font-weight:700;color:#fff;display:flex;justify-content:space-between;align-items:center;">
           <span>Message Properties</span>
           ${selCount > 1 ? `<span class="tg-pill" style="background:rgba(233,69,96,0.22);color:#ff7a92;">${selCount} selected (ordered)</span>` : ''}
         </div>
-        ${it.thumbnail_url ? `<img src="${escHtml(it.thumbnail_url)}" style="width:100%;max-height:160px;object-fit:cover;border-radius:8px;background:#070c18;" alt="" />` : ''}
+        ${showThumb ? `<img src="${escHtml(it.thumbnail_url)}" onerror="this.style.display='none';window.__tsbMarkFailedThumb&&window.__tsbMarkFailedThumb(this.getAttribute('src'));" style="width:100%;max-height:160px;object-fit:cover;border-radius:8px;background:#070c18;" alt="" />` : ''}
         <div><div style="font-size:11px;color:#7f9bc4;">Caption</div><div style="font-size:13px;color:#eef4ff;word-break:break-word;">${escHtml(caption)}</div></div>
         <div><div style="font-size:11px;color:#7f9bc4;">Message ID</div><div style="font-size:12.5px;color:#eef4ff;">#${it.message_id}</div></div>
         <div><div style="font-size:11px;color:#7f9bc4;">Date</div><div style="font-size:12.5px;color:#eef4ff;">${escHtml(fmtFullDate((it.date_unix || it.date || 0)))}</div></div>
@@ -2214,14 +2311,16 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     let autoScrollRaf = 0;
     let boxEl = null;
 
+    window.__tsbMarkFailedThumb = (u) => { if (u) __tsbFailedThumbUrls.add(u); };
+
     function ensureBox() {
-      if (!boxEl || !feed.contains(boxEl)) {
-        boxEl = feed.querySelector('.tg-marquee-box');
+      if (!boxEl || !document.body.contains(boxEl)) {
+        boxEl = document.querySelector('body > .tg-marquee-box');
         if (!boxEl) {
           boxEl = document.createElement('div');
           boxEl.className = 'tg-marquee-box';
           boxEl.style.display = 'none';
-          feed.appendChild(boxEl);
+          document.body.appendChild(boxEl);
         }
       }
       return boxEl;
@@ -2238,27 +2337,32 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     function updateMarqueeSelection(clientX, clientY) {
       const rows = getRows();
       const feedRect = feed.getBoundingClientRect();
-      const curContentX = (clientX - feedRect.left) + feed.scrollLeft;
-      const curContentY = (clientY - feedRect.top) + feed.scrollTop;
+      // Clamp cursor to feed viewport so marquee NEVER inflates feed.scrollHeight or triggers bounce!
+      const clampedX = Math.max(feedRect.left, Math.min(feedRect.right, clientX));
+      const clampedY = Math.max(feedRect.top, Math.min(feedRect.bottom, clientY));
+      const curContentX = (clampedX - feedRect.left) + feed.scrollLeft;
+      const curContentY = (clampedY - feedRect.top) + feed.scrollTop;
 
-      const left = Math.min(startContentX, curContentX);
-      const top = Math.min(startContentY, curContentY);
-      const width = Math.max(2, Math.abs(curContentX - startContentX));
-      const height = Math.max(2, Math.abs(curContentY - startContentY));
+      const startVpX = feedRect.left + (startContentX - feed.scrollLeft);
+      const startVpY = feedRect.top + (startContentY - feed.scrollTop);
+      const vLeft = Math.max(feedRect.left, Math.min(startVpX, clampedX));
+      const vRight = Math.min(feedRect.right, Math.max(startVpX, clampedX));
+      const vTop = Math.max(feedRect.top, Math.min(startVpY, clampedY));
+      const vBottom = Math.min(feedRect.bottom, Math.max(startVpY, clampedY));
 
       const b = ensureBox();
       b.style.display = 'block';
-      b.style.left = left + 'px';
-      b.style.top = top + 'px';
-      b.style.width = width + 'px';
-      b.style.height = height + 'px';
+      b.style.left = vLeft + 'px';
+      b.style.top = vTop + 'px';
+      b.style.width = Math.max(2, vRight - vLeft) + 'px';
+      b.style.height = Math.max(2, vBottom - vTop) + 'px';
 
       if (!rows.length) return;
 
-      const mLeft = Math.min(pressClientX, clientX);
-      const mRight = Math.max(pressClientX, clientX);
-      const mTop = top - feed.scrollTop + feedRect.top;
-      const mBottom = (top + height) - feed.scrollTop + feedRect.top;
+      const mLeft = Math.min(startVpX, clampedX);
+      const mRight = Math.max(startVpX, clampedX);
+      const mTop = Math.min(startVpY, clampedY);
+      const mBottom = Math.max(startVpY, clampedY);
       const draggingUp = curContentY < startContentY;
 
       const hitIds = [];
@@ -2308,23 +2412,25 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         selState.anchorId = pressMsgId || hitIds[0];
         selState.focusId = hitIds[hitIds.length - 1];
       }
-      syncSelectionUI();
+      syncSelectionUI({ skipInspector: true });
     }
 
     function runAutoScroll() {
       if (!active || !dragging) { autoScrollRaf = 0; return; }
       const rect = feed.getBoundingClientRect();
-      const edge = 56;
+      const edge = 36;
       let delta = 0;
       if (lastClientY < rect.top + edge) {
-        delta = -Math.max(5, Math.round(((rect.top + edge) - lastClientY) * 0.45));
+        delta = -Math.min(18, Math.max(3, Math.round(((rect.top + edge) - lastClientY) * 0.30)));
       } else if (lastClientY > rect.bottom - edge) {
-        delta = Math.max(5, Math.round((lastClientY - (rect.bottom - edge)) * 0.45));
+        delta = Math.min(18, Math.max(3, Math.round((lastClientY - (rect.bottom - edge)) * 0.30)));
       }
       if (delta !== 0) {
+        const maxScroll = Math.max(0, feed.scrollHeight - feed.clientHeight);
         const before = feed.scrollTop;
-        feed.scrollTop += delta;
-        if (feed.scrollTop !== before) {
+        const target = Math.max(0, Math.min(maxScroll, before + delta));
+        if (target !== before) {
+          feed.scrollTop = target;
           updateMarqueeSelection(lastClientX, lastClientY);
         }
       }
@@ -2366,6 +2472,8 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         if (!dragging) {
           if (dist < START_DRAG_DIST) return;
           dragging = true;
+          window.__tsbIsMarqueeDragging = true;
+          __tsbAtBottomPinned = false;
           document.body.classList.add('tsb-drag-selecting');
           try { window.getSelection()?.removeAllRanges(); } catch (_) {}
           if (!autoScrollRaf) autoScrollRaf = requestAnimationFrame(runAutoScroll);
@@ -2379,12 +2487,14 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         window.removeEventListener('mouseup', onUp);
         if (autoScrollRaf) { cancelAnimationFrame(autoScrollRaf); autoScrollRaf = 0; }
         hideBox();
+        window.__tsbIsMarqueeDragging = false;
         document.body.classList.remove('tsb-drag-selecting');
         const wasDragging = dragging;
         active = false;
         dragging = false;
         dragSelectAction = null;
         if (wasDragging) {
+          updateInspectorPanel();
           feed.dataset.tsbSuppressClick = '1';
           setTimeout(() => { delete feed.dataset.tsbSuppressClick; }, 100);
           try {
@@ -2647,6 +2757,10 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           fwdBtn.innerHTML = '↪';
           row.appendChild(fwdBtn);
         }
+        const chkEl = document.createElement('span');
+        chkEl.className = 'tg-sel-check';
+        chkEl.textContent = '✓';
+        row.appendChild(chkEl);
 
         // Wire clickable #hashtags -> commits tag pill & triggers real TDLib + live search!
         row.querySelectorAll('.tg-hashtag').forEach(el => {
@@ -2673,7 +2787,31 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           });
         });
 
-        frag.appendChild(row);
+        const aid = String(it.media_album_id || '0');
+        const hasAlbum = (aid && aid !== '0');
+        if (hasAlbum) {
+          const prevEl = frag.lastElementChild;
+          if (prevEl && prevEl.classList && prevEl.classList.contains('tg-album-group') && prevEl.dataset.albumId === aid) {
+            prevEl.appendChild(row);
+            const cntEl = prevEl.querySelector('.tg-album-cnt');
+            if (cntEl) cntEl.textContent = String(prevEl.querySelectorAll('.tg-msg-row').length);
+          } else {
+            // Check if next visible item also shares this media_album_id before wrapping as a grouped album
+            const nextIt = tgVisibleItems[tgVisibleItems.indexOf(it) + 1];
+            if (nextIt && String(nextIt.media_album_id || '0') === aid) {
+              const grpWrap = document.createElement('div');
+              grpWrap.className = 'tg-album-group';
+              grpWrap.dataset.albumId = aid;
+              grpWrap.innerHTML = `<div class="tg-album-group-hdr"><span>📎 Grouped Album</span><span><span class="tg-album-cnt">1</span> items</span></div>`;
+              grpWrap.appendChild(row);
+              frag.appendChild(grpWrap);
+            } else {
+              frag.appendChild(row);
+            }
+          }
+        } else {
+          frag.appendChild(row);
+        }
       }
 
       // Preserve optimistic upload rows while patching feed incrementally
@@ -8708,6 +8846,12 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
             <button type="button" class="tsb-hdr-ico-btn" id="tsb-hdr-disc-btn" title="Open linked discussion group" style="display:none;">💬</button>
             <button type="button" class="tsb-hdr-ico-btn" id="tsb-hdr-more-btn" title="Refresh chat">⟳</button>
           </div>
+          <div id="tsb-tg-sel-bar">
+            <button type="button" class="tsb-sel-act-btn forward" id="tsb-sel-fwd-btn">Forward <span id="tsb-sel-fwd-cnt">0</span></button>
+            <button type="button" class="tsb-sel-act-btn delete" id="tsb-sel-del-btn">Delete <span id="tsb-sel-del-cnt">0</span></button>
+            <button type="button" class="tsb-sel-act-btn playlist" id="tsb-sel-pl-btn">Playlist <span id="tsb-sel-pl-cnt">0</span></button>
+            <button type="button" class="tsb-sel-cancel-btn" id="tsb-sel-cancel-btn">Cancel</button>
+          </div>
         </div>
         <div id="tsb-pinned-bar" title="Click to jump to pinned message">
           <div class="tsb-pin-left">
@@ -9206,6 +9350,41 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         }
       }
     });
+    // v4.37.0 Telegram Desktop TopBarWidget Selection Actions + Delete/Backspace/Escape keybinds
+    // (1:1 port of history_view_top_bar_widget.cpp & history_view_list_widget.cpp:4337)
+    shell.querySelector('#tsb-sel-fwd-btn')?.addEventListener('click', () => {
+      const items = selState.orderedIds.map(id => tgItemCache.get(id)).filter(Boolean);
+      if (items.length) openForwardShareBox(items);
+    });
+    shell.querySelector('#tsb-sel-del-btn')?.addEventListener('click', () => {
+      const items = selState.orderedIds.map(id => tgItemCache.get(id)).filter(Boolean);
+      if (items.length) openDeleteMessagesBox(items, () => clearAllSelection());
+    });
+    shell.querySelector('#tsb-sel-pl-btn')?.addEventListener('click', () => {
+      if (selState.orderedIds.length) buildOrderedPlaylistAndOpen('playlist');
+    });
+    shell.querySelector('#tsb-sel-cancel-btn')?.addEventListener('click', () => {
+      clearAllSelection();
+    });
+    if (!window.__tsbDelKeyBound) {
+      window.__tsbDelKeyBound = true;
+      document.addEventListener('keydown', (e) => {
+        const ae = document.activeElement;
+        if (ae && (['INPUT', 'TEXTAREA', 'SELECT'].includes(ae.tagName) || ae.isContentEditable)) return;
+        const dlgOpen = !!document.querySelector('#tsb-tg-dialog-bg.open, #tsb-uq-modal.open, #tsb-sfb-modal.open');
+        if (dlgOpen) return;
+        if (!selState.orderedIds.length) return;
+        if (e.key === 'Delete' || e.key === 'Backspace') {
+          e.preventDefault();
+          const items = selState.orderedIds.map(id => tgItemCache.get(id)).filter(Boolean);
+          if (items.length) openDeleteMessagesBox(items, () => clearAllSelection());
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          clearAllSelection();
+        }
+      });
+    }
+
     shell.querySelector('#tsb-hdr-more-btn')?.addEventListener('click', () => {
       document.getElementById('channel-refresh-btn')?.click();
       refreshChannelsMetadata();
@@ -9362,18 +9541,19 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       }
     });
     feed.addEventListener('load', () => {
-      if (viewPrefs.sortBy === 'date-asc' && __tsbAtBottomPinned && Date.now() > __tsbJumpLockUntil) {
+      if (!window.__tsbIsMarqueeDragging && viewPrefs.sortBy === 'date-asc' && __tsbAtBottomPinned && Date.now() > __tsbJumpLockUntil) {
         feed.scrollTop = feed.scrollHeight;
       }
     }, true);
     if (typeof ResizeObserver === 'function') {
       new ResizeObserver(() => {
-        if (viewPrefs.sortBy === 'date-asc' && __tsbAtBottomPinned && Date.now() > __tsbJumpLockUntil) {
+        if (!window.__tsbIsMarqueeDragging && viewPrefs.sortBy === 'date-asc' && __tsbAtBottomPinned && Date.now() > __tsbJumpLockUntil) {
           feed.scrollTop = feed.scrollHeight;
         }
       }).observe(feed);
     }
     feed.addEventListener('scroll', () => {
+      if (window.__tsbIsMarqueeDragging) return;
       const dist = feed.scrollHeight - feed.scrollTop - feed.clientHeight;
       if (dist <= 24 && !__tsbInHistoryWindow && Date.now() > __tsbJumpLockUntil) {
         __tsbAtBottomPinned = true;
