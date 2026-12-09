@@ -1293,13 +1293,82 @@ public:
             if (!ch || resolved_td_id == 0) continue;
             bool is_broadcast = false;
             bool is_megagroup = false;
+            std::string chat_type = "private";
             std::string username;
+            int member_count = 0;
+            int64_t linked_chat_id = 0;
             if (ch->contains("type") && (*ch)["type"].is_object()) {
                 std::string t = (*ch)["type"].value("@type", "");
                 if (t == "chatTypeSupergroup") {
                     bool is_ch = (*ch)["type"].value("is_channel", false);
                     is_broadcast = is_ch;
                     is_megagroup = !is_ch;
+                    chat_type = is_ch ? "channel" : "supergroup";
+                    int64_t sg_id = (*ch)["type"].value("supergroup_id", int64_t{0});
+                    if (sg_id > 0) {
+                        auto sg = send_sync(cid, {{"@type", "getSupergroup"}, {"supergroup_id", sg_id}}, 1500);
+                        if (sg && sg->value("@type", "") == "supergroup") {
+                            member_count = sg->value("member_count", 0);
+                            if (sg->contains("usernames") && (*sg)["usernames"].is_object()) {
+                                username = (*sg)["usernames"].value("editable_username", "");
+                            }
+                        }
+                        if (is_ch) {
+                            auto sgf = send_sync(cid, {{"@type", "getSupergroupFullInfo"}, {"supergroup_id", sg_id}}, 1500);
+                            if (sgf && sgf->value("@type", "") == "supergroupFullInfo") {
+                                if (member_count == 0) member_count = sgf->value("member_count", 0);
+                                int64_t lcid = sgf->value("linked_chat_id", int64_t{0});
+                                if (lcid != 0) linked_chat_id = to_positive_chat_id(lcid);
+                            }
+                        }
+                    }
+                } else if (t == "chatTypeBasicGroup") {
+                    chat_type = "group";
+                    int64_t bg_id = (*ch)["type"].value("basic_group_id", int64_t{0});
+                    if (bg_id > 0) {
+                        auto bg = send_sync(cid, {{"@type", "getBasicGroup"}, {"basic_group_id", bg_id}}, 1500);
+                        if (bg && bg->value("@type", "") == "basicGroup") {
+                            member_count = bg->value("member_count", 0);
+                        }
+                    }
+                }
+            }
+            bool has_photo = ch->contains("photo") && (*ch)["photo"].is_object() && (*ch)["photo"].contains("small");
+            int unread_count = ch->value("unread_count", 0);
+            bool is_pinned = false;
+            if (ch->contains("positions") && (*ch)["positions"].is_array()) {
+                for (const auto& pos : (*ch)["positions"]) {
+                    if (pos.is_object() && pos.value("is_pinned", false)) { is_pinned = true; break; }
+                }
+            }
+            std::string last_msg_preview;
+            int last_msg_date = 0;
+            bool last_msg_outgoing = false;
+            bool last_msg_read = false;
+            int64_t last_read_outbox = ch->value("last_read_outbox_message_id", int64_t{0});
+            if (ch->contains("last_message") && (*ch)["last_message"].is_object()) {
+                const auto& lm = (*ch)["last_message"];
+                last_msg_date = lm.value("date", 0);
+                last_msg_outgoing = lm.value("is_outgoing", false);
+                int64_t lmid = lm.value("id", int64_t{0});
+                last_msg_read = (last_read_outbox > 0 && lmid > 0 && lmid <= last_read_outbox);
+                if (lm.contains("content") && lm["content"].is_object()) {
+                    const auto& c = lm["content"];
+                    std::string ct = c.value("@type", "");
+                    if (c.contains("text") && c["text"].is_object()) {
+                        last_msg_preview = c["text"].value("text", "");
+                    } else if (c.contains("caption") && c["caption"].is_object()) {
+                        last_msg_preview = c["caption"].value("text", "");
+                    }
+                    if (last_msg_preview.empty()) {
+                        if (ct == "messagePhoto") last_msg_preview = "Photo";
+                        else if (ct == "messageVideo") last_msg_preview = c.contains("video") ? c["video"].value("file_name", "Video") : "Video";
+                        else if (ct == "messageDocument") last_msg_preview = c.contains("document") ? c["document"].value("file_name", "Document") : "Document";
+                        else if (ct == "messageAudio") last_msg_preview = "Audio";
+                        else if (ct == "messageAnimation") last_msg_preview = "GIF";
+                        else if (ct == "messageSticker") last_msg_preview = "Sticker";
+                    }
+                    if (last_msg_preview.size() > 96) last_msg_preview = last_msg_preview.substr(0, 93) + "...";
                 }
             }
             int64_t pos_id = to_positive_chat_id(resolved_td_id);
@@ -1311,7 +1380,17 @@ public:
                 {"title", ch->value("title", "Chat " + std::to_string(pos_id))},
                 {"username", username},
                 {"broadcast", is_broadcast},
-                {"megagroup", is_megagroup}
+                {"megagroup", is_megagroup},
+                {"chat_type", chat_type},
+                {"member_count", member_count},
+                {"linked_chat_id", linked_chat_id},
+                {"has_photo", has_photo},
+                {"unread_count", unread_count},
+                {"is_pinned", is_pinned},
+                {"last_message_preview", last_msg_preview},
+                {"last_message_date", last_msg_date},
+                {"last_message_outgoing", last_msg_outgoing},
+                {"last_message_read", last_msg_read}
             });
         }
         // Apply persisted user drag-priority order directly on the backend so #1 priority loads first!
@@ -1425,9 +1504,31 @@ public:
                 int date_unix = m.value("date", 0);
                 int edit_date = m.value("edit_date", 0);
                 int views = 0;
+                int reply_count = 0;
+                json reactions_arr = json::array();
                 if (m.contains("interaction_info") && m["interaction_info"].is_object()) {
-                    views = m["interaction_info"].value("view_count", 0);
+                    const auto& ii = m["interaction_info"];
+                    views = ii.value("view_count", 0);
+                    if (ii.contains("reply_info") && ii["reply_info"].is_object()) {
+                        reply_count = ii["reply_info"].value("reply_count", 0);
+                    }
+                    if (ii.contains("reactions") && ii["reactions"].is_object() &&
+                        ii["reactions"].contains("reactions") && ii["reactions"]["reactions"].is_array()) {
+                        for (const auto& rx : ii["reactions"]["reactions"]) {
+                            if (!rx.is_object()) continue;
+                            int cnt = rx.value("total_count", 0);
+                            std::string em;
+                            if (rx.contains("type") && rx["type"].is_object() &&
+                                rx["type"].value("@type", "") == "reactionTypeEmoji") {
+                                em = rx["type"].value("emoji", "");
+                            }
+                            if (!em.empty() && cnt > 0) {
+                                reactions_arr.push_back({{"emoji", em}, {"count", cnt}});
+                            }
+                        }
+                    }
                 }
+                bool can_comment = m.value("can_get_message_thread", false) || reply_count > 0;
                 int64_t reply_to_mid = 0;
                 if (m.contains("reply_to") && m["reply_to"].is_object()) {
                     int64_t rtd = m["reply_to"].value("message_id", int64_t{0});
@@ -1500,6 +1601,9 @@ public:
                     {"date_unix", date_unix},
                     {"edit_date", edit_date},
                     {"views", views},
+                    {"reply_count", reply_count},
+                    {"can_comment", can_comment},
+                    {"reactions", reactions_arr},
                     {"reply_to_message_id", reply_to_mid},
                     {"is_outgoing", m.value("is_outgoing", false)},
                     {"is_pinned", m.value("is_pinned", false)},
@@ -2180,6 +2284,83 @@ public:
             return std::nullopt;
         }
         return extract_file_info(*res, err);
+    }
+
+    bool userbot_download_chat_photo(int64_t chat_id, std::string& out_bytes, std::string& out_mime, std::string& err) {
+        int cid = browser_client_id();
+        if (cid < 0) { err = "TDLib client not connected"; return false; }
+        int64_t td_chat_id = resolve_td_chat_id(chat_id);
+        auto ch = send_sync(cid, {{"@type", "getChat"}, {"chat_id", td_chat_id}}, 4000);
+        if (!ch || ch->value("@type", "") != "chat" || !ch->contains("photo") || !(*ch)["photo"].is_object()) {
+            err = "no chat photo";
+            return false;
+        }
+        const auto& photo = (*ch)["photo"];
+        if (!photo.contains("small") || !photo["small"].is_object()) {
+            err = "no small chat photo";
+            return false;
+        }
+        int32_t fid = photo["small"].value("id", 0);
+        if (fid <= 0) { err = "invalid photo file id"; return false; }
+        auto dl = send_sync(cid, {
+            {"@type", "downloadFile"},
+            {"file_id", fid},
+            {"priority", 24},
+            {"offset", 0},
+            {"limit", 0},
+            {"synchronous", true}
+        }, 8000);
+        if (!dl || !dl->contains("local") || !(*dl)["local"].is_object()) {
+            err = "chat photo download failed";
+            return false;
+        }
+        std::string lpath = (*dl)["local"].value("path", "");
+        if (lpath.empty() || !std::filesystem::exists(lpath)) {
+            err = "chat photo path missing";
+            return false;
+        }
+        std::ifstream ifs(lpath, std::ios::binary);
+        if (!ifs) { err = "cannot open chat photo"; return false; }
+        out_bytes.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        out_mime = "image/jpeg";
+        return !out_bytes.empty();
+    }
+
+    bool userbot_get_pinned_message(int64_t chat_id, json& out_pin, std::string& err) {
+        int cid = browser_client_id();
+        if (cid < 0) { err = "TDLib client not connected"; return false; }
+        int64_t td_chat_id = resolve_td_chat_id(chat_id);
+        auto res = send_sync(cid, {
+            {"@type", "searchChatMessages"},
+            {"chat_id", td_chat_id},
+            {"query", ""},
+            {"from_message_id", 0},
+            {"offset", 0},
+            {"limit", 1},
+            {"filter", {{"@type", "searchMessagesFilterPinned"}}}
+        }, 4000);
+        if (!res || !res->contains("messages") || !(*res)["messages"].is_array() || (*res)["messages"].empty()) {
+            out_pin = {{"has_pinned", false}};
+            return true;
+        }
+        const auto& m = (*res)["messages"][0];
+        int64_t mid = m.value("id", int64_t{0}) >> 20;
+        std::string preview;
+        if (m.contains("content") && m["content"].is_object()) {
+            const auto& c = m["content"];
+            if (c.contains("text") && c["text"].is_object()) preview = c["text"].value("text", "");
+            else if (c.contains("caption") && c["caption"].is_object()) preview = c["caption"].value("text", "");
+            if (preview.empty()) preview = "Pinned media message #" + std::to_string(mid);
+        }
+        if (preview.size() > 160) preview = preview.substr(0, 157) + "...";
+        out_pin = {
+            {"has_pinned", true},
+            {"message_id", mid},
+            {"chat_id", to_positive_chat_id(td_chat_id)},
+            {"text", preview},
+            {"date_unix", m.value("date", 0)}
+        };
+        return true;
     }
 
     bool userbot_download_thumbnail(int64_t chat_id, int64_t message_id,

@@ -2015,72 +2015,144 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
             <div style="display:flex;justify-content:flex-end;">${actionsHtml}</div>
           `;
         } else {
-          {
-            const tw = document.createElement('div');
-            tw.className = 'tg-thumb-wrap';
-            const dur = fmtDuration(it.duration);
-            const fallbackUri = makeExtThumbDataUri(it);
-            const tUrl = it.thumbnail_url || it.thumb_url || '';
+          // 1:1 Telegram Desktop Vertical Media Bubble
+          const itemKind = classifyItemType(it); // 'Video' | 'Image' | 'Audio' | 'Document' | 'Text'
+          const isPhoto = itemKind === 'Image';
+          const isVideo = itemKind === 'Video';
+          const isDocOrAudio = !isPhoto && !isVideo && (it.has_media || !!it.file_name);
+          const dur = fmtDuration(it.duration);
+          const szBytes = it.file_size || it.size || 0;
+          const szStr = szBytes ? fmtBytes(szBytes) : '';
+          const fallbackUri = makeExtThumbDataUri(it);
+          const tUrl = it.thumbnail_url || it.thumb_url || '';
+
+          row.classList.add('tg-bubble-card');
+          if (isPhoto) row.classList.add('is-photo');
+          else if (isVideo) row.classList.add('is-video');
+          else if (isDocOrAudio) row.classList.add('is-doc');
+          else row.classList.add('is-text');
+
+          const hdr = document.createElement('div');
+          hdr.className = 'tg-bubble-sender';
+          hdr.textContent = it.sender_name || channelTitle;
+          row.appendChild(hdr);
+
+          if (isPhoto) {
+            const mw = document.createElement('div');
+            mw.className = 'tg-media-stage tg-media-photo';
             const img = document.createElement('img');
-            img.className = 'tg-thumb-img';
+            img.className = 'tg-media-img';
             img.loading = 'lazy';
             img.decoding = 'async';
-            img.loading = 'lazy';
-            img.alt = it.file_name || 'thumbnail';
+            img.alt = it.file_name || 'photo';
             img.src = (tUrl && it.has_thumb !== false) ? tUrl : fallbackUri;
             img.onerror = function() {
               if (this.dataset.tsbFallbackApplied) return;
               this.dataset.tsbFallbackApplied = '1';
               this.src = fallbackUri;
             };
-            tw.appendChild(img);
+            mw.appendChild(img);
+            if (it.stream_url || it.download_url) {
+              mw.style.cursor = 'pointer';
+              mw.setAttribute('data-act', 'open');
+              mw.title = 'Open photo';
+            }
+            row.appendChild(mw);
+          } else if (isVideo) {
+            const mw = document.createElement('div');
+            mw.className = 'tg-media-stage tg-media-video';
+            const img = document.createElement('img');
+            img.className = 'tg-media-img';
+            img.loading = 'lazy';
+            img.decoding = 'async';
+            img.alt = it.file_name || 'video';
+            img.src = (tUrl && it.has_thumb !== false) ? tUrl : fallbackUri;
+            img.onerror = function() {
+              if (this.dataset.tsbFallbackApplied) return;
+              this.dataset.tsbFallbackApplied = '1';
+              this.src = fallbackUri;
+            };
+            mw.appendChild(img);
+            if (dur || szStr) {
+              const info = document.createElement('div');
+              info.className = 'tg-vid-overlay-info';
+              info.innerHTML = `
+                ${it.download_url ? '<button type="button" class="tg-vid-dl-ico" data-act="download" title="Download">↓</button>' : ''}
+                <div class="tg-vid-meta-lines">
+                  ${dur ? `<div class="tg-vid-dur">${escHtml(dur)}</div>` : ''}
+                  ${szStr ? `<div class="tg-vid-sz">${escHtml(szStr)}</div>` : ''}
+                </div>
+              `;
+              mw.appendChild(info);
+            }
             if (it.stream_url) {
               const pbtn = document.createElement('button');
               pbtn.type = 'button';
-              pbtn.className = 'tg-play-ov';
+              pbtn.className = 'tg-play-ov tg-vid-play-center';
               pbtn.setAttribute('data-act', 'play');
               pbtn.title = 'Play stream';
               pbtn.innerHTML = `<span class="tg-play-circle">${SVG_PLAY}</span>`;
-              tw.appendChild(pbtn);
+              mw.appendChild(pbtn);
             }
-            if (dur) {
-              const db = document.createElement('span');
-              db.className = 'tg-dur-badge';
-              db.textContent = dur;
-              tw.appendChild(db);
-            }
-            row.appendChild(tw);
+            row.appendChild(mw);
+          } else if (isDocOrAudio) {
+            const docRow = document.createElement('div');
+            docRow.className = 'tg-doc-attach';
+            docRow.innerHTML = `
+              <button type="button" class="tg-doc-circle" data-act="${it.stream_url ? 'play' : 'download'}" title="${it.stream_url ? 'Play / Open' : 'Download'}">
+                ${it.stream_url ? '▶' : '↓'}
+              </button>
+              <div class="tg-doc-meta">
+                <div class="tg-doc-name">${escHtml(it.file_name || 'Attachment')}</div>
+                <div class="tg-doc-sub">${escHtml([szStr, dur].filter(Boolean).join(' · ') || 'File')}</div>
+              </div>
+            `;
+            row.appendChild(docRow);
           }
 
           const body = document.createElement('div');
-          body.className = 'tg-msg-body';
-          const pills = [];
-          if (it.media_height) pills.push(`${it.media_height}p`);
-          if ((it.file_size || it.size || 0)) pills.push(fmtBytes((it.file_size || it.size || 0)));
-          if (it.file_name && it.file_name.includes('.')) {
-            pills.push(it.file_name.split('.').pop().toUpperCase().slice(0, 5));
-          }
+          body.className = 'tg-bubble-body';
+          const capHtml = captionText ? formatTelegramText(captionText, it.entities) : ((!isDocOrAudio && it.file_name) ? escHtml(it.file_name) : '');
+          const editLabel = it.edit_date
+            ? `edited on ${new Date(it.edit_date * 1000).toLocaleDateString()} at ${fmtTime(it.edit_date)}`
+            : fmtTime((it.date_unix || it.date || 0));
+          const rxList = Array.isArray(it.reactions) ? it.reactions : [];
+          const rxHtml = rxList.length
+            ? `<div class="tg-rx-row">${rxList.map(r => `<button type="button" class="tg-rx-chip" data-rx="${escHtml(r.emoji)}">${escHtml(r.emoji)} <span>${r.count}</span></button>`).join('')}</div>`
+            : '';
           body.innerHTML = `
-            <div class="tg-msg-head">
-              <span class="tg-sender">${escHtml(it.sender_name || channelTitle)}</span>
-              <span class="tg-mid">#${it.message_id}</span>
-              ${pills.length ? `<span class="tg-media-pills">${pills.map(p => `<span class="tg-pill">${escHtml(p)}</span>`).join('')}</span>` : ''}
+            ${capHtml ? `<div class="tg-caption">${capHtml}</div>` : ''}
+            <div class="tg-bubble-foot">
+              ${rxHtml}
+              <div class="tg-meta-right">
+                ${viewsStr ? `<span>👁 ${escHtml(viewsStr)}</span>` : ''}
+                <span>${escHtml(editLabel)}</span>
+              </div>
             </div>
-            <div class="tg-caption">${captionText ? formatTelegramText(captionText, it.entities) : (it.file_name ? escHtml(it.file_name) : '')}</div>
+            ${actionsHtml}
           `;
           row.appendChild(body);
 
-          const rightCol = document.createElement('div');
-          rightCol.className = 'tg-right-col';
-          rightCol.innerHTML = `
-            ${actionsHtml}
-            <div class="tg-meta-right">
-              ${viewsStr ? `<span>👁 ${escHtml(viewsStr)}</span>` : ''}
-              ${it.edit_date ? '<span>edited</span>' : ''}
-              <span>${escHtml(fmtTime((it.date_unix || it.date || 0)))}</span>
-            </div>
-          `;
-          row.appendChild(rightCol);
+          const activeMeta = (window.__tsbChannelsMeta && window.__tsbChannelsMeta[String(it.chat_id)]) || {};
+          if (it.can_comment || (it.reply_count && it.reply_count > 0) || activeMeta.broadcast) {
+            const cBar = document.createElement('button');
+            cBar.type = 'button';
+            cBar.className = 'tg-comment-strip';
+            cBar.setAttribute('data-act', 'comment');
+            const cLabel = (it.reply_count && it.reply_count > 0)
+              ? `${it.reply_count} comment${it.reply_count === 1 ? '' : 's'}`
+              : 'Leave a comment';
+            cBar.innerHTML = `<span class="tg-cs-left"><span class="tg-cs-ico">💬</span><span>${escHtml(cLabel)}</span></span><span class="tg-cs-chev">›</span>`;
+            row.appendChild(cBar);
+          }
+
+          const fwdBtn = document.createElement('button');
+          fwdBtn.type = 'button';
+          fwdBtn.className = 'tg-float-fwd';
+          fwdBtn.setAttribute('data-act', 'forward');
+          fwdBtn.title = 'Forward message';
+          fwdBtn.innerHTML = '↪';
+          row.appendChild(fwdBtn);
         }
 
         // Wire clickable #hashtags -> commits tag pill & triggers real TDLib + live search!
@@ -2114,6 +2186,13 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       feed.innerHTML = '';
       feed.appendChild(frag);
       syncSelectionUI();
+      if (viewPrefs.sortBy === 'date-asc') {
+        requestAnimationFrame(() => {
+          if (feed && !feed.dataset.tsbUserScrolledUp) {
+            feed.scrollTop = feed.scrollHeight;
+          }
+        });
+      }
     } finally {
       rendering = false;
     }
@@ -6259,7 +6338,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     #tsb-box3-title {
       font-size: 15.5px; font-weight: 800; color: #f8fafc;
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-      flex-shrink: 0; max-width: 48%;
+      max-width: 100%;
     }
     #tsb-box5-status {
       font-size: 12px; color: #8ea6cb; white-space: nowrap;
@@ -6315,6 +6394,251 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       outline: 2px solid var(--tsb-accent, #e11d48) !important;
       box-shadow: 0 0 0 4px rgba(225, 29, 72, 0.25) !important;
     }
+
+    /* =====================================================================
+       v4.22.0: 100vh Viewport Lock (Zero Outer Scrollbar) + 1:1 Telegram Bubbles
+       ===================================================================== */
+    html:has(body.tsb-tg-v421),
+    body.tsb-tg-v421 {
+      height: 100vh !important;
+      max-height: 100vh !important;
+      overflow: hidden !important;
+      margin: 0 !important;
+      padding: 0 !important;
+    }
+    body.tsb-tg-v421 .app-shell,
+    body.tsb-tg-v421 .layout,
+    body.tsb-tg-v421 .main-content,
+    body.tsb-tg-v421 main {
+      height: 100vh !important;
+      max-height: 100vh !important;
+      overflow: hidden !important;
+      display: flex !important;
+      flex-direction: column !important;
+    }
+    body.tsb-tg-v421 #page-dashboard,
+    body.tsb-tg-v421 #view-dashboard,
+    body.tsb-tg-v421 #page-settings,
+    body.tsb-tg-v421 #view-settings {
+      flex: 1 1 0 !important;
+      min-height: 0 !important;
+      overflow-y: auto !important;
+    }
+    body.tsb-tg-v421 #page-channel,
+    body.tsb-tg-v421 #view-channel-browser {
+      flex: 1 1 0 !important;
+      height: 100vh !important;
+      max-height: 100vh !important;
+      min-height: 0 !important;
+      overflow: hidden !important;
+      padding: 0 !important;
+      margin: 0 !important;
+    }
+    body.tsb-tg-v421 #tsb-tg-shell {
+      height: 100vh !important;
+      max-height: 100vh !important;
+      overflow: hidden !important;
+    }
+    body.tsb-tg-v421 #tsb-tg-right-pane {
+      position: relative !important;
+      height: 100vh !important;
+      max-height: 100vh !important;
+      overflow: hidden !important;
+    }
+
+    .tsb-box3-stack { display: flex; flex-direction: column; min-width: 0; flex-shrink: 0; max-width: 48%; }
+    #tsb-box3-sub { font-size: 11.5px; color: #7e97bd; line-height: 1.2; margin-top: 1px; }
+    .tsb-hdr-ico-btn {
+      width: 32px; height: 32px; border-radius: 50%;
+      background: transparent; border: none; color: #94a3b8;
+      font-size: 15px; display: inline-flex; align-items: center; justify-content: center;
+      cursor: pointer; transition: background 0.14s, color 0.14s;
+    }
+    .tsb-hdr-ico-btn:hover { background: #1a2946; color: #fff; }
+
+    #tsb-pinned-bar {
+      display: none; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 7px 16px; background: #131f38; border-bottom: 1px solid #1d2f52;
+      flex-shrink: 0; cursor: pointer;
+    }
+    #tsb-pinned-bar.visible { display: flex; }
+    .tsb-pin-left {
+      display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1;
+      border-left: 3px solid var(--tsb-accent, #e11d48); padding-left: 10px;
+    }
+    .tsb-pin-label { font-size: 11.5px; font-weight: 700; color: var(--tsb-accent, #e11d48); line-height: 1.2; }
+    .tsb-pin-text {
+      font-size: 12.5px; color: #e2e8f0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    #tsb-pin-close {
+      background: transparent; border: none; color: #8ea6cb; font-size: 15px;
+      cursor: pointer; padding: 4px 6px; border-radius: 6px;
+    }
+    #tsb-pin-close:hover { background: #1e3154; color: #fff; }
+
+    #tsb-box8-chats { overflow-x: hidden !important; }
+    .tsb-dlg-row { min-width: 0; max-width: 100%; box-sizing: border-box; overflow: hidden; }
+    .tsb-dlg-meta { min-width: 0 !important; flex: 1 1 0 !important; overflow: hidden !important; }
+    .tsb-dlg-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tsb-dlg-av { position: relative; overflow: hidden; flex-shrink: 0; }
+    .tsb-dlg-av img {
+      width: 100%; height: 100%; object-fit: cover; border-radius: 50%; display: block;
+    }
+    .tsb-dlg-top {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0;
+    }
+    .tsb-dlg-title-wrap {
+      display: flex; align-items: center; gap: 5px; min-width: 0; flex: 1;
+    }
+    .tsb-dlg-type-ico { font-size: 12px; opacity: 0.85; flex-shrink: 0; }
+    .tsb-dlg-date { font-size: 11px; color: #7e97bd; flex-shrink: 0; display: inline-flex; align-items: center; gap: 3px; }
+    .tsb-dlg-ticks { color: #38bdf8; font-size: 11px; font-weight: 700; }
+    .tsb-dlg-bot {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 2px;
+    }
+    .tsb-dlg-preview {
+      font-size: 12px; color: #8ea6cb; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1;
+    }
+    .tsb-dlg-row.active .tsb-dlg-preview,
+    .tsb-dlg-row.active .tsb-dlg-date { color: rgba(255,255,255,0.86); }
+    .tsb-dlg-unread {
+      background: var(--tsb-accent, #e11d48); color: #fff; font-size: 10.5px; font-weight: 800;
+      padding: 1px 6px; border-radius: 10px; flex-shrink: 0;
+    }
+    .tsb-dlg-pin { font-size: 11px; opacity: 0.72; flex-shrink: 0; }
+
+    body.tsb-tg-v421 .tg-msg-row.tg-bubble-card {
+      position: relative !important;
+      display: flex !important;
+      flex-direction: column !important;
+      align-items: stretch !important;
+      width: fit-content !important;
+      min-width: 300px !important;
+      max-width: 480px !important;
+      padding: 0 !important;
+      margin: 0 0 10px 0 !important;
+      gap: 0 !important;
+      background: rgba(20, 31, 56, 0.94) !important;
+      border: 1px solid rgba(56, 86, 140, 0.48) !important;
+      border-radius: 14px !important;
+      overflow: visible !important;
+    }
+    body.tsb-tg-v421 .tg-bubble-sender {
+      padding: 8px 13px 5px;
+      font-size: 13px; font-weight: 800; color: #60a5fa;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    body.tsb-tg-v421 .tg-media-stage {
+      position: relative; width: 100%; background: #050a14;
+      overflow: hidden; display: flex; align-items: center; justify-content: center;
+    }
+    body.tsb-tg-v421 .tg-media-photo .tg-media-img {
+      width: 100%; max-height: 360px; object-fit: contain; display: block; background: #070d19;
+    }
+    body.tsb-tg-v421 .tg-media-video {
+      min-height: 220px; max-height: 320px; background: #000;
+    }
+    body.tsb-tg-v421 .tg-media-video .tg-media-img {
+      width: 100%; max-height: 320px; object-fit: cover; display: block;
+    }
+    body.tsb-tg-v421 .tg-vid-overlay-info {
+      position: absolute; top: 10px; left: 10px; z-index: 3;
+      display: flex; align-items: center; gap: 8px;
+      background: rgba(5, 10, 20, 0.68); backdrop-filter: blur(4px);
+      padding: 5px 10px; border-radius: 10px; color: #f8fafc;
+    }
+    body.tsb-tg-v421 .tg-vid-dl-ico {
+      background: rgba(255,255,255,0.14); border: none; color: #fff;
+      width: 24px; height: 24px; border-radius: 50%; cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 800;
+    }
+    body.tsb-tg-v421 .tg-vid-dl-ico:hover { background: var(--tsb-accent, #e11d48); }
+    body.tsb-tg-v421 .tg-vid-meta-lines { display: flex; flex-direction: column; line-height: 1.2; }
+    body.tsb-tg-v421 .tg-vid-dur { font-size: 12px; font-weight: 700; }
+    body.tsb-tg-v421 .tg-vid-sz { font-size: 11px; color: #cbd5e1; }
+    body.tsb-tg-v421 .tg-vid-play-center {
+      position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+      background: transparent; border: none; cursor: pointer; z-index: 2;
+    }
+    body.tsb-tg-v421 .tg-vid-play-center .tg-play-circle {
+      width: 52px; height: 52px; border-radius: 50%;
+      background: rgba(10, 16, 30, 0.68); border: 1.5px solid rgba(255,255,255,0.28);
+      display: inline-flex; align-items: center; justify-content: center;
+      transition: transform 0.14s, background 0.14s;
+    }
+    body.tsb-tg-v421 .tg-vid-play-center:hover .tg-play-circle {
+      transform: scale(1.08); background: var(--tsb-accent, #e11d48);
+    }
+    body.tsb-tg-v421 .tg-doc-attach {
+      display: flex; align-items: center; gap: 12px; padding: 8px 13px;
+    }
+    body.tsb-tg-v421 .tg-doc-circle {
+      width: 42px; height: 42px; border-radius: 50%; flex-shrink: 0;
+      background: var(--tsb-accent, #e11d48); color: #fff; border: none;
+      font-size: 16px; font-weight: 800; cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center;
+    }
+    body.tsb-tg-v421 .tg-doc-meta { min-width: 0; flex: 1; }
+    body.tsb-tg-v421 .tg-doc-name {
+      font-size: 13px; font-weight: 700; color: #f1f5f9;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    body.tsb-tg-v421 .tg-doc-sub { font-size: 11.5px; color: #8ea6cb; margin-top: 2px; }
+    body.tsb-tg-v421 .tg-bubble-body {
+      padding: 8px 13px 7px; display: flex; flex-direction: column; gap: 5px;
+    }
+    body.tsb-tg-v421 .tg-bubble-body .tg-caption {
+      font-size: 13.5px; line-height: 1.42; color: #f1f5f9; word-break: break-word;
+    }
+    body.tsb-tg-v421 .tg-bubble-foot {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    }
+    body.tsb-tg-v421 .tg-rx-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+    body.tsb-tg-v421 .tg-rx-chip {
+      background: rgba(225, 29, 72, 0.18); border: 1px solid rgba(225, 29, 72, 0.42);
+      color: #f8fafc; border-radius: 12px; padding: 1px 7px; font-size: 11.5px; cursor: pointer;
+    }
+    body.tsb-tg-v421 .tg-bubble-foot .tg-meta-right {
+      margin-left: auto; font-size: 11px; color: #8ea6cb; display: inline-flex; align-items: center; gap: 8px;
+    }
+    body.tsb-tg-v421 .tg-comment-strip {
+      display: flex; align-items: center; justify-content: space-between; width: 100%;
+      padding: 8px 13px; background: rgba(12, 20, 38, 0.55);
+      border: none; border-top: 1px solid rgba(56, 86, 140, 0.38);
+      border-radius: 0 0 14px 14px; color: #93c5fd; font-size: 12.5px; font-weight: 700;
+      cursor: pointer; transition: background 0.14s;
+    }
+    body.tsb-tg-v421 .tg-comment-strip:hover { background: rgba(30, 49, 84, 0.72); color: #fff; }
+    body.tsb-tg-v421 .tg-cs-left { display: inline-flex; align-items: center; gap: 7px; }
+    body.tsb-tg-v421 .tg-cs-chev { font-size: 16px; opacity: 0.8; }
+    body.tsb-tg-v421 .tg-float-fwd {
+      position: absolute; right: -42px; bottom: 8px;
+      width: 32px; height: 32px; border-radius: 50%;
+      background: rgba(15, 24, 44, 0.86); border: 1px solid #263c66; color: #cbd5e1;
+      font-size: 15px; display: inline-flex; align-items: center; justify-content: center;
+      cursor: pointer; opacity: 0.85; transition: opacity 0.14s, background 0.14s;
+    }
+    body.tsb-tg-v421 .tg-float-fwd:hover { opacity: 1; background: var(--tsb-accent, #e11d48); color: #fff; border-color: transparent; }
+
+    #tsb-scroll-bottom-btn {
+      position: absolute; right: 22px; bottom: 82px; z-index: 30;
+      width: 40px; height: 40px; border-radius: 50%;
+      background: #14223d; border: 1px solid #2d4675; color: #f1f5f9;
+      font-size: 18px; font-weight: 800; cursor: pointer;
+      display: none; align-items: center; justify-content: center;
+      box-shadow: 0 6px 18px rgba(0,0,0,0.45);
+    }
+    #tsb-scroll-bottom-btn.visible { display: inline-flex; }
+    #tsb-scroll-bottom-btn:hover { background: var(--tsb-accent, #e11d48); border-color: transparent; }
+
+    .tsb-comp-ico-btn {
+      width: 34px; height: 34px; border-radius: 50%; flex-shrink: 0;
+      background: transparent; border: none; color: #8ea6cb;
+      font-size: 16px; display: inline-flex; align-items: center; justify-content: center;
+      cursor: pointer; transition: background 0.14s, color 0.14s;
+    }
+    .tsb-comp-ico-btn:hover { background: #1a2946; color: #fff; }
+    .tsb-comp-ico-btn.silent-on { color: var(--tsb-accent, #e11d48); background: rgba(225,29,72,0.16); }
   `;
   if (!document.getElementById('tsb-v421-css')) {
     const st = document.createElement('style');
@@ -6713,13 +7037,72 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     });
   }
 
+  window.__tsbChannelsMeta = window.__tsbChannelsMeta || {};
+  function fmtDialogDate(unixSec) {
+    if (!unixSec) return '';
+    const d = new Date(unixSec * 1000);
+    const now = new Date();
+    if (d.toDateString() === now.toDateString()) {
+      return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+    }
+    return `${d.getMonth() + 1}/${d.getDate()}/${d.getFullYear()}`;
+  }
+
+  async function refreshChannelsMetadata() {
+    try {
+      const r = await _origFetch('/api/channel-browser/channels');
+      if (!r.ok) return;
+      const arr = await r.json();
+      if (Array.isArray(arr)) {
+        arr.forEach(ch => {
+          if (ch && ch.chat_id != null) {
+            window.__tsbChannelsMeta[String(ch.chat_id)] = ch;
+            if (ch.td_chat_id != null) window.__tsbChannelsMeta[String(ch.td_chat_id)] = ch;
+          }
+        });
+        syncBox8ChatsList();
+        syncBox3And5Header();
+      }
+    } catch (_) {}
+  }
+
+  async function refreshPinnedMessageBar(chatId) {
+    const bar = document.getElementById('tsb-pinned-bar');
+    if (!bar) return;
+    if (!chatId) { bar.classList.remove('visible'); return; }
+    let pin = null;
+    try {
+      const r = await _origFetch(`/api/channel-browser/pinned?chat_id=${encodeURIComponent(chatId)}`);
+      if (r.ok) {
+        const d = await r.json();
+        if (d && d.has_pinned) pin = d;
+      }
+    } catch (_) {}
+    if (!pin && typeof tgMasterItems !== 'undefined' && Array.isArray(tgMasterItems)) {
+      const localPin = tgMasterItems.find(m => m && m.is_pinned);
+      if (localPin) {
+        pin = { has_pinned: true, message_id: localPin.message_id, chat_id: localPin.chat_id, text: localPin.text || localPin.file_name || ('Pinned #' + localPin.message_id) };
+      }
+    }
+    if (pin && pin.has_pinned) {
+      bar.dataset.pinMsgId = String(pin.message_id || '');
+      const txtEl = bar.querySelector('.tsb-pin-text');
+      if (txtEl) txtEl.textContent = pin.text || ('Message #' + pin.message_id);
+      bar.classList.add('visible');
+    } else {
+      bar.classList.remove('visible');
+    }
+  }
+  window.__tsbRefreshPinnedBar = refreshPinnedMessageBar;
+
   function syncBox8ChatsList() {
     const sel = document.getElementById('channel-select');
     const host = document.getElementById('tsb-box8-chats');
     const scopeSel = document.getElementById('tsb-box7-scope');
     if (!sel || !host) return;
-    const opts = Array.from(sel.options);
-    host.innerHTML = '';
+    const opts = Array.from(sel.options).filter(o => o.value);
+    const activeVal = sel.value;
+
     if (scopeSel) {
       const prev = scopeSel.value || 'current';
       scopeSel.innerHTML = '<option value="current">Filter: Current Chat</option><option value="all">Filter: All Chats</option>';
@@ -6731,25 +7114,49 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       });
       scopeSel.value = Array.from(scopeSel.options).some(o => o.value === prev) ? prev : 'current';
     }
-    const colors = ['#2563eb', '#7c3aed', '#0d9488', '#d97706', '#db2777', '#4f46e5'];
-    opts.forEach((opt, i) => {
-      const title = opt.textContent.trim() || opt.value;
-      const initials = title.split(/\s+/).map(w => w[0] || '').join('').slice(0, 2).toUpperCase() || 'CH';
+
+    host.innerHTML = '';
+    const palette = ['#2563eb', '#7c3aed', '#0d9488', '#d97706', '#db2777', '#4f46e5'];
+    opts.forEach((opt, idx) => {
+      const cid = opt.value;
+      const meta = window.__tsbChannelsMeta[String(cid)] || {};
+      const title = opt.textContent.trim();
+      const initials = title.split(/\s+/).map(w => w[0] || '').join('').slice(0, 2).toUpperCase() || '#';
+      const typeIco = meta.broadcast ? '📢' : (meta.megagroup || meta.chat_type === 'group' ? '👥' : '');
+      const dateStr = fmtDialogDate(meta.last_message_date);
+      const ticksHtml = meta.last_message_outgoing ? `<span class="tsb-dlg-ticks">${meta.last_message_read ? '✓✓' : '✓'}</span>` : '';
+      const preview = meta.last_message_preview || (meta.broadcast ? 'Channel' : (meta.megagroup ? 'Group' : 'Chat'));
+      const unread = Number(meta.unread_count || 0);
+      const photoUrl = `/api/channel-browser/chat-photo/${encodeURIComponent(cid)}`;
+
       const row = document.createElement('div');
-      row.className = 'tsb-dlg-row' + (opt.value === sel.value ? ' active' : '');
-      row.dataset.val = opt.value;
+      row.className = 'tsb-dlg-row' + (cid === activeVal ? ' active' : '');
+      row.dataset.chatId = cid;
       row.innerHTML = `
-        <div class="tsb-dlg-av" style="background:${opt.value === sel.value ? 'rgba(255,255,255,0.22)' : colors[i % colors.length]}">${escHtml(initials)}</div>
-        <div class="tsb-dlg-info">
-          <div class="tsb-dlg-title">${escHtml(title)}</div>
-          <div class="tsb-dlg-sub">Channel / Group</div>
+        <div class="tsb-dlg-av" style="background:${palette[idx % palette.length]}">
+          <span>${escHtml(initials)}</span>
+          ${meta.has_photo !== false ? `<img src="${photoUrl}" alt="" loading="lazy" onerror="this.remove()" style="position:absolute;inset:0;">` : ''}
+        </div>
+        <div class="tsb-dlg-meta">
+          <div class="tsb-dlg-top">
+            <div class="tsb-dlg-title-wrap">
+              ${typeIco ? `<span class="tsb-dlg-type-ico">${typeIco}</span>` : ''}
+              <div class="tsb-dlg-title">${escHtml(title)}</div>
+            </div>
+            ${dateStr ? `<div class="tsb-dlg-date">${ticksHtml}${escHtml(dateStr)}</div>` : ''}
+          </div>
+          <div class="tsb-dlg-bot">
+            <div class="tsb-dlg-preview">${escHtml(preview)}</div>
+            ${unread > 0 ? `<span class="tsb-dlg-unread">${unread}</span>` : (meta.is_pinned ? '<span class="tsb-dlg-pin">📌</span>' : '')}
+          </div>
         </div>
       `;
       row.addEventListener('click', () => {
-        sel.value = opt.value;
+        sel.value = cid;
         sel.dispatchEvent(new Event('change', { bubbles: true }));
         syncBox8ChatsList();
         syncBox3And5Header();
+        refreshPinnedMessageBar(cid);
       });
       host.appendChild(row);
     });
@@ -6757,8 +7164,23 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
 
   function syncBox3And5Header() {
     const tEl = document.getElementById('tsb-box3-title');
+    const subEl = document.getElementById('tsb-box3-sub');
     const sEl = document.getElementById('tsb-box5-status');
+    const sel = document.getElementById('channel-select');
+    const cid = sel ? sel.value : '';
+    const meta = (cid && window.__tsbChannelsMeta[String(cid)]) || {};
     if (tEl) tEl.textContent = getActiveChannelTitle() || 'Select a Channel';
+    if (subEl) {
+      const cnt = Number(meta.member_count || 0);
+      if (cnt > 0) {
+        subEl.textContent = meta.broadcast ? `${cnt} subscriber${cnt === 1 ? '' : 's'}` : `${cnt} member${cnt === 1 ? '' : 's'}`;
+        subEl.style.display = 'block';
+      } else {
+        subEl.style.display = 'none';
+      }
+    }
+    const discBtn = document.getElementById('tsb-hdr-disc-btn');
+    if (discBtn) discBtn.style.display = meta.linked_chat_id ? 'inline-flex' : 'none';
     const legacyStatus = document.getElementById('channel-status-line') || document.getElementById('channel-status') || document.querySelector('.channel-count-line');
     if (sEl) {
       const txt = legacyStatus ? legacyStatus.textContent.trim() : '';
@@ -6906,11 +7328,28 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       <section id="tsb-tg-right-pane">
         <div id="tsb-tg-chat-hdr">
           <div class="tsb-hdr-left">
-            <div id="tsb-box3-title">TeleStream Bot</div>
+            <div class="tsb-box3-stack">
+              <div id="tsb-box3-title">TeleStream Bot</div>
+              <div id="tsb-box3-sub" style="display:none;"></div>
+            </div>
             <div id="tsb-box5-status"></div>
           </div>
-          <div class="tsb-hdr-right" id="tsb-tg-hdr-right"></div>
+          <div class="tsb-hdr-right" id="tsb-tg-hdr-right">
+            <button type="button" class="tsb-hdr-ico-btn" id="tsb-hdr-search-btn" title="Search in chat">🔍</button>
+            <button type="button" class="tsb-hdr-ico-btn" id="tsb-hdr-disc-btn" title="Open linked discussion group" style="display:none;">💬</button>
+            <button type="button" class="tsb-hdr-ico-btn" id="tsb-hdr-more-btn" title="Refresh chat">⟳</button>
+          </div>
         </div>
+        <div id="tsb-pinned-bar" title="Click to jump to pinned message">
+          <div class="tsb-pin-left">
+            <div style="min-width:0;flex:1;">
+              <div class="tsb-pin-label">Pinned message</div>
+              <div class="tsb-pin-text"></div>
+            </div>
+          </div>
+          <button type="button" id="tsb-pin-close" title="Dismiss pinned bar">✕</button>
+        </div>
+        <button type="button" id="tsb-scroll-bottom-btn" title="Scroll to bottom">↓</button>
       </section>
     `;
 
@@ -7003,9 +7442,99 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       new MutationObserver(syncBox3And5Header).observe(legacyStatus, { childList: true, characterData: true, subtree: true });
     }
 
+    shell.querySelector('#tsb-hdr-search-btn')?.addEventListener('click', () => {
+      const inp = document.getElementById('tsb-box7-input');
+      if (inp) { inp.focus(); inp.select(); }
+    });
+    shell.querySelector('#tsb-hdr-disc-btn')?.addEventListener('click', () => {
+      const selEl = document.getElementById('channel-select');
+      const meta = selEl && window.__tsbChannelsMeta[String(selEl.value)];
+      if (meta && meta.linked_chat_id && selEl) {
+        const lid = String(meta.linked_chat_id);
+        if (Array.from(selEl.options).some(o => o.value === lid)) {
+          selEl.value = lid;
+          selEl.dispatchEvent(new Event('change', { bubbles: true }));
+          syncBox8ChatsList();
+          syncBox3And5Header();
+          refreshPinnedMessageBar(lid);
+        }
+      }
+    });
+    shell.querySelector('#tsb-hdr-more-btn')?.addEventListener('click', () => {
+      document.getElementById('channel-refresh-btn')?.click();
+      refreshChannelsMetadata();
+    });
+
+    const pinBar = shell.querySelector('#tsb-pinned-bar');
+    pinBar?.addEventListener('click', (ev) => {
+      if (ev.target.closest('#tsb-pin-close')) return;
+      const mid = pinBar.dataset.pinMsgId;
+      if (!mid) return;
+      const row = document.querySelector(`#channel-items .tg-msg-row[data-message-id="${mid}"]`);
+      if (row) {
+        row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        row.classList.add('tsb-jump-flash');
+        setTimeout(() => row.classList.remove('tsb-jump-flash'), 1800);
+      }
+    });
+    shell.querySelector('#tsb-pin-close')?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      pinBar?.classList.remove('visible');
+    });
+
+    const sbBtn = shell.querySelector('#tsb-scroll-bottom-btn');
+    feed.addEventListener('scroll', () => {
+      const dist = feed.scrollHeight - feed.scrollTop - feed.clientHeight;
+      const up = dist > 180;
+      feed.dataset.tsbUserScrolledUp = up ? '1' : '';
+      if (sbBtn) sbBtn.classList.toggle('visible', up);
+    });
+    sbBtn?.addEventListener('click', () => {
+      feed.dataset.tsbUserScrolledUp = '';
+      feed.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' });
+    });
+
+    if (composer && !composer.querySelector('#tsb-silent-toggle')) {
+      const sendBtn = composer.querySelector('button[type="submit"], #channel-send-btn, .send-btn');
+      const bellBtn = document.createElement('button');
+      bellBtn.type = 'button';
+      bellBtn.id = 'tsb-silent-toggle';
+      bellBtn.className = 'tsb-comp-ico-btn';
+      bellBtn.title = 'Toggle Silent Broadcast';
+      bellBtn.textContent = '🔔';
+      bellBtn.addEventListener('click', () => {
+        const on = bellBtn.classList.toggle('silent-on');
+        bellBtn.textContent = on ? '🔕' : '🔔';
+        window.__tsbSilentBroadcast = on;
+      });
+      const emoBtn = document.createElement('button');
+      emoBtn.type = 'button';
+      emoBtn.id = 'tsb-comp-emoji-btn';
+      emoBtn.className = 'tsb-comp-ico-btn';
+      emoBtn.title = 'Insert emoji';
+      emoBtn.textContent = '☺';
+      emoBtn.addEventListener('click', () => {
+        const ed = composer.querySelector('[contenteditable="true"], textarea, input[type="text"]');
+        if (ed) {
+          if (ed.isContentEditable) ed.textContent += '🔥';
+          else ed.value += '🔥';
+          ed.focus();
+        }
+      });
+      if (sendBtn && sendBtn.parentElement) {
+        sendBtn.parentElement.insertBefore(bellBtn, sendBtn);
+        sendBtn.parentElement.insertBefore(emoBtn, sendBtn);
+      } else {
+        composer.appendChild(bellBtn);
+        composer.appendChild(emoBtn);
+      }
+    }
+
     syncBox8ChatsList();
     syncBox3And5Header();
     renderSpecialMessagesList();
+    refreshChannelsMetadata();
+    if (sel && sel.value) refreshPinnedMessageBar(sel.value);
   }
 
   // Mount on boot, default landing page = Items List (Telegram 2-column workspace), and keep ☰ topbar synced on ALL pages

@@ -1913,6 +1913,39 @@ private:
             return;
         }
 
+        if (req.path.rfind("/api/channel-browser/chat-photo/", 0) == 0) {
+            auto parts = split_path(req.path);
+            if (parts.size() >= 4) {
+                try {
+                    int64_t ch_id = std::stoll(parts[3]);
+                    std::string bytes, mime, perr;
+                    if (td_.userbot_download_chat_photo(ch_id, bytes, mime, perr)) {
+                        send_response(fd, 200, "OK", mime, bytes.data(), bytes.size(),
+                                      {{"Cache-Control", "public, max-age=3600"}}, head_only);
+                        close_socket(fd);
+                        return;
+                    }
+                } catch (...) {}
+            }
+            send_json(fd, 404, {{"error", "chat photo not available"}});
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/channel-browser/pinned" && req.method == "GET") {
+            int64_t chat_id = 0;
+            try { chat_id = std::stoll(req.query.count("chat_id") ? req.query["chat_id"] : "0"); } catch (...) {}
+            json pin = {{"has_pinned", false}};
+            std::string perr;
+            if (chat_id != 0 && td_.userbot_get_pinned_message(chat_id, pin, perr)) {
+                send_json(fd, 200, pin);
+            } else {
+                send_json(fd, 200, {{"has_pinned", false}});
+            }
+            close_socket(fd);
+            return;
+        }
+
         if (req.path.rfind("/api/channel-browser/thumbnail/", 0) == 0) {
             auto parts = split_path(req.path);
             if (parts.size() >= 5) {
