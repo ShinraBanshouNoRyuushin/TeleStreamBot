@@ -1,6 +1,7 @@
 #pragma once
 #include "config.hpp"
 #include "console_hub.hpp"
+#include "adapter_proxy.hpp"
 #include "crypto_utils.hpp"
 #include "crypto_utils.hpp"
 #include "../third_party/json.hpp"
@@ -943,6 +944,17 @@ public:
         userbot_auth_state_ = "connecting";
         userbot_auth_error_.clear();
         lib_.send(userbot_client_id_, json{{"@type", "getOption"}, {"name", "version"}}.dump());
+        if (download_proxy_.is_running() && download_proxy_.port() > 0) {
+            lib_.send(userbot_client_id_, json{
+                {"@type", "addProxy"},
+                {"server", "127.0.0.1"},
+                {"port", static_cast<int>(download_proxy_.port())},
+                {"enable", true},
+                {"type", {{"@type", "proxyTypeSocks5"}, {"username", ""}, {"password", ""}}}
+            }.dump());
+            hub_.log("INFO", "Bound new TDLib userbot client #" + std::to_string(userbot_client_id_) +
+                             " to local adapter SOCKS5 proxy 127.0.0.1:" + std::to_string(download_proxy_.port()));
+        }
         hub_.log("INFO", "Started TDLib userbot auth session (tdlib_db/userbot)");
         return true;
     }
@@ -1105,7 +1117,7 @@ public:
         bool ready = (browser_client_id() >= 0) && cfg_.userbot_enabled;
         std::string reason;
         if (!cfg_.userbot_enabled) {
-            reason = "Channel Browser disabled (set USERBOT_ENABLED=true in telestreambot.env)";
+            reason = "Items List disabled (set USERBOT_ENABLED=true in telestreambot.env)";
         } else if (browser_client_id() < 0) {
             reason = "TDLib client not yet connected (configure API_ID, API_HASH, BOT_TOKEN)";
         }
@@ -1129,7 +1141,7 @@ public:
             {"setup_guide", "README_CPP.md"},
             {"mutations_enabled", cfg_.userbot_mutate},
             {"allowed_chats", allowed},
-            {"terms_notice", "Use MTProto/TDLib Channel Browser only on accounts/chats you control, avoid spam/automation abuse, and keep USERBOT_ENABLE_MUTATIONS disabled unless required."}
+            {"terms_notice", "Use MTProto/TDLib Items List only on accounts/chats you control, avoid spam/automation abuse, and keep USERBOT_ENABLE_MUTATIONS disabled unless required."}
         };
     }
 
@@ -1217,6 +1229,21 @@ public:
                 {"broadcast", is_broadcast},
                 {"megagroup", is_megagroup}
             });
+        }
+        // Apply persisted user drag-priority order directly on the backend so #1 priority loads first!
+        {
+            auto order = cfg_.get_runtime().channel_order;
+            if (!order.empty() && out_channels.size() > 1) {
+                std::stable_sort(out_channels.begin(), out_channels.end(), [&](const json& a, const json& b) {
+                    auto sa = std::to_string(a.value("chat_id", int64_t{0}));
+                    auto sb = std::to_string(b.value("chat_id", int64_t{0}));
+                    auto ia = std::find(order.begin(), order.end(), sa);
+                    auto ib = std::find(order.begin(), order.end(), sb);
+                    size_t ra = (ia == order.end()) ? 99999 : static_cast<size_t>(ia - order.begin());
+                    size_t rb = (ib == order.end()) ? 99999 : static_cast<size_t>(ib - order.begin());
+                    return ra < rb;
+                });
+            }
         }
         return true;
     }
@@ -1597,6 +1624,82 @@ public:
     // =========================================================================
     // C++23 FIFO Upload Queue Manager (Live Progress + Cancel + TDLib Upload)
     // =========================================================================
+    json adapter_proxy_status_json() const {
+        auto bi = download_proxy_.bound_interface();
+        return json{
+            {"active", download_proxy_.is_running()},
+            {"port", download_proxy_.port()},
+            {"adapter_id", bi.id},
+            {"adapter_name", bi.name},
+            {"adapter_ipv4", bi.ipv4},
+            {"routed_connections", download_proxy_.routed_connections()}
+        };
+    }
+
+    void apply_network_adapter_routing() {
+        auto rs = cfg_.get_runtime();
+        auto scanned = apply_priority_order(scan_network_interfaces(), rs.net_iface_priority);
+
+        // Determine target adapter for Downloads/Streams (explicit download_interface -> general_interface -> none if all auto)
+        std::string target_pref = rs.net_iface_download;
+        if (target_pref.empty() || target_pref == "auto") target_pref = rs.net_iface_general;
+
+        const NetworkInterfaceInfo* chosen = nullptr;
+        if (!target_pref.empty() && target_pref != "auto") {
+            for (const auto& iface : scanned) {
+                if (iface.id == target_pref || iface.name == target_pref) {
+                    chosen = &iface;
+                    break;
+                }
+            }
+        }
+
+        // Collect all active TDLib client IDs (userbot + all bot workers)
+        std::vector<int> cids;
+        {
+            std::lock_guard<std::mutex> lk(userbot_mu_);
+            if (userbot_client_id_ >= 0) cids.push_back(userbot_client_id_);
+        }
+        {
+            std::lock_guard<std::mutex> lk(clients_mu_);
+            for (const auto& kv : clients_by_td_id_) {
+                if (kv.first >= 0 && std::find(cids.begin(), cids.end(), kv.first) == cids.end()) {
+                    cids.push_back(kv.first);
+                }
+            }
+        }
+
+        if (!chosen || chosen->ipv4.empty()) {
+            download_proxy_.stop();
+            for (int cid : cids) {
+                if (lib_.is_loaded()) lib_.send(cid, json{{"@type", "disableProxy"}}.dump());
+            }
+            hub_.log("INFO", "Network routing set to OS default (auto); local adapter SOCKS5 proxy disabled.");
+            return;
+        }
+
+        auto log_fn = [this](const std::string& lv, const std::string& m) { hub_.log(lv, m); };
+        if (!download_proxy_.start(*chosen, log_fn)) {
+            hub_.log("ERROR", "Failed to start local adapter-bound SOCKS5 proxy for '" + chosen->name + "' (" + chosen->ipv4 + ")");
+            return;
+        }
+        uint16_t pport = download_proxy_.port();
+        for (int cid : cids) {
+            if (!lib_.is_loaded()) continue;
+            // Clear existing proxies & bind TDLib directly to our adapter-bound local SOCKS5 relay!
+            auto res = send_sync(cid, {
+                {"@type", "addProxy"},
+                {"server", "127.0.0.1"},
+                {"port", static_cast<int>(pport)},
+                {"enable", true},
+                {"type", {{"@type", "proxyTypeSocks5"}}}
+            }, 6000);
+            hub_.io_trace("CONFIG", "tdlib_proxy", chosen->name + " (" + chosen->ipv4 + ")", 0,
+                          {{"client_id", cid}, {"proxy_port", pport}, {"td_result", res ? res->value("@type", "") : "timeout"}});
+        }
+        hub_.log("INFO", "TDLib traffic actively routed through adapter '" + chosen->name + "' (" + chosen->ipv4 + ") via local SOCKS5 proxy 127.0.0.1:" + std::to_string(pport));
+    }
+
     bool enqueue_upload(int64_t chat_id, const std::string& file_name, const std::string& local_path,
                         const std::string& caption, const std::string& send_mode, int64_t total_bytes,
                         json& out_job, std::string& err) {
@@ -2001,6 +2104,17 @@ private:
 
         // Trigger TDLib initialization by sending getOption
         lib_.send(w->td_client_id, json{{"@type", "getOption"}, {"name", "version"}}.dump());
+        if (download_proxy_.is_running() && download_proxy_.port() > 0) {
+            lib_.send(w->td_client_id, json{
+                {"@type", "addProxy"},
+                {"server", "127.0.0.1"},
+                {"port", static_cast<int>(download_proxy_.port())},
+                {"enable", true},
+                {"type", {{"@type", "proxyTypeSocks5"}, {"username", ""}, {"password", ""}}}
+            }.dump());
+            hub_.log("INFO", "Bound new TDLib worker client #" + std::to_string(w->td_client_id) +
+                             " to local adapter SOCKS5 proxy 127.0.0.1:" + std::to_string(download_proxy_.port()));
+        }
 
         // Wait up to 30s for authorizationStateReady
         auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
@@ -2363,6 +2477,7 @@ private:
     std::vector<UploadJob> upload_jobs_;
     uint64_t upload_seq_ = 0;
     std::atomic<bool> upload_worker_running_{false};
+    LocalAdapterSocks5Proxy download_proxy_;
 };
 
 } // namespace tsb

@@ -567,6 +567,79 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
       font-size: 12px; color: #34d399; font-weight: 600; margin-left: 8px;
     }
 
+
+    /* v4.9.0 Zero White Background on Search Input / Wrapper / Autofill */
+    #channel-search, .search-input, .search-tags-wrapper, .channel-search-box {
+      background: #0d2b57 !important;
+      color: #eef4ff !important;
+    }
+    #channel-search, .search-input {
+      background: transparent !important;
+      color: #eef4ff !important;
+      caret-color: #f43f72 !important;
+      border: none !important;
+      outline: none !important;
+      box-shadow: none !important;
+    }
+    #channel-search:-webkit-autofill,
+    #channel-search:-webkit-autofill:hover,
+    #channel-search:-webkit-autofill:focus,
+    .search-input:-webkit-autofill {
+      -webkit-box-shadow: 0 0 0 1000px #0d2b57 inset !important;
+      -webkit-text-fill-color: #eef4ff !important;
+      caret-color: #f43f72 !important;
+      transition: background-color 99999s ease-in-out 0s !important;
+    }
+    /* Hide app.js premature live-typing tags; v4.9.0 renders committed tags ONLY after Search submit */
+    #channel-search-tags, .channel-search-tags, .search-tags-wrapper .search-tags { display: none !important; }
+    #tsb-committed-tags { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-right: 6px; }
+    #tsb-committed-tags {
+      display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;
+      margin-right: 6px;
+    }
+    .tsb-ctag {
+      display: inline-flex; align-items: center; gap: 6px;
+      background: linear-gradient(135deg, #f43f72, #e11d48); color: #fff;
+      border-radius: 999px; padding: 3px 8px 3px 11px; font-size: 12px; font-weight: 600;
+      white-space: nowrap;
+    }
+    .tsb-ctag-x {
+      width: 17px; height: 17px; border-radius: 50%; border: none; padding: 0;
+      background: rgba(255,255,255,0.22); color: #fff; cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center;
+      transition: background 0.14s, transform 0.14s;
+    }
+    .tsb-ctag-x:hover { background: rgba(255,255,255,0.38); transform: scale(1.08); }
+
+    /* v4.9.0 Livestream Playlist URL Modal Popup */
+    #tsb-live-modal-bg {
+      position: fixed; inset: 0; z-index: 9999; background: rgba(5, 10, 24, 0.72);
+      backdrop-filter: blur(5px); display: none; align-items: center; justify-content: center;
+    }
+    #tsb-live-modal-bg.open { display: flex; }
+    .tsb-live-modal {
+      width: 540px; max-width: 92vw; background: #141c30; color: #eef4ff;
+      border: 1px solid rgba(100, 165, 240, 0.35); border-radius: 14px;
+      box-shadow: 0 22px 60px rgba(0,0,0,0.7); padding: 20px 22px;
+    }
+    .tsb-live-hdr {
+      display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px;
+    }
+    .tsb-live-hdr h3 { margin: 0; font-size: 16px; color: #f8fafc; }
+    .tsb-live-close {
+      width: 28px; height: 28px; border-radius: 50%; border: none;
+      background: rgba(255,255,255,0.1); color: #cbd5e1; cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center;
+    }
+    .tsb-live-close:hover { background: rgba(244,63,114,0.35); color: #fff; }
+    .tsb-live-url-row {
+      display: flex; gap: 8px; align-items: center; margin: 12px 0;
+    }
+    .tsb-live-url-input {
+      flex: 1; background: #0a1730; color: #7dd3fc; border: 1px solid rgba(100,165,240,0.3);
+      border-radius: 8px; padding: 9px 12px; font-family: ui-monospace, Consolas, monospace; font-size: 12.5px;
+    }
+
   `;
   const stEl = document.createElement('style');
   stEl.textContent = CSS;
@@ -707,7 +780,9 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
   // 4. Reactive Data Store, Hot-Reload Search/Filter, Explorer Multi-Selection
   // =========================================================================
   const tgItemCache = new Map();
-  let tgMasterItems = [];   // Unfiltered channel items (restored instantly when search cleared!)
+  let tgMasterItems = [];
+  let tgSearchResults = null;
+  let committedSearchTags = [];   // Unfiltered channel items (restored instantly when search cleared!)
   let tgVisibleItems = [];
 
   const selState = { orderedIds: [], anchorId: 0, focusId: 0 };
@@ -724,14 +799,22 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
           if (Array.isArray(arr)) {
             const isQueryFetch = url.includes('&q=') || url.includes('?q=');
             if (!url.includes('offset_id=')) {
-              if (!isQueryFetch) tgMasterItems = arr.slice();
-              else if (tgMasterItems.length === 0) tgMasterItems = arr.slice();
+              if (isQueryFetch) {
+                tgSearchResults = arr.slice();
+              } else {
+                tgMasterItems = arr.slice();
+                if (!committedSearchTags.length) tgSearchResults = null;
+              }
               selState.orderedIds = [];
               selState.anchorId = 0;
               selState.focusId = 0;
             } else if (!isQueryFetch) {
               const seen = new Set(tgMasterItems.map(x => x.message_id));
               for (const x of arr) if (!seen.has(x.message_id)) tgMasterItems.push(x);
+            } else {
+              if (!tgSearchResults) tgSearchResults = [];
+              const seen = new Set(tgSearchResults.map(x => x.message_id));
+              for (const x of arr) if (!seen.has(x.message_id)) tgSearchResults.push(x);
             }
             for (const x of arr) tgItemCache.set(Number(x.message_id), x);
             setTimeout(() => {
@@ -824,24 +907,16 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
       updateFilterButtonLabel();
       applyLiveFilterSortAndRender(true);
     });
+    // Default to All checked on fresh start unless ui_state overrides
+    if (!window.__tsbFilterExplicitlySet) {
+      allCb.checked = true;
+      Array.from(menu.querySelectorAll('input[type="checkbox"]')).forEach(cb => { cb.checked = true; });
+    }
     updateFilterButtonLabel();
   }
 
   function getSearchTerms() {
-    const qInput = document.getElementById('channel-search');
-    const raw = qInput ? qInput.value.trim() : '';
-    const terms = [];
-    if (raw) {
-      raw.split(';').map(s => s.trim()).filter(Boolean).forEach(s => terms.push(s));
-    }
-    // Also read any active tag chips rendered by app.js
-    document.querySelectorAll('.channel-search-tag, .search-tag, .query-tag').forEach(el => {
-      const clone = el.cloneNode(true);
-      clone.querySelectorAll('button').forEach(b => b.remove());
-      const t = clone.textContent.trim();
-      if (t && !terms.includes(t)) terms.push(t);
-    });
-    return terms;
+    return committedSearchTags.slice();
   }
 
   function isCaseSensitiveActive() {
@@ -851,13 +926,15 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
 
   function applyLiveFilterSortAndRender(force) {
     const feed = document.getElementById('channel-items');
-    if (!feed || !tgMasterItems.length) return;
+    if (!feed) return;
+    const sourceItems = (tgSearchResults !== null && committedSearchTags.length > 0) ? tgSearchResults : tgMasterItems;
+    if (!sourceItems.length && !committedSearchTags.length && !tgMasterItems.length) return;
     const { showMedia, showText, showOther } = getActiveFilterFlags();
     const terms = getSearchTerms();
     const caseSens = isCaseSensitiveActive();
 
     updateFilterButtonLabel();
-    let list = tgMasterItems.filter(it => {
+    let list = sourceItems.filter(it => {
       const bucket = classifyFilterBucket(it);
       if (bucket === 'media' && !showMedia) return false;
       if (bucket === 'text' && !showText) return false;
@@ -1346,29 +1423,12 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
           row.appendChild(rightCol);
         }
 
-        // Wire clickable #hashtags -> IMMEDIATELY creates sleek tag pill (no duplicate raw text) & hot-reloads search!
+        // Wire clickable #hashtags -> commits tag pill & triggers real TDLib + live search!
         row.querySelectorAll('.tg-hashtag').forEach(el => {
           el.addEventListener('click', (ev) => {
             ev.stopPropagation();
             const tag = (el.getAttribute('data-tag') || '').trim();
-            const qInput = document.getElementById('channel-search');
-            if (qInput && tag) {
-              const hasTagHost = !!document.querySelector('.search-tags');
-              if (hasTagHost) {
-                qInput.value = tag + ';';
-                qInput.dispatchEvent(new Event('input', { bubbles: true }));
-                setTimeout(() => {
-                  if (qInput.value.trim().replace(/;+$/, '') === tag && document.querySelector('.search-tag')) {
-                    qInput.value = '';
-                  }
-                  applyLiveFilterSortAndRender(true);
-                }, 20);
-              } else {
-                qInput.value = tag;
-                qInput.dispatchEvent(new Event('input', { bubbles: true }));
-              }
-            }
-            applyLiveFilterSortAndRender(true);
+            if (tag) executeCommittedSearch(tag);
           });
         });
 
@@ -1575,7 +1635,7 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
         </div>
       </div>
       <div class="tsb-uq-list" id="tsb-uq-list">
-        <div class="tsb-uq-empty">No uploads in queue. Drag &amp; drop files into the Channel Browser to start uploading.</div>
+        <div class="tsb-uq-empty">No uploads in queue. Drag &amp; drop files into the Items List to start uploading.</div>
       </div>
     </div>
   `;
@@ -1670,7 +1730,7 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
     if (!listEl) return;
     const jobs = Array.isArray(lastQueueSnap.jobs) ? lastQueueSnap.jobs : [];
     if (!jobs.length) {
-      listEl.innerHTML = '<div class="tsb-uq-empty">No uploads in queue. Drag &amp; drop files into the Channel Browser to start uploading.</div>';
+      listEl.innerHTML = '<div class="tsb-uq-empty">No uploads in queue. Drag &amp; drop files into the Items List to start uploading.</div>';
       return;
     }
     listEl.innerHTML = jobs.map(j => {
@@ -2269,26 +2329,7 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
   // =========================================================================
   // 10. v4.8.0 Proportional Layout Scaling (Preserves 100% Original Layout)
   // =========================================================================
-  function applyProportionalScale() {
-    const DESIGN_W = 1400;
-    const vw = window.innerWidth || DESIGN_W;
-    const vh = window.innerHeight || 860;
-    document.documentElement.style.zoom = '1';
-    if (vw < DESIGN_W) {
-      const z = Math.max(0.50, vw / DESIGN_W);
-      document.body.style.width = DESIGN_W + 'px';
-      document.body.style.minWidth = DESIGN_W + 'px';
-      document.body.style.minHeight = Math.ceil(vh / z) + 'px';
-      document.body.style.zoom = z.toFixed(5);
-    } else {
-      document.body.style.width = '';
-      document.body.style.minWidth = '';
-      document.body.style.minHeight = '';
-      document.body.style.zoom = '1';
-    }
-  }
-  applyProportionalScale();
-  window.addEventListener('resize', applyProportionalScale);
+  /* Window is permanently maximized — no zoom transform needed */
 
   // =========================================================================
   // 11. v4.8.0 Default "All" Filter Always + Full Persistent GUI State Config
@@ -2309,11 +2350,20 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
     }, 180);
   }
 
+  function findFilterCheckboxes() {
+    const cbs = Array.from(document.querySelectorAll('input[type="checkbox"]'));
+    let cbM = null, cbT = null, cbO = null;
+    for (const cb of cbs) {
+      const lbl = (cb.parentElement ? cb.parentElement.textContent : '').trim().toLowerCase();
+      if (lbl === 'media') cbM = cb;
+      else if (lbl === 'text-only') cbT = cb;
+      else if (lbl === 'other') cbO = cb;
+    }
+    return { cbAll: document.getElementById('tsb-filter-all-cb'), cbM, cbT, cbO };
+  }
+
   function applyFilterStateToCheckboxes(st) {
-    const cbAll = document.getElementById('tsb-filter-all-cb');
-    const cbM = document.getElementById('channel-filter-media');
-    const cbT = document.getElementById('channel-filter-text');
-    const cbO = document.getElementById('channel-filter-empty');
+    const { cbAll, cbM, cbT, cbO } = findFilterCheckboxes();
     if (!cbM || !cbT || !cbO) return false;
     const fAll = st.filter_all !== undefined ? !!st.filter_all : true;
     const fM = st.filter_media !== undefined ? !!st.filter_media : true;
@@ -2323,16 +2373,14 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
     cbT.checked = fAll ? true : fT;
     cbO.checked = fAll ? true : fO;
     if (cbAll) cbAll.checked = (cbM.checked && cbT.checked && cbO.checked);
+    window.__tsbFilterExplicitlySet = true;
     updateFilterButtonLabel();
     applyLiveFilterSortAndRender(true);
     return true;
   }
 
   function bindUiStatePersistence() {
-    const cbAll = document.getElementById('tsb-filter-all-cb');
-    const cbM = document.getElementById('channel-filter-media');
-    const cbT = document.getElementById('channel-filter-text');
-    const cbO = document.getElementById('channel-filter-empty');
+    const { cbAll, cbM, cbT, cbO } = findFilterCheckboxes();
     if (cbM && !cbM.dataset.tsbPersistBound) {
       cbM.dataset.tsbPersistBound = '1';
       const saveFilters = () => {
@@ -2374,6 +2422,226 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
   }
   initPersistentUiState();
   setInterval(bindUiStatePersistence, 1000);
+
+
+  // =========================================================================
+  // 12. v4.9.0 Committed Search Tags (ONLY on Search Submit) + Real Server Search
+  // =========================================================================
+  function renderCommittedSearchTags() {
+    const qInput = document.getElementById('channel-search');
+    if (!qInput || !qInput.parentElement) return;
+    qInput.setAttribute('autocomplete', 'off');
+    let host = document.getElementById('tsb-committed-tags');
+    if (!host) {
+      host = document.createElement('div');
+      host.id = 'tsb-committed-tags';
+      qInput.parentElement.insertBefore(host, qInput);
+    }
+    host.innerHTML = '';
+    host.style.display = committedSearchTags.length ? 'inline-flex' : 'none';
+    committedSearchTags.forEach((tag, idx) => {
+      const pill = document.createElement('span');
+      pill.className = 'tsb-ctag';
+      pill.innerHTML = `<span>${escHtml(tag)}</span><button type="button" class="tsb-ctag-x" title="Remove search tag" aria-label="Remove"><svg viewBox="0 0 12 12" width="9" height="9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="2" y1="2" x2="10" y2="10"/><line x1="10" y1="2" x2="2" y2="10"/></svg></button>`;
+      pill.querySelector('.tsb-ctag-x').addEventListener('click', (e) => {
+        e.stopPropagation();
+        committedSearchTags.splice(idx, 1);
+        renderCommittedSearchTags();
+        if (committedSearchTags.length === 0) {
+          tgSearchResults = null;
+          applyLiveFilterSortAndRender(true);
+        } else {
+          runServerSearchForTags();
+        }
+      });
+      host.appendChild(pill);
+    });
+  }
+
+  async function runServerSearchForTags() {
+    const sel = document.getElementById('channel-select');
+    const chatId = sel ? sel.value : '';
+    const query = committedSearchTags.join(' ').trim();
+    if (!query) {
+      tgSearchResults = null;
+      applyLiveFilterSortAndRender(true);
+      return;
+    }
+    // Instant local match preview first, then real TDLib server search!
+    applyLiveFilterSortAndRender(true);
+    if (!chatId) return;
+    try {
+      const url = `/api/channel-browser/items?chat_id=${encodeURIComponent(chatId)}&q=${encodeURIComponent(query)}&limit=71`;
+      const resp = await fetch(url);
+      if (resp.ok) {
+        const arr = await resp.json();
+        if (Array.isArray(arr)) {
+          tgSearchResults = arr;
+          for (const x of arr) tgItemCache.set(Number(x.message_id), x);
+          applyLiveFilterSortAndRender(true);
+        }
+      }
+    } catch (_) {}
+  }
+
+  function executeCommittedSearch(explicitTerm) {
+    const qInput = document.getElementById('channel-search');
+    const raw = explicitTerm !== undefined ? String(explicitTerm) : (qInput ? qInput.value : '');
+    const parts = raw.split(';').map(x => x.trim()).filter(Boolean);
+    for (const t of parts) {
+      if (!committedSearchTags.includes(t)) committedSearchTags.push(t);
+    }
+    if (qInput) qInput.value = '';
+    renderCommittedSearchTags();
+    if (committedSearchTags.length > 0) {
+      runServerSearchForTags();
+    } else {
+      tgSearchResults = null;
+      applyLiveFilterSortAndRender(true);
+    }
+  }
+
+  function bindCommittedSearchControls() {
+    const qInput = document.getElementById('channel-search');
+    if (qInput && !qInput.dataset.tsbV49SearchBound) {
+      qInput.dataset.tsbV49SearchBound = '1';
+      qInput.setAttribute('autocomplete', 'off');
+      // Capture Enter key -> commit tag pill & run server search (never create tag while typing!)
+      qInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          executeCommittedSearch();
+        }
+      }, true);
+    }
+    const searchBtn = Array.from(document.querySelectorAll('button')).find(b => (b.textContent || '').trim() === 'Search');
+    if (searchBtn && !searchBtn.dataset.tsbV49SearchBound) {
+      searchBtn.dataset.tsbV49SearchBound = '1';
+      searchBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        executeCommittedSearch();
+      }, true);
+    }
+  }
+
+  // =========================================================================
+  // 13. v4.9.0 Rename "Channel Browser" -> "Items List" + Load Persisted Channel Order
+  // =========================================================================
+  function renameChannelBrowserToItemsList() {
+    document.querySelectorAll('.nav-item, .nav-item span, h1, h2, h3').forEach(el => {
+      if (el.childNodes.length === 1 && el.childNodes[0].nodeType === 3) {
+        if (el.children.length === 0 && el.textContent && el.textContent.includes('Channel Browser')) {
+          el.textContent = el.textContent.replace(/Channel Browser/g, 'Items List');
+        } else if (false) {
+          el.textContent = 'Items List';
+        }
+      }
+    });
+  }
+
+  async function hydrateBackendChannelOrder() {
+    try {
+      const r = await fetch('/api/config/all-settings');
+      const d = await r.json();
+      const ord = d && d.runtime && Array.isArray(d.runtime.channel_order) ? d.runtime.channel_order : [];
+      if (ord.length) {
+        chanOrder = ord.slice();
+        try { localStorage.setItem('tsb_channel_order', JSON.stringify(chanOrder)); } catch (_) {}
+        const sel = document.getElementById('channel-select');
+        if (sel && sel.options.length > 1) {
+          applySavedChannelOrder(sel);
+          if (sel.options[0] && sel.value !== sel.options[0].value) {
+            sel.value = sel.options[0].value;
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          syncCustomChannelDropdown();
+        }
+      }
+    } catch (_) {}
+  }
+  hydrateBackendChannelOrder();
+
+  // =========================================================================
+  // 14. v4.9.0 "Livestream" Button -> Sleek Playlist URL Modal Popup (No Playback Window)
+  // =========================================================================
+  function ensureLivestreamModal() {
+    if (document.getElementById('tsb-live-modal-bg')) return;
+    const bg = document.createElement('div');
+    bg.id = 'tsb-live-modal-bg';
+    bg.innerHTML = `
+      <div class="tsb-live-modal">
+        <div class="tsb-live-hdr">
+          <h3>Livestream Playlist URL</h3>
+          <button type="button" class="tsb-live-close" id="tsb-live-close" title="Close">✕</button>
+        </div>
+        <div style="font-size:12.5px;color:#93aed4;">Copy this M3U8 playlist URL into VLC, MPV, PotPlayer, or any media player:</div>
+        <div class="tsb-live-url-row">
+          <input type="text" class="tsb-live-url-input" id="tsb-live-url-input" readonly />
+          <button type="button" class="tsb-btn-primary" id="tsb-live-copy-btn">Copy URL</button>
+        </div>
+        <div id="tsb-live-status" style="font-size:12px;color:#34d399;min-height:16px;"></div>
+      </div>
+    `;
+    document.body.appendChild(bg);
+    bg.addEventListener('click', (e) => { if (e.target === bg) bg.classList.remove('open'); });
+    document.getElementById('tsb-live-close').addEventListener('click', () => bg.classList.remove('open'));
+    document.getElementById('tsb-live-copy-btn').addEventListener('click', async () => {
+      const inp = document.getElementById('tsb-live-url-input');
+      const st = document.getElementById('tsb-live-status');
+      if (!inp) return;
+      inp.select();
+      try {
+        await navigator.clipboard.writeText(inp.value);
+        if (st) st.textContent = '✓ Playlist URL copied to clipboard!';
+      } catch (_) {
+        document.execCommand('copy');
+        if (st) st.textContent = '✓ Playlist URL copied!';
+      }
+    });
+  }
+
+  function bindLivestreamUrlPopup() {
+    const btn = document.getElementById('channel-btn-livestream');
+    if (!btn || btn.dataset.tsbV49LiveBound) return;
+    btn.dataset.tsbV49LiveBound = '1';
+    ensureLivestreamModal();
+    btn.addEventListener('click', async (e) => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const sel = document.getElementById('channel-select');
+      const chatId = Number(sel ? sel.value : 0);
+      const ids = selState.orderedIds.length ? selState.orderedIds.slice()
+        : Array.from(document.querySelectorAll('.tg-msg-row.selected')).map(r => Number(r.dataset.messageId)).filter(Boolean);
+      if (!chatId || !ids.length) return;
+      try {
+        const resp = await fetch('/api/channel-browser/playlist', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ chat_id: chatId, message_ids: ids })
+        });
+        const d = await resp.json();
+        const rel = d.playlist_url || d.url || '';
+        const fullUrl = rel.startsWith('http') ? rel : (window.location.origin + rel);
+        const inp = document.getElementById('tsb-live-url-input');
+        const st = document.getElementById('tsb-live-status');
+        if (inp) inp.value = fullUrl;
+        if (st) st.textContent = `${ids.length} item(s) added to playlist in selected order.`;
+        document.getElementById('tsb-live-modal-bg').classList.add('open');
+      } catch (err) {
+        const st = document.getElementById('tsb-live-status');
+        if (st) st.textContent = 'Failed to generate playlist URL.';
+        document.getElementById('tsb-live-modal-bg').classList.add('open');
+      }
+    }, true);
+  }
+
+  setInterval(() => {
+    renameChannelBrowserToItemsList();
+    bindCommittedSearchControls();
+    bindLivestreamUrlPopup();
+  }, 400);
 
 })();
 )TSBTG";

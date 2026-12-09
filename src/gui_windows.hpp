@@ -325,6 +325,24 @@ inline LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         }
         return 0;
 
+    case WM_SYSCOMMAND: {
+        UINT cmd = static_cast<UINT>(wParam & 0xFFF0);
+        if (cmd == SC_MOVE || cmd == SC_SIZE || cmd == SC_MAXIMIZE) {
+            return 0; // Permanently maximized — block un-maximize/move/resize
+        }
+        if (cmd == SC_RESTORE) {
+            // When restoring from minimized taskbar state, restore straight to full work area
+            RECT wa{};
+            if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0)) {
+                ShowWindow(hwnd, SW_SHOWNORMAL);
+                SetWindowPos(hwnd, nullptr, wa.left, wa.top, wa.right - wa.left, wa.bottom - wa.top,
+                             SWP_NOZORDER | SWP_FRAMECHANGED);
+            }
+            return 0;
+        }
+        break;
+    }
+
     case WM_CLOSE:
         save_win32_window_state(hwnd);
         // Hide to system tray instead of closing (exact Go TSB parity)
@@ -467,20 +485,22 @@ inline void run_windows_gui(const AppConfig& cfg, ConsoleHub& hub) {
     wc.lpszClassName = L"TeleStreamBotWindowClass";
     RegisterClassExW(&wc);
 
-    int width = 1280;
-    int height = 820;
-    int screen_w = GetSystemMetrics(SM_CXSCREEN);
-    int screen_h = GetSystemMetrics(SM_CYSCREEN);
-    int x = (screen_w > width) ? (screen_w - width) / 2 : CW_USEDEFAULT;
-    int y = (screen_h > height) ? (screen_h - height) / 2 : CW_USEDEFAULT;
+    RECT wa{};
+    int x = 0, y = 0, width = GetSystemMetrics(SM_CXSCREEN), height = GetSystemMetrics(SM_CYSCREEN);
+    if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0)) {
+        x = wa.left;
+        y = wa.top;
+        width = wa.right - wa.left;
+        height = wa.bottom - wa.top;
+    }
     bool start_maximized = false;
-    load_win32_window_state(x, y, width, height, start_maximized);
+    (void)start_maximized;
 
     HWND hwnd = CreateWindowExW(
         0,
         L"TeleStreamBotWindowClass",
         L"TeleStream Bot",
-        WS_OVERLAPPEDWINDOW,
+        (WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX),
         x, y, width, height,
         nullptr, nullptr, hInst, nullptr);
     g_gui.hwnd = hwnd;

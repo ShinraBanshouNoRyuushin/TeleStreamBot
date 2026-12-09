@@ -1326,7 +1326,8 @@ private:
                     {"upload", up_if ? up_if->to_json() : json(nullptr)},
                     {"download", dl_if ? dl_if->to_json() : json(nullptr)},
                     {"general", gn_if ? gn_if->to_json() : json(nullptr)}
-                }}
+                }},
+                {"proxy", td_.adapter_proxy_status_json()}
             });
             close_socket(fd);
             return;
@@ -1355,9 +1356,10 @@ private:
                     close_socket(fd);
                     return;
                 }
+                td_.apply_network_adapter_routing();
                 hub_.log("INFO", "Updated network interface routing: Upload=" + saved.net_iface_upload +
                                  ", Download=" + saved.net_iface_download + ", General=" + saved.net_iface_general);
-                send_json(fd, 200, {{"ok", true}, {"settings", saved.to_json()}});
+                send_json(fd, 200, {{"ok", true}, {"settings", saved.to_json()}, {"proxy", td_.adapter_proxy_status_json()}});
             } catch (const std::exception& e) {
                 send_json(fd, 400, {{"error", e.what()}});
             }
