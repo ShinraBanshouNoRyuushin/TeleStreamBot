@@ -16,7 +16,7 @@ namespace tsb {
 
 using json = nlohmann::json;
 
-inline constexpr const char* kVersionString = "4.30.0-cpp23-tdlib";
+inline constexpr const char* kVersionString = "4.31.0-cpp23-tdlib";
 inline constexpr const char* kRuntimeSettingsFile = "telestreambot.settings.json";
 
 inline std::string trim_copy(std::string s) {

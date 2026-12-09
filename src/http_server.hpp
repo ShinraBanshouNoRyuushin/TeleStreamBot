@@ -826,8 +826,19 @@ private:
             return;
         }
 
+        auto http_req_t0 = std::chrono::steady_clock::now();
         hub_.io_trace("IN", "http_req", req.method + " " + req.path, static_cast<int64_t>(req.body.size()),
                       {{"method", req.method}, {"path", req.path}, {"query_count", req.query.size()}});
+        struct HttpTraceExitGuard {
+            ConsoleHub& hub;
+            std::string method, path;
+            std::chrono::steady_clock::time_point t0;
+            ~HttpTraceExitGuard() {
+                auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+                hub.io_trace("OUT", "http_res", method + " " + path, 0,
+                             {{"method", method}, {"path", path}, {"duration_ms", ms}});
+            }
+        } http_trace_exit_guard{hub_, req.method, req.path, http_req_t0};
 
         if (req.path == "/api/config/ui-state" && req.method == "GET") {
             auto rs = cfg_.get_runtime();

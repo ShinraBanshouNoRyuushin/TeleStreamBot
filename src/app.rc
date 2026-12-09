@@ -6,8 +6,8 @@
 APP ICON "../winres/app_icon.ico"
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION     4,30,0,0
-PRODUCTVERSION  4,30,0,0
+FILEVERSION     4,31,0,0
+PRODUCTVERSION  4,31,0,0
 FILEFLAGSMASK   0x3fL
 FILEFLAGS       0x0L
 FILEOS          VOS__WINDOWS32
@@ -20,11 +20,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "TeleStream Bot"
             VALUE "FileDescription",  "TeleStream Bot (C++23 + TDLib)"
-            VALUE "FileVersion",      "4.30.0.0"
+            VALUE "FileVersion",      "4.31.0.0"
             VALUE "InternalName",     "tsb-cpp-"
             VALUE "OriginalFilename", "tsb-cpp-.exe"
             VALUE "ProductName",      "TeleStream Bot"
-            VALUE "ProductVersion",   "4.30.0-cpp23-tdlib"
+            VALUE "ProductVersion",   "4.31.0-cpp23-tdlib"
         END
     END
     BLOCK "VarFileInfo"

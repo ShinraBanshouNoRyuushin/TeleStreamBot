@@ -3336,13 +3336,53 @@ public:
                 active_proxy_id_per_client_.erase(cid);
             }
             const bool is_userbot = (cid == ub_cid);
-            // Bot streaming workers default to Download proxy; Userbot defaults to General (or Download if General auto)
+            // v4.31.0 Point 6 Fix: Deduplicate TDLib proxy_id by bound IPv4 so roles sharing the same adapter
+            // (e.g. upload & general both on Wi-Fi) share ONE warm proxy_id and NEVER tear down MTProto DC sockets!
+            std::unordered_map<std::string, int> ipv4_to_pid;
+            auto register_or_reuse = [&](LocalAdapterSocks5Proxy& px, const std::string& role, bool enable_now) -> int {
+                if (!px.is_running() || px.port() == 0) return 0;
+                auto bi = px.bound_interface();
+                if (!bi.ipv4.empty()) {
+                    auto it = ipv4_to_pid.find(bi.ipv4);
+                    if (it != ipv4_to_pid.end() && it->second > 0) {
+                        int shared_pid = it->second;
+                        {
+                            std::lock_guard<std::mutex> lk(proxy_status_mu_);
+                            role_proxy_status_[role].proxy_id = shared_pid;
+                            role_proxy_status_[role].td_result = "reusedSharedAdapterProxy";
+                            client_role_proxy_ids_[cid][role] = shared_pid;
+                        }
+                        if (enable_now) {
+                            send_sync(cid, {{"@type", "enableProxy"}, {"proxy_id", shared_pid}}, 4000);
+                            std::lock_guard<std::mutex> lk(proxy_status_mu_);
+                            active_proxy_id_per_client_[cid] = shared_pid;
+                        }
+                        hub_.io_trace("CONFIG", "tdlib_proxy", bi.name + " (" + bi.ipv4 + ")", 0,
+                                      {{"client_id", cid}, {"role", role}, {"proxy_port", px.port()}, {"proxy_id", shared_pid},
+                                       {"enabled", enable_now}, {"td_result", "reusedSharedAdapterProxy"}, {"td_error", ""}});
+                        return shared_pid;
+                    }
+                }
+                int pid = register_proxy_on_client(cid, px, role, enable_now);
+                if (pid > 0 && !bi.ipv4.empty()) ipv4_to_pid[bi.ipv4] = pid;
+                return pid;
+            };
             const bool en_dl = (!is_userbot && download_proxy_.is_running()) || (is_userbot && !general_proxy_.is_running() && download_proxy_.is_running());
             const bool en_gn = (is_userbot && general_proxy_.is_running()) || (!is_userbot && !download_proxy_.is_running() && general_proxy_.is_running());
             const bool en_up = (!en_dl && !en_gn && upload_proxy_.is_running());
-            register_proxy_on_client(cid, upload_proxy_, "upload", en_up);
-            register_proxy_on_client(cid, download_proxy_, "download", en_dl);
-            register_proxy_on_client(cid, general_proxy_, "general", en_gn);
+            if (en_gn) {
+                register_or_reuse(general_proxy_, "general", true);
+                register_or_reuse(upload_proxy_, "upload", false);
+                register_or_reuse(download_proxy_, "download", false);
+            } else if (en_dl) {
+                register_or_reuse(download_proxy_, "download", true);
+                register_or_reuse(general_proxy_, "general", false);
+                register_or_reuse(upload_proxy_, "upload", false);
+            } else {
+                register_or_reuse(upload_proxy_, "upload", en_up);
+                register_or_reuse(download_proxy_, "download", false);
+                register_or_reuse(general_proxy_, "general", false);
+            }
         }
     }
 
@@ -3807,7 +3847,26 @@ public:
             was_done = completed;
         }
         }
-        if (updated) broadcast_upload_sync(was_done);
+        if (updated) {
+            if (was_done || uploaded > 0) {
+                static std::mutex trace_prog_mu;
+                static std::unordered_map<int, int> last_bucket_by_fid;
+                int bucket = was_done ? 100 : (expected > 0 ? static_cast<int>((uploaded * 4) / expected) * 25 : 0);
+                if (uploaded > 0 && bucket == 0) bucket = 1;
+                bool should_trace = false;
+                {
+                    std::lock_guard<std::mutex> tlk(trace_prog_mu);
+                    int prev = last_bucket_by_fid.count(fid) ? last_bucket_by_fid[fid] : -1;
+                    if (bucket > prev) { last_bucket_by_fid[fid] = bucket; should_trace = true; }
+                    if (was_done) last_bucket_by_fid.erase(fid);
+                }
+                if (should_trace) {
+                    hub_.io_trace("UPLOAD", "tdlib_file_progress", lpath.empty() ? std::to_string(fid) : lpath, uploaded,
+                                  {{"td_file_id", fid}, {"expected_bytes", expected}, {"milestone_pct", bucket}, {"completed", was_done}});
+                }
+            }
+            broadcast_upload_sync(was_done);
+        }
     }
 
     void handle_upload_send_result(int64_t old_msg_id, bool ok, const std::string& err_msg) {
@@ -3998,15 +4057,21 @@ public:
             }
             return req;
         };
-        auto res = send_sync(cid, make_send_req(false), 20000);
+        auto t_send0 = std::chrono::steady_clock::now();
+        // v4.31.0 Point 6 Fix: Send native TDLib 1.8.x unwrapped InputFile schema FIRST (zero wasted parse-error round-trip)
+        auto res = send_sync(cid, make_send_req(true), 20000);
         if (res && res->value("@type", "") == "error") {
             std::string em = res->value("message", "");
             if (em.find("InputFile is not specified") != std::string::npos ||
                 em.find("Unexpected type") != std::string::npos ||
                 em.find("Failed to parse") != std::string::npos) {
-                res = send_sync(cid, make_send_req(true), 20000);
+                res = send_sync(cid, make_send_req(false), 20000);
             }
         }
+        auto send_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t_send0).count();
+        hub_.io_trace("UPLOAD", "tdlib_send_rpc", snapshot.file_name, snapshot.total_bytes,
+                      {{"duration_ms", send_ms}, {"td_type", res ? res->value("@type", "") : "timeout"},
+                       {"td_error", (res && res->value("@type", "") == "error") ? res->value("message", "") : ""}});
         if (!res || res->value("@type", "") == "error") {
             schedule_retry_or_fail(res ? res->value("message", "sendMessage failed") : "sendMessage timed out");
             return;
@@ -4144,11 +4209,12 @@ public:
                             std::string ftype = "fileTypeDocument";
                             if (item.send_mode == "media") {
                                 std::string ext = ext_lower_of(item.file_name);
-                                if (ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".webp" || ext == ".bmp")
+                                if (ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "webp" || ext == "bmp")
                                     ftype = "fileTypePhoto";
                                 else
                                     ftype = "fileTypeVideo";
                             }
+                            auto t_pre0 = std::chrono::steady_clock::now();
                             json pre_req = {
                                 {"@type", "preliminaryUploadFile"},
                                 {"file", {{"@type", "inputFileLocal"}, {"path", abs_paths[idx]}}},
@@ -4156,6 +4222,11 @@ public:
                                 {"priority", 32}
                             };
                             auto pre_res = send_sync(cid, pre_req, 15000);
+                            auto pre_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t_pre0).count();
+                            hub_.io_trace("UPLOAD", "tdlib_pre_upload", item.file_name, item.total_bytes,
+                                          {{"worker", w}, {"idx", idx}, {"grp_conc", grp_conc}, {"duration_ms", pre_ms},
+                                           {"td_type", pre_res ? pre_res->value("@type", "") : "timeout"},
+                                           {"td_error", (pre_res && pre_res->value("@type", "") == "error") ? pre_res->value("message", "") : ""}});
                             if (!pre_res || pre_res->value("@type", "") != "file") {
                                 break;
                             }
@@ -4221,15 +4292,21 @@ public:
             return req;
         };
 
-        auto res = send_sync(cid, make_album_req(false), 30000);
+        auto t_alb0 = std::chrono::steady_clock::now();
+        // v4.31.0 Point 6 Fix: Send native TDLib 1.8.x unwrapped InputFile schema FIRST (zero wasted parse-error round-trip)
+        auto res = send_sync(cid, make_album_req(true), 30000);
         if (res && res->value("@type", "") == "error") {
             std::string em = res->value("message", "");
             if (em.find("InputFile is not specified") != std::string::npos ||
                 em.find("Unexpected type") != std::string::npos ||
                 em.find("Failed to parse") != std::string::npos) {
-                res = send_sync(cid, make_album_req(true), 30000);
+                res = send_sync(cid, make_album_req(false), 30000);
             }
         }
+        auto alb_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t_alb0).count();
+        hub_.io_trace("UPLOAD", "tdlib_album_rpc", group_snaps[0].group_id, static_cast<int64_t>(group_snaps.size()),
+                      {{"duration_ms", alb_ms}, {"td_type", res ? res->value("@type", "") : "timeout"},
+                       {"td_error", (res && res->value("@type", "") == "error") ? res->value("message", "") : ""}});
         if (!res || res->value("@type", "") == "error" || !res->contains("messages") || !(*res)["messages"].is_array()) {
             schedule_group_retry_or_fail(all_ids, res ? res->value("message", "sendMessageAlbum failed") : "sendMessageAlbum timed out");
             return;

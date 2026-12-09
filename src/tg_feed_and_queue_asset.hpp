@@ -83,8 +83,9 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       -webkit-user-select: none !important;
     }
     .tg-marquee-box {
-      position: absolute; pointer-events: none; z-index: 40;
-      background: rgba(100, 181, 246, 0.18); border: 1.5px solid #64b5f6; border-radius: 4px;
+      position: absolute; pointer-events: none; z-index: 95;
+      background: rgba(56, 189, 248, 0.22); border: 1.5px solid #38bdf8;
+      box-shadow: 0 0 0 1px rgba(14, 165, 233, 0.35); border-radius: 4px;
     }
 
     /* Sticky Date / Type Group Header */
@@ -2185,104 +2186,125 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     }
   }
 
-  // v4.30.0 Item 5: 100% 1:1 Telegram Desktop Drag-to-Select (tdesktop history_view_list_widget.cpp)
+  // v4.31.0 Point 5: Windows File Explorer + Telegram Desktop Rubber-Band Marquee Drag Selection
   function installMarqueeDrag(feed) {
     if (feed.dataset.tsbMarqueeBound) return;
     feed.dataset.tsbMarqueeBound = '1';
 
-    const START_DRAG_DIST = 6; // QApplication::startDragDistance()
+    // Block native HTML5 image/element ghost-dragging inside feed so mousemove is never hijacked
+    feed.addEventListener('dragstart', (e) => {
+      if (!e.target.closest('input, textarea')) e.preventDefault();
+    });
+
+    const START_DRAG_DIST = 5;
     let active = false;
     let dragging = false;
     let pressClientX = 0, pressClientY = 0;
+    let startContentX = 0, startContentY = 0;
     let lastClientX = 0, lastClientY = 0;
+    let additiveMode = false;
+    let startedOnEmpty = false;
     let pressIdx = -1;
     let pressMsgId = 0;
-    let startedInText = false;
-    let startedTextEl = null;
     let baseSelection = [];
     let baseSelectedSet = new Set();
-    let dragSelectAction = null; // 'selecting' | 'deselecting' | null
-    let dragSelectDirectionUp = false;
+    let dragSelectAction = null; // 'selecting' | 'deselecting'
     let autoScrollRaf = 0;
+    let boxEl = null;
+
+    function ensureBox() {
+      if (!boxEl || !feed.contains(boxEl)) {
+        boxEl = feed.querySelector('.tg-marquee-box');
+        if (!boxEl) {
+          boxEl = document.createElement('div');
+          boxEl.className = 'tg-marquee-box';
+          boxEl.style.display = 'none';
+          feed.appendChild(boxEl);
+        }
+      }
+      return boxEl;
+    }
+
+    function hideBox() {
+      if (boxEl) boxEl.style.display = 'none';
+    }
 
     function getRows() {
       return Array.from(feed.querySelectorAll('.tg-msg-row[data-message-id]'));
     }
 
-    function rowIndexAtClientY(rows, clientY) {
-      if (!rows.length) return -1;
-      for (let i = 0; i < rows.length; i++) {
-        const r = rows[i].getBoundingClientRect();
-        if (clientY >= r.top && clientY <= r.bottom) return i;
-      }
-      // If pointer is in gap between rows or above/below feed, clamp to nearest row
-      const firstR = rows[0].getBoundingClientRect();
-      if (clientY < firstR.top) return 0;
-      const lastR = rows[rows.length - 1].getBoundingClientRect();
-      if (clientY > lastR.bottom) return rows.length - 1;
-      let best = 0, bestDist = Infinity;
-      for (let i = 0; i < rows.length; i++) {
-        const r = rows[i].getBoundingClientRect();
-        const mid = (r.top + r.bottom) * 0.5;
-        const d = Math.abs(clientY - mid);
-        if (d < bestDist) { bestDist = d; best = i; }
-      }
-      return best;
-    }
-
-    function updateTelegramDragSelection(clientY) {
+    function updateMarqueeSelection(clientX, clientY) {
       const rows = getRows();
+      const feedRect = feed.getBoundingClientRect();
+      const curContentX = (clientX - feedRect.left) + feed.scrollLeft;
+      const curContentY = (clientY - feedRect.top) + feed.scrollTop;
+
+      const left = Math.min(startContentX, curContentX);
+      const top = Math.min(startContentY, curContentY);
+      const width = Math.max(2, Math.abs(curContentX - startContentX));
+      const height = Math.max(2, Math.abs(curContentY - startContentY));
+
+      const b = ensureBox();
+      b.style.display = 'block';
+      b.style.left = left + 'px';
+      b.style.top = top + 'px';
+      b.style.width = width + 'px';
+      b.style.height = height + 'px';
+
       if (!rows.length) return;
-      // Re-resolve pressIdx in case DOM updated
-      let pIdx = pressIdx;
-      if (pressMsgId) {
-        const found = rows.findIndex(r => Number(r.dataset.messageId) === pressMsgId);
-        if (found >= 0) pIdx = found;
+
+      const mLeft = Math.min(pressClientX, clientX);
+      const mRight = Math.max(pressClientX, clientX);
+      const mTop = top - feed.scrollTop + feedRect.top;
+      const mBottom = (top + height) - feed.scrollTop + feedRect.top;
+      const draggingUp = curContentY < startContentY;
+
+      const hitIds = [];
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        const r = row.getBoundingClientRect();
+        const yOverlap = (r.bottom >= mTop && r.top <= mBottom);
+        if (!yOverlap) continue;
+        const isGrid = feed.classList.contains('view-large-icons') ||
+                       feed.classList.contains('view-small-icons') ||
+                       feed.classList.contains('view-thumbnails') ||
+                       feed.classList.contains('view-tiles');
+        const xOverlap = !isGrid || (r.right >= mLeft && r.left <= mRight);
+        if (xOverlap) {
+          const mid = Number(row.dataset.messageId || 0);
+          if (mid) hitIds.push(mid);
+        }
       }
-      if (pIdx < 0 || pIdx >= rows.length) return;
+      if (draggingUp) hitIds.reverse();
+      const hitSet = new Set(hitIds);
 
-      const oIdx = rowIndexAtClientY(rows, clientY);
-      if (oIdx < 0) return;
-
-      const selectingUp = (oIdx < pIdx);
-      if (selectingUp !== dragSelectDirectionUp) {
-        dragSelectDirectionUp = selectingUp;
-        dragSelectAction = null;
-      }
-
-      const fromIdx = selectingUp ? oIdx : pIdx;
-      const tillIdx = selectingUp ? pIdx : oIdx;
-
-      // ensureDragSelectAction (1:1 tdesktop L5252): anchor item determines Selecting vs Deselecting
       if (!dragSelectAction) {
-        const anchorRow = rows[pIdx];
-        const anchorId = Number(anchorRow?.dataset.messageId || 0);
-        dragSelectAction = baseSelectedSet.has(anchorId) ? 'deselecting' : 'selecting';
+        if (!startedOnEmpty && additiveMode && pressMsgId && baseSelectedSet.has(pressMsgId)) {
+          dragSelectAction = 'deselecting';
+        } else {
+          dragSelectAction = 'selecting';
+        }
       }
-
-      const dragIds = [];
-      for (let i = fromIdx; i <= tillIdx; i++) {
-        const mid = Number(rows[i].dataset.messageId || 0);
-        if (mid) dragIds.push(mid);
-      }
-      if (selectingUp) dragIds.reverse();
-      const dragSet = new Set(dragIds);
 
       let nextOrdered;
-      if (dragSelectAction === 'selecting') {
-        nextOrdered = baseSelection.slice();
-        const seen = new Set(nextOrdered);
-        for (const id of dragIds) {
-          if (!seen.has(id)) { nextOrdered.push(id); seen.add(id); }
+      if (additiveMode) {
+        if (dragSelectAction === 'selecting') {
+          nextOrdered = baseSelection.slice();
+          const seen = new Set(nextOrdered);
+          for (const id of hitIds) {
+            if (!seen.has(id)) { nextOrdered.push(id); seen.add(id); }
+          }
+        } else {
+          nextOrdered = baseSelection.filter(id => !hitSet.has(id));
         }
       } else {
-        nextOrdered = baseSelection.filter(id => !dragSet.has(id));
+        nextOrdered = hitIds.slice();
       }
 
       selState.orderedIds = nextOrdered;
-      if (dragIds.length) {
-        selState.anchorId = pressMsgId || dragIds[0];
-        selState.focusId = dragIds[dragIds.length - 1];
+      if (hitIds.length) {
+        selState.anchorId = pressMsgId || hitIds[0];
+        selState.focusId = hitIds[hitIds.length - 1];
       }
       syncSelectionUI();
     }
@@ -2293,15 +2315,15 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       const edge = 56;
       let delta = 0;
       if (lastClientY < rect.top + edge) {
-        delta = -Math.max(4, Math.round(((rect.top + edge) - lastClientY) * 0.42));
+        delta = -Math.max(5, Math.round(((rect.top + edge) - lastClientY) * 0.45));
       } else if (lastClientY > rect.bottom - edge) {
-        delta = Math.max(4, Math.round((lastClientY - (rect.bottom - edge)) * 0.42));
+        delta = Math.max(5, Math.round((lastClientY - (rect.bottom - edge)) * 0.45));
       }
       if (delta !== 0) {
         const before = feed.scrollTop;
         feed.scrollTop += delta;
         if (feed.scrollTop !== before) {
-          updateTelegramDragSelection(lastClientY);
+          updateMarqueeSelection(lastClientX, lastClientY);
         }
       }
       autoScrollRaf = requestAnimationFrame(runAutoScroll);
@@ -2314,55 +2336,47 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       const rows = getRows();
       if (!rows.length) return;
 
+      const feedRect = feed.getBoundingClientRect();
       const hitRow = e.target.closest('.tg-msg-row[data-message-id]');
-      pressIdx = hitRow ? rows.indexOf(hitRow) : rowIndexAtClientY(rows, e.clientY);
-      if (pressIdx < 0) return;
-      pressMsgId = Number(rows[pressIdx].dataset.messageId || 0);
+      startedOnEmpty = !hitRow;
+      pressIdx = hitRow ? rows.indexOf(hitRow) : -1;
+      pressMsgId = hitRow ? Number(hitRow.dataset.messageId || 0) : 0;
       pressClientX = e.clientX;
       pressClientY = e.clientY;
+      startContentX = (e.clientX - feedRect.left) + feed.scrollLeft;
+      startContentY = (e.clientY - feedRect.top) + feed.scrollTop;
       lastClientX = e.clientX;
       lastClientY = e.clientY;
-      startedTextEl = e.target.closest('.tg-msg-text, .tg-caption, .tg-file-name');
-      startedInText = !!startedTextEl && selState.orderedIds.length === 0;
+      additiveMode = !!(e.ctrlKey || e.metaKey || e.shiftKey);
       baseSelection = selState.orderedIds.slice();
       baseSelectedSet = new Set(baseSelection);
       dragSelectAction = null;
-      dragSelectDirectionUp = false;
       active = true;
       dragging = false;
+
+      e.preventDefault();
 
       const onMove = (mv) => {
         if (!active) return;
         lastClientX = mv.clientX;
         lastClientY = mv.clientY;
-        const dx = mv.clientX - pressClientX;
-        const dy = mv.clientY - pressClientY;
-        const dist = Math.hypot(dx, dy);
+        const dist = Math.hypot(mv.clientX - pressClientX, mv.clientY - pressClientY);
         if (!dragging) {
           if (dist < START_DRAG_DIST) return;
-          // If started inside text while no items selected, preserve normal horizontal text selection
-          // UNTIL pointer leaves the text element or moves clearly into another message row!
-          if (startedInText && startedTextEl) {
-            const curRowIdx = rowIndexAtClientY(getRows(), mv.clientY);
-            const tr = startedTextEl.getBoundingClientRect();
-            const stillInsideText = (mv.clientX >= tr.left - 8 && mv.clientX <= tr.right + 8 && mv.clientY >= tr.top - 6 && mv.clientY <= tr.bottom + 6);
-            if (curRowIdx === pressIdx && stillInsideText && Math.abs(dx) >= Math.abs(dy)) {
-              return; // Let user highlight text normally
-            }
-          }
           dragging = true;
           document.body.classList.add('tsb-drag-selecting');
           try { window.getSelection()?.removeAllRanges(); } catch (_) {}
           if (!autoScrollRaf) autoScrollRaf = requestAnimationFrame(runAutoScroll);
         }
         mv.preventDefault();
-        updateTelegramDragSelection(mv.clientY);
+        updateMarqueeSelection(mv.clientX, mv.clientY);
       };
 
       const onUp = () => {
         window.removeEventListener('mousemove', onMove);
         window.removeEventListener('mouseup', onUp);
         if (autoScrollRaf) { cancelAnimationFrame(autoScrollRaf); autoScrollRaf = 0; }
+        hideBox();
         document.body.classList.remove('tsb-drag-selecting');
         const wasDragging = dragging;
         active = false;
@@ -2370,7 +2384,19 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         dragSelectAction = null;
         if (wasDragging) {
           feed.dataset.tsbSuppressClick = '1';
-          setTimeout(() => { delete feed.dataset.tsbSuppressClick; }, 80);
+          setTimeout(() => { delete feed.dataset.tsbSuppressClick; }, 100);
+          try {
+            fetch('/api/ui-event', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                timestamp: new Date().toISOString(),
+                eventType: 'marquee_select',
+                page: location.hash || '#channel',
+                payload: { selectedCount: selState.orderedIds.length }
+              })
+            }).catch(() => {});
+          } catch (_) {}
         }
       };
 
@@ -6946,8 +6972,8 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       background: #0b1222; color: #e2e8f0;
     }
     #tsb-tg-left-pane {
-      width: 315px; min-width: 220px; max-width: 60vw; flex-shrink: 0;
-      display: flex; flex-direction: column; height: 100%;
+      width: 315px; min-width: 0; max-width: none; flex-shrink: 0;
+      display: flex; flex-direction: column; height: 100%; overflow: hidden;
       background: #0e1628; border-right: none; position: relative;
     }
     /* v4.30.0 Box 1 & Box 2 Draggable Split Resizers */
@@ -7111,7 +7137,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
 
     /* Box 8 Section C: Specially Selected Messages (Multi-Item Scrollable) */
     #tsb-box8-special-wrap {
-      flex: 0 0 auto; height: 38%; min-height: 90px; max-height: 78%;
+      flex: 0 0 auto; height: 38%; min-height: 0; max-height: none;
       display: flex; flex-direction: column;
       border-top: none; background: #0b1324; overflow: hidden;
     }
@@ -7145,7 +7171,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       color: #e2e8f0; line-height: 1.45; word-break: break-word;
       white-space: pre-wrap; max-height: none; overflow-y: visible;
     }
-    #tsb-box8-special-wrap { max-height: 44% !important; }
+    #tsb-box8-special-wrap { min-height: 0 !important; max-height: none !important; }
     body.tsb-tg-v421 .telegram-composer,
     body.tsb-tg-v421 .tsb-wysiwyg-input,
     body.tsb-tg-v421 #channel-compose-input {
@@ -7227,6 +7253,17 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       background: rgba(17, 28, 52, 0.92) !important;
       border: 1px solid rgba(51, 78, 128, 0.55) !important;
       border-radius: 14px !important;
+      transition: background 0.1s ease, border-color 0.1s ease, box-shadow 0.1s ease;
+    }
+    body.tsb-tg-v421 .tg-msg-row.selected {
+      background: rgba(37, 99, 235, 0.30) !important;
+      border-color: #38bdf8 !important;
+      box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.55) !important;
+    }
+    body.tsb-tg-v421 .tg-msg-row.selected .tg-order-badge {
+      display: inline-flex !important;
+      background: #0284c7 !important;
+      color: #ffffff !important;
     }
     body.tsb-tg-v421 .tg-msg-row.tsb-jump-flash {
       outline: 2px solid var(--tsb-accent, #e11d48) !important;
@@ -7360,6 +7397,19 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       border: 1px solid rgba(56, 86, 140, 0.48) !important;
       border-radius: 14px !important;
       overflow: visible !important;
+    }
+    body.tsb-tg-v421 .tg-msg-row.tg-bubble-card.selected {
+      background: rgba(37, 99, 235, 0.28) !important;
+      border-color: #38bdf8 !important;
+      box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.55) !important;
+    }
+    body.tsb-tg-v421 .tg-msg-row.tg-bubble-card.selected .tg-order-badge {
+      display: inline-flex !important;
+      left: auto !important;
+      right: 10px !important;
+      top: 8px !important;
+      background: #0284c7 !important;
+      color: #ffffff !important;
     }
     body.tsb-tg-v421 .tg-bubble-sender {
       padding: 8px 13px 5px;
@@ -8347,8 +8397,8 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         <div class="tsb-tg-drawer-brand">TeleStream <span>Bot</span></div>
         <button type="button" class="tsb-sfb-icon-btn" id="tsb-tg-drawer-close">✕</button>
       </div>
-      <button type="button" class="tsb-tg-drawer-item" data-nav="channels">💬 Items List (Chats)</button>
       <button type="button" class="tsb-tg-drawer-item" data-nav="dashboard">📊 Dashboard</button>
+      <button type="button" class="tsb-tg-drawer-item" data-nav="channels">💬 Item List</button>
       <button type="button" class="tsb-tg-drawer-item" data-nav="settings">⚙️ Settings</button>
     `;
     document.body.appendChild(bd);
@@ -8476,6 +8526,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
 
     // Move Area 1 (#channel-items) + Reply/Edit bar + Composer into rightPane
     rightPane.appendChild(feed);
+    installMarqueeDrag(feed);
     const ctxBar = document.getElementById('tsb-main-compose-bar');
     if (ctxBar) rightPane.appendChild(ctxBar);
     if (composer) rightPane.appendChild(composer);
@@ -8498,23 +8549,48 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       if (legacyCase) legacyCase.click();
     });
 
-    // v4.30.0 Item 1: Wire Box 1 (Vertical Sidebar Resizer) & Box 2 (Horizontal Special Messages Resizer)
+    // v4.31.0 Point 1: Unlimited Scaling for Box 1 (Vertical Resizer) & Box 2 (Horizontal Resizer)
     (function wirePaneResizers() {
       const leftPane = shell.querySelector('#tsb-tg-left-pane');
       const specWrap = shell.querySelector('#tsb-box8-special-wrap');
       const resV = shell.querySelector('#tsb-resizer-v');
       const resH = shell.querySelector('#tsb-resizer-h');
+      const emitResizeTrace = (axis, px) => {
+        try {
+          fetch('/api/ui-event', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              timestamp: new Date().toISOString(),
+              eventType: 'pane_resize',
+              page: location.hash || '#channel',
+              payload: { axis, px }
+            })
+          }).catch(() => {});
+        } catch (_) {}
+      };
       try {
-        const savedW = Number(localStorage.getItem('tsb_left_pane_w') || 0);
-        if (savedW >= 220 && savedW <= window.innerWidth * 0.6) leftPane.style.width = savedW + 'px';
-        const savedH = Number(localStorage.getItem('tsb_special_pane_h') || 0);
-        if (savedH >= 90 && savedH <= window.innerHeight * 0.78) specWrap.style.height = savedH + 'px';
+        const rawW = localStorage.getItem('tsb_left_pane_w');
+        if (rawW !== null && rawW !== '') {
+          const savedW = Number(rawW);
+          if (Number.isFinite(savedW) && savedW >= 0 && savedW <= Math.max(0, window.innerWidth - 6)) {
+            leftPane.style.width = savedW + 'px';
+          }
+        }
+        const rawH = localStorage.getItem('tsb_special_pane_h');
+        if (rawH !== null && rawH !== '') {
+          const savedH = Number(rawH);
+          if (Number.isFinite(savedH) && savedH >= 0 && savedH <= Math.max(0, window.innerHeight - 6)) {
+            specWrap.style.height = savedH + 'px';
+          }
+        }
       } catch (_) {}
 
       if (resV && leftPane) {
         resV.addEventListener('dblclick', () => {
           leftPane.style.width = '315px';
           try { localStorage.removeItem('tsb_left_pane_w'); } catch (_) {}
+          emitResizeTrace('box1_reset', 315);
         });
         resV.addEventListener('mousedown', (e) => {
           if (e.button !== 0) return;
@@ -8524,8 +8600,8 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           resV.classList.add('dragging');
           document.body.classList.add('tsb-resizing-v');
           const onMove = (mv) => {
-            const maxW = Math.max(260, Math.min(window.innerWidth - 360, Math.round(window.innerWidth * 0.6)));
-            const nextW = Math.max(220, Math.min(maxW, Math.round(startW + (mv.clientX - startX))));
+            const maxW = Math.max(0, window.innerWidth - 6);
+            const nextW = Math.max(0, Math.min(maxW, Math.round(startW + (mv.clientX - startX))));
             leftPane.style.width = nextW + 'px';
           };
           const onUp = () => {
@@ -8533,7 +8609,9 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
             window.removeEventListener('mouseup', onUp);
             resV.classList.remove('dragging');
             document.body.classList.remove('tsb-resizing-v');
-            try { localStorage.setItem('tsb_left_pane_w', String(Math.round(leftPane.getBoundingClientRect().width))); } catch (_) {}
+            const finalW = Math.round(leftPane.getBoundingClientRect().width);
+            try { localStorage.setItem('tsb_left_pane_w', String(finalW)); } catch (_) {}
+            emitResizeTrace('box1_width', finalW);
           };
           window.addEventListener('mousemove', onMove);
           window.addEventListener('mouseup', onUp);
@@ -8544,6 +8622,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         resH.addEventListener('dblclick', () => {
           specWrap.style.height = '38%';
           try { localStorage.removeItem('tsb_special_pane_h'); } catch (_) {}
+          emitResizeTrace('box2_reset', -1);
         });
         resH.addEventListener('mousedown', (e) => {
           if (e.button !== 0) return;
@@ -8554,8 +8633,8 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           resH.classList.add('dragging');
           document.body.classList.add('tsb-resizing-h');
           const onMove = (mv) => {
-            const maxH = Math.max(140, Math.round(totalH * 0.78));
-            const nextH = Math.max(90, Math.min(maxH, Math.round(startH - (mv.clientY - startY))));
+            const maxH = Math.max(0, Math.round(totalH - 6));
+            const nextH = Math.max(0, Math.min(maxH, Math.round(startH - (mv.clientY - startY))));
             specWrap.style.height = nextH + 'px';
           };
           const onUp = () => {
@@ -8563,7 +8642,9 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
             window.removeEventListener('mouseup', onUp);
             resH.classList.remove('dragging');
             document.body.classList.remove('tsb-resizing-h');
-            try { localStorage.setItem('tsb_special_pane_h', String(Math.round(specWrap.getBoundingClientRect().height))); } catch (_) {}
+            const finalH = Math.round(specWrap.getBoundingClientRect().height);
+            try { localStorage.setItem('tsb_special_pane_h', String(finalH)); } catch (_) {}
+            emitResizeTrace('box2_height', finalH);
           };
           window.addEventListener('mousemove', onMove);
           window.addEventListener('mouseup', onUp);
