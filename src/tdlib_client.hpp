@@ -259,6 +259,7 @@ struct UploadJob {
     std::string error;
     int td_file_id = 0;
     int64_t td_message_id = 0;
+    int64_t reply_to_message_id = 0;
     int64_t created_at = 0;
     int retry_count = 0;
     int64_t next_retry_at = 0;
@@ -269,6 +270,7 @@ struct UploadJob {
             {"id", id},
             {"seq", seq},
             {"chat_id", chat_id},
+            {"reply_to_message_id", reply_to_message_id},
             {"file_name", file_name},
             {"caption", caption},
             {"send_mode", send_mode},
@@ -948,19 +950,20 @@ public:
         userbot_auth_state_ = "connecting";
         userbot_auth_error_.clear();
         lib_.send(userbot_client_id_, json{{"@type", "getOption"}, {"name", "version"}}.dump());
-        if (download_proxy_.is_running() && download_proxy_.port() > 0) {
+        uint16_t init_ub_port = general_proxy_.is_running() ? general_proxy_.port() : (download_proxy_.is_running() ? download_proxy_.port() : 0);
+        if (init_ub_port > 0) {
             lib_.send(userbot_client_id_, json{
                 {"@type", "addProxy"},
                 {"proxy", {
                     {"@type", "proxy"},
                     {"server", "127.0.0.1"},
-                    {"port", static_cast<int>(download_proxy_.port())},
+                    {"port", static_cast<int>(init_ub_port)},
                     {"type", {{"@type", "proxyTypeSocks5"}, {"username", ""}, {"password", ""}}}
                 }},
                 {"enable", true}
             }.dump());
             hub_.log("INFO", "Bound new TDLib userbot client #" + std::to_string(userbot_client_id_) +
-                             " to local adapter SOCKS5 proxy 127.0.0.1:" + std::to_string(download_proxy_.port()));
+                             " to local adapter SOCKS5 proxy 127.0.0.1:" + std::to_string(init_ub_port));
         }
         hub_.log("INFO", "Started TDLib userbot auth session (tdlib_db/userbot)");
         return true;
@@ -1539,18 +1542,64 @@ public:
                 {"limit", 50}
             }, 8000);
             if (hist && hist->contains("messages") && (*hist)["messages"].is_array()) {
+                int64_t pos_thread_chat = to_positive_chat_id(thread_chat_id);
                 for (const auto& m : (*hist)["messages"]) {
                     if (!m.is_object()) continue;
                     int64_t mid = m.value("id", int64_t{0}) >> 20;
-                    std::string text;
-                    std::string file_name;
+                    std::string text, caption, file_name, mime_type, media_kind = "text";
+                    int64_t fsize = 0;
+                    int width = 0, height = 0, duration = 0;
+                    bool has_media = false;
                     if (m.contains("content") && m["content"].is_object()) {
                         const auto& c = m["content"];
+                        std::string ctype = c.value("@type", "");
                         if (c.contains("text") && c["text"].is_object()) text = c["text"].value("text", "");
-                        else if (c.contains("caption") && c["caption"].is_object()) text = c["caption"].value("text", "");
-                        if (c.contains("document") && c["document"].is_object()) file_name = c["document"].value("file_name", "");
-                        else if (c.contains("video") && c["video"].is_object()) file_name = c["video"].value("file_name", "");
+                        if (c.contains("caption") && c["caption"].is_object()) caption = c["caption"].value("text", "");
+                        if (ctype == "messageDocument" && c.contains("document") && c["document"].is_object()) {
+                            const auto& d = c["document"];
+                            has_media = true; media_kind = "document";
+                            file_name = d.value("file_name", "");
+                            mime_type = d.value("mime_type", "application/octet-stream");
+                            if (d.contains("document") && d["document"].is_object()) fsize = d["document"].value("size", int64_t{0});
+                        } else if (ctype == "messageVideo" && c.contains("video") && c["video"].is_object()) {
+                            const auto& v = c["video"];
+                            has_media = true; media_kind = "video";
+                            file_name = v.value("file_name", "video.mp4");
+                            mime_type = v.value("mime_type", "video/mp4");
+                            width = v.value("width", 0); height = v.value("height", 0); duration = v.value("duration", 0);
+                            if (v.contains("video") && v["video"].is_object()) fsize = v["video"].value("size", int64_t{0});
+                        } else if (ctype == "messageAudio" && c.contains("audio") && c["audio"].is_object()) {
+                            const auto& a = c["audio"];
+                            has_media = true; media_kind = "audio";
+                            file_name = a.value("file_name", "audio.mp3");
+                            mime_type = a.value("mime_type", "audio/mpeg");
+                            duration = a.value("duration", 0);
+                            if (a.contains("audio") && a["audio"].is_object()) fsize = a["audio"].value("size", int64_t{0});
+                        } else if (ctype == "messageAnimation" && c.contains("animation") && c["animation"].is_object()) {
+                            const auto& a = c["animation"];
+                            has_media = true; media_kind = "animation";
+                            file_name = a.value("file_name", "animation.mp4");
+                            mime_type = a.value("mime_type", "video/mp4");
+                            width = a.value("width", 0); height = a.value("height", 0); duration = a.value("duration", 0);
+                            if (a.contains("animation") && a["animation"].is_object()) fsize = a["animation"].value("size", int64_t{0});
+                        } else if (ctype == "messagePhoto" && c.contains("photo") && c["photo"].is_object()) {
+                            has_media = true; media_kind = "photo";
+                            file_name = "photo_" + std::to_string(mid) + ".jpg";
+                            mime_type = "image/jpeg";
+                            if (c["photo"].contains("sizes") && c["photo"]["sizes"].is_array() && !c["photo"]["sizes"].empty()) {
+                                const auto& sz = c["photo"]["sizes"].back();
+                                width = sz.value("width", 0); height = sz.value("height", 0);
+                                if (sz.contains("photo") && sz["photo"].is_object()) fsize = sz["photo"].value("size", int64_t{0});
+                            }
+                        } else if (ctype == "messageVoiceNote" && c.contains("voice_note") && c["voice_note"].is_object()) {
+                            has_media = true; media_kind = "audio";
+                            file_name = "voice_" + std::to_string(mid) + ".ogg";
+                            mime_type = c["voice_note"].value("mime_type", "audio/ogg");
+                            duration = c["voice_note"].value("duration", 0);
+                            if (c["voice_note"].contains("voice") && c["voice_note"]["voice"].is_object()) fsize = c["voice_note"]["voice"].value("size", int64_t{0});
+                        }
                     }
+                    if (text.empty() && !caption.empty()) text = caption;
                     std::string sender_name = "Member";
                     if (m.contains("sender_id") && m["sender_id"].is_object()) {
                         std::string st = m["sender_id"].value("@type", "");
@@ -1571,12 +1620,29 @@ public:
                             if (ch && ch->value("@type", "") == "chat") sender_name = ch->value("title", "Channel");
                         }
                     }
+                    std::string stream_url = has_media ? ("/api/channel-browser/stream/" + std::to_string(pos_thread_chat) + "/" + std::to_string(mid)) : "";
+                    std::string download_url = has_media ? (stream_url + "?d=true") : "";
+                    std::string thumbnail_url = has_media ? ("/api/channel-browser/thumbnail/" + std::to_string(pos_thread_chat) + "/" + std::to_string(mid)) : "";
                     comments.push_back({
+                        {"chat_id", pos_thread_chat},
+                        {"td_chat_id", thread_chat_id},
                         {"message_id", mid},
                         {"sender_name", sender_name},
                         {"date", m.value("date", 0)},
+                        {"edit_date", m.value("edit_date", 0)},
                         {"text", text},
-                        {"file_name", file_name}
+                        {"caption", caption},
+                        {"file_name", file_name},
+                        {"mime_type", mime_type},
+                        {"media_kind", media_kind},
+                        {"has_media", has_media},
+                        {"size", fsize},
+                        {"width", width},
+                        {"height", height},
+                        {"duration", duration},
+                        {"stream_url", stream_url},
+                        {"download_url", download_url},
+                        {"thumbnail_url", thumbnail_url}
                     });
                 }
             }
@@ -1773,6 +1839,7 @@ public:
                               const std::function<bool(const char*, size_t)>& sink,
                               std::string& err) {
         int cid = browser_client_id();
+        if (cid >= 0 && download_proxy_.is_running()) activate_role_proxy_on_client(cid, "download");
         if (cid < 0) { err = "TDLib client not connected"; return false; }
         auto fi = get_chat_message_file_info(chat_id, message_id, err);
         if (!fi || fi->td_file_id <= 0) return false;
@@ -1839,56 +1906,122 @@ public:
     // =========================================================================
     // C++23 FIFO Upload Queue Manager (Live Progress + Cancel + TDLib Upload)
     // =========================================================================
-    json adapter_proxy_status_json() const {
-        auto bi = download_proxy_.bound_interface();
-        std::string tdr, tde;
-        int pid = 0;
+    json single_proxy_json(const LocalAdapterSocks5Proxy& px, const std::string& role) const {
+        auto bi = px.bound_interface();
+        RoleProxyStatus st;
         {
             std::lock_guard<std::mutex> lk(proxy_status_mu_);
-            tdr = last_proxy_td_result_;
-            tde = last_proxy_td_error_;
-            pid = last_proxy_id_;
+            if (auto it = role_proxy_status_.find(role); it != role_proxy_status_.end()) st = it->second;
         }
         return json{
-            {"active", download_proxy_.is_running()},
-            {"td_result", tdr},
-            {"td_error", tde},
-            {"proxy_id", pid},
-            {"port", download_proxy_.port()},
+            {"role", role},
+            {"active", px.is_running()},
+            {"td_result", st.td_result},
+            {"td_error", st.td_error},
+            {"proxy_id", st.proxy_id},
+            {"port", px.port()},
             {"adapter_id", bi.id},
             {"adapter_name", bi.name},
             {"adapter_ipv4", bi.ipv4},
-            {"routed_connections", download_proxy_.routed_connections()},
-            {"active_connections", download_proxy_.active_connections()},
-            {"bytes_tx", download_proxy_.bytes_tx()},
-            {"bytes_rx", download_proxy_.bytes_rx()},
-            {"recent_targets", download_proxy_.recent_targets()}
+            {"routed_connections", px.routed_connections()},
+            {"active_connections", px.active_connections()},
+            {"bytes_tx", px.bytes_tx()},
+            {"bytes_rx", px.bytes_rx()},
+            {"recent_targets", px.recent_targets()}
         };
+    }
+
+    json adapter_proxies_status_json() const {
+        return json{
+            {"upload", single_proxy_json(upload_proxy_, "upload")},
+            {"download", single_proxy_json(download_proxy_, "download")},
+            {"general", single_proxy_json(general_proxy_, "general")}
+        };
+    }
+
+    json adapter_proxy_status_json() const {
+        if (download_proxy_.is_running()) return single_proxy_json(download_proxy_, "download");
+        if (general_proxy_.is_running()) return single_proxy_json(general_proxy_, "general");
+        if (upload_proxy_.is_running()) return single_proxy_json(upload_proxy_, "upload");
+        return single_proxy_json(download_proxy_, "download");
+    }
+
+    void activate_role_proxy_on_client(int cid, const std::string& role) {
+        if (cid < 0 || !lib_.is_loaded()) return;
+        int target_pid = 0;
+        std::string resolved_role = role;
+        {
+            std::lock_guard<std::mutex> lk(proxy_status_mu_);
+            auto cit = client_role_proxy_ids_.find(cid);
+            if (cit != client_role_proxy_ids_.end()) {
+                if (auto rit = cit->second.find(role); rit != cit->second.end() && rit->second > 0) {
+                    target_pid = rit->second;
+                } else if (role != "general") {
+                    if (auto git = cit->second.find("general"); git != cit->second.end() && git->second > 0) {
+                        target_pid = git->second;
+                        resolved_role = "general";
+                    }
+                } else if (auto dit = cit->second.find("download"); dit != cit->second.end() && dit->second > 0) {
+                    target_pid = dit->second;
+                    resolved_role = "download";
+                }
+            }
+        }
+        if (target_pid > 0) {
+            send_sync(cid, {{"@type", "enableProxy"}, {"proxy_id", target_pid}}, 4000);
+            hub_.io_trace("CONFIG", "tdlib_proxy_switch", resolved_role, 0,
+                          {{"client_id", cid}, {"requested_role", role}, {"resolved_role", resolved_role}, {"proxy_id", target_pid}});
+        }
     }
 
     void apply_network_adapter_routing() {
         auto rs = cfg_.get_runtime();
         auto scanned = apply_priority_order(scan_network_interfaces(), rs.net_iface_priority);
 
-        // Determine target adapter for Downloads/Streams (explicit download_interface -> general_interface -> none if all auto)
-        std::string target_pref = rs.net_iface_download;
-        if (target_pref.empty() || target_pref == "auto") target_pref = rs.net_iface_general;
-
-        const NetworkInterfaceInfo* chosen = nullptr;
-        if (!target_pref.empty() && target_pref != "auto") {
+        auto find_iface = [&](const std::string& pref, const std::string& fallback_pref) -> const NetworkInterfaceInfo* {
+            std::string p = pref;
+            if (p.empty() || p == "auto") p = fallback_pref;
+            if (p.empty() || p == "auto") return nullptr;
             for (const auto& iface : scanned) {
-                if (iface.id == target_pref || iface.name == target_pref) {
-                    chosen = &iface;
-                    break;
-                }
+                if ((iface.id == p || iface.name == p) && !iface.ipv4.empty()) return &iface;
             }
-        }
+            return nullptr;
+        };
+
+        const NetworkInterfaceInfo* up_chosen = find_iface(rs.net_iface_upload, rs.net_iface_general);
+        const NetworkInterfaceInfo* dl_chosen = find_iface(rs.net_iface_download, rs.net_iface_general);
+        const NetworkInterfaceInfo* gn_chosen = find_iface(rs.net_iface_general, rs.net_iface_download);
+
+        auto log_fn = [this](const std::string& lv, const std::string& m) { hub_.log(lv, m); };
+
+        auto start_or_stop = [&](LocalAdapterSocks5Proxy& px, const NetworkInterfaceInfo* chosen, const std::string& role) {
+            if (!chosen || chosen->ipv4.empty()) {
+                px.stop();
+                std::lock_guard<std::mutex> lk(proxy_status_mu_);
+                role_proxy_status_[role] = RoleProxyStatus{};
+                return;
+            }
+            if (!px.start(*chosen, log_fn)) {
+                hub_.log("ERROR", "Failed to start local " + role + " SOCKS5 proxy for '" + chosen->name + "' (" + chosen->ipv4 + ")");
+            } else {
+                hub_.log("INFO", "Role [" + role + "] SOCKS5 relay active on 127.0.0.1:" + std::to_string(px.port()) +
+                                 " -> '" + chosen->name + "' (" + chosen->ipv4 + ")");
+            }
+        };
+
+        start_or_stop(upload_proxy_, up_chosen, "upload");
+        start_or_stop(download_proxy_, dl_chosen, "download");
+        start_or_stop(general_proxy_, gn_chosen, "general");
 
         // Collect all active TDLib client IDs (userbot + all bot workers)
+        int ub_cid = -1;
         std::vector<int> cids;
         {
             std::lock_guard<std::mutex> lk(userbot_mu_);
-            if (userbot_client_id_ >= 0) cids.push_back(userbot_client_id_);
+            if (userbot_client_id_ >= 0) {
+                ub_cid = userbot_client_id_;
+                cids.push_back(userbot_client_id_);
+            }
         }
         {
             std::lock_guard<std::mutex> lk(clients_mu_);
@@ -1899,24 +2032,66 @@ public:
             }
         }
 
-        if (!chosen || chosen->ipv4.empty()) {
-            download_proxy_.stop();
+        const bool any_active = upload_proxy_.is_running() || download_proxy_.is_running() || general_proxy_.is_running();
+        if (!any_active) {
             for (int cid : cids) {
                 if (lib_.is_loaded()) lib_.send(cid, json{{"@type", "disableProxy"}}.dump());
             }
-            hub_.log("INFO", "Network routing set to OS default (auto); local adapter SOCKS5 proxy disabled.");
+            {
+                std::lock_guard<std::mutex> lk(proxy_status_mu_);
+                client_role_proxy_ids_.clear();
+            }
+            hub_.log("INFO", "Network routing set to OS default (auto); all local adapter SOCKS5 proxies disabled.");
             return;
         }
 
-        auto log_fn = [this](const std::string& lv, const std::string& m) { hub_.log(lv, m); };
-        if (!download_proxy_.start(*chosen, log_fn)) {
-            hub_.log("ERROR", "Failed to start local adapter-bound SOCKS5 proxy for '" + chosen->name + "' (" + chosen->ipv4 + ")");
-            return;
-        }
-        uint16_t pport = download_proxy_.port();
+        auto register_proxy_on_client = [&](int cid, LocalAdapterSocks5Proxy& px, const std::string& role, bool enable_now) -> int {
+            if (!px.is_running() || px.port() == 0 || !lib_.is_loaded()) return 0;
+            uint16_t pport = px.port();
+            auto res = send_sync(cid, {
+                {"@type", "addProxy"},
+                {"proxy", {
+                    {"@type", "proxy"},
+                    {"server", "127.0.0.1"},
+                    {"port", static_cast<int>(pport)},
+                    {"type", {{"@type", "proxyTypeSocks5"}, {"username", ""}, {"password", ""}}}
+                }},
+                {"enable", enable_now}
+            }, 6000);
+            if (!res || res->value("@type", "") == "error") {
+                res = send_sync(cid, {
+                    {"@type", "addProxy"},
+                    {"server", "127.0.0.1"},
+                    {"port", static_cast<int>(pport)},
+                    {"enable", enable_now},
+                    {"type", {{"@type", "proxyTypeSocks5"}, {"username", ""}, {"password", ""}}}
+                }, 6000);
+            }
+            std::string td_type = res ? res->value("@type", "") : "timeout";
+            std::string td_err  = (res && td_type == "error") ? res->value("message", "") : "";
+            int added_id = (res && res->contains("id")) ? res->value("id", 0) : 0;
+            if (enable_now && added_id > 0) {
+                send_sync(cid, {{"@type", "enableProxy"}, {"proxy_id", added_id}}, 4000);
+            }
+            {
+                std::lock_guard<std::mutex> lk(proxy_status_mu_);
+                role_proxy_status_[role].td_result = td_type;
+                role_proxy_status_[role].td_error  = td_err;
+                if (added_id > 0) {
+                    role_proxy_status_[role].proxy_id = added_id;
+                    client_role_proxy_ids_[cid][role] = added_id;
+                }
+            }
+            auto bi = px.bound_interface();
+            hub_.io_trace("CONFIG", "tdlib_proxy", bi.name + " (" + bi.ipv4 + ")", 0,
+                          {{"client_id", cid}, {"role", role}, {"proxy_port", pport}, {"proxy_id", added_id},
+                           {"enabled", enable_now}, {"td_result", td_type}, {"td_error", td_err}});
+            return added_id;
+        };
+
         for (int cid : cids) {
             if (!lib_.is_loaded()) continue;
-            // Remove stale 127.0.0.1 proxies so TDLib doesn't keep old dead ports
+            // Clear stale 127.0.0.1 proxies
             auto cur_proxies = send_sync(cid, {{"@type", "getProxies"}}, 4000);
             if (cur_proxies && cur_proxies->contains("proxies") && (*cur_proxies)["proxies"].is_array()) {
                 for (const auto& p : (*cur_proxies)["proxies"]) {
@@ -1930,52 +2105,24 @@ public:
                     }
                 }
             }
-            // TDLib v1.8.71 schema: addProxy takes nested {"@type":"proxy", server, port, type} + enable
-            auto res = send_sync(cid, {
-                {"@type", "addProxy"},
-                {"proxy", {
-                    {"@type", "proxy"},
-                    {"server", "127.0.0.1"},
-                    {"port", static_cast<int>(pport)},
-                    {"type", {{"@type", "proxyTypeSocks5"}, {"username", ""}, {"password", ""}}}
-                }},
-                {"enable", true}
-            }, 6000);
-            // Automatic fallback for older TDLib (<1.8.63) flat addProxy schema
-            if (!res || res->value("@type", "") == "error") {
-                res = send_sync(cid, {
-                    {"@type", "addProxy"},
-                    {"server", "127.0.0.1"},
-                    {"port", static_cast<int>(pport)},
-                    {"enable", true},
-                    {"type", {{"@type", "proxyTypeSocks5"}, {"username", ""}, {"password", ""}}}
-                }, 6000);
-            }
-            std::string td_type = res ? res->value("@type", "") : "timeout";
-            std::string td_err  = (res && td_type == "error") ? res->value("message", "") : "";
-            int added_id = (res && res->contains("id")) ? res->value("id", 0) : 0;
-            if (added_id > 0) {
-                send_sync(cid, {{"@type", "enableProxy"}, {"proxy_id", added_id}}, 4000);
-            }
             {
                 std::lock_guard<std::mutex> lk(proxy_status_mu_);
-                last_proxy_td_result_ = td_type;
-                last_proxy_td_error_  = td_err;
-                if (added_id > 0) last_proxy_id_ = added_id;
+                client_role_proxy_ids_[cid].clear();
             }
-            hub_.io_trace("CONFIG", "tdlib_proxy", chosen->name + " (" + chosen->ipv4 + ")", 0,
-                          {{"client_id", cid}, {"proxy_port", pport}, {"proxy_id", added_id},
-                           {"td_result", td_type}, {"td_error", td_err}});
-            if (td_type == "error") {
-                hub_.log("WARN", "TDLib addProxy error on client #" + std::to_string(cid) + ": " + td_err);
-            }
+            const bool is_userbot = (cid == ub_cid);
+            // Bot streaming workers default to Download proxy; Userbot defaults to General (or Download if General auto)
+            const bool en_dl = (!is_userbot && download_proxy_.is_running()) || (is_userbot && !general_proxy_.is_running() && download_proxy_.is_running());
+            const bool en_gn = (is_userbot && general_proxy_.is_running()) || (!is_userbot && !download_proxy_.is_running() && general_proxy_.is_running());
+            const bool en_up = (!en_dl && !en_gn && upload_proxy_.is_running());
+            register_proxy_on_client(cid, upload_proxy_, "upload", en_up);
+            register_proxy_on_client(cid, download_proxy_, "download", en_dl);
+            register_proxy_on_client(cid, general_proxy_, "general", en_gn);
         }
-        hub_.log("INFO", "TDLib traffic actively routed through adapter '" + chosen->name + "' (" + chosen->ipv4 + ") via local SOCKS5 proxy 127.0.0.1:" + std::to_string(pport));
     }
 
     bool enqueue_upload(int64_t chat_id, const std::string& file_name, const std::string& local_path,
                         const std::string& caption, const std::string& send_mode, int64_t total_bytes,
-                        json& out_job, std::string& err) {
+                        json& out_job, std::string& err, int64_t reply_to_message_id = 0) {
         if (!cfg_.userbot_mutate) {
             err = "Uploads require USERBOT_ENABLE_MUTATIONS=true";
             return false;
@@ -2000,6 +2147,7 @@ public:
             job.caption = caption;
             job.send_mode = (send_mode == "media" || send_mode == "video") ? "media" : "document";
             job.total_bytes = total_bytes;
+            job.reply_to_message_id = reply_to_message_id;
             job.uploaded_bytes = 0;
             job.progress_pct = 0.0;
             job.status = "queued";
@@ -2225,6 +2373,7 @@ public:
                         std::this_thread::sleep_for(std::chrono::milliseconds(300));
                         continue;
                     }
+                    activate_role_proxy_on_client(browser_client_id(), "general");
                     upload_worker_running_.store(false);
                     break;
                 }
@@ -2275,15 +2424,29 @@ public:
                     }
                 }
 
+                // Switch TDLib upload client to the dedicated Uploads Only adapter proxy!
+                if (upload_proxy_.is_running()) {
+                    activate_role_proxy_on_client(cid, "upload");
+                    auto ubi = upload_proxy_.bound_interface();
+                    hub_.log("INFO", "Upload #" + std::to_string(snapshot.seq) + " (" + snapshot.file_name + ") routing via Upload adapter '" + ubi.name + "' (" + ubi.ipv4 + ") on 127.0.0.1:" + std::to_string(upload_proxy_.port()));
+                }
+
                 // Ensure chat is loaded in TDLib cache before sendMessage
                 send_sync(cid, {{"@type", "getChat"}, {"chat_id", snapshot.td_chat_id}}, 5000);
 
                 json content = build_tdlib_upload_content(snapshot, abs_path);
-                auto res = send_sync(cid, {
+                json send_req = {
                     {"@type", "sendMessage"},
                     {"chat_id", snapshot.td_chat_id},
                     {"input_message_content", content}
-                }, 20000);
+                };
+                if (snapshot.reply_to_message_id > 0) {
+                    send_req["reply_to"] = {
+                        {"@type", "inputMessageReplyToMessage"},
+                        {"message_id", snapshot.reply_to_message_id << 20}
+                    };
+                }
+                auto res = send_sync(cid, send_req, 20000);
                 if (!res || res->value("@type", "") == "error") {
                     std::string e = res ? res->value("message", "sendMessage failed") : "sendMessage timed out";
                     schedule_retry_or_fail(e);
@@ -2754,11 +2917,17 @@ private:
     std::vector<UploadJob> upload_jobs_;
     uint64_t upload_seq_ = 0;
     std::atomic<bool> upload_worker_running_{false};
+    LocalAdapterSocks5Proxy upload_proxy_;
     LocalAdapterSocks5Proxy download_proxy_;
+    LocalAdapterSocks5Proxy general_proxy_;
+    struct RoleProxyStatus {
+        std::string td_result;
+        std::string td_error;
+        int proxy_id = 0;
+    };
     mutable std::mutex proxy_status_mu_;
-    std::string last_proxy_td_result_;
-    std::string last_proxy_td_error_;
-    int last_proxy_id_ = 0;
+    std::unordered_map<std::string, RoleProxyStatus> role_proxy_status_;
+    std::unordered_map<int, std::unordered_map<std::string, int>> client_role_proxy_ids_;
 
     struct CachedItems { json data; std::chrono::steady_clock::time_point ts; };
     struct CachedThumb { std::string bytes; std::string mime; };

@@ -670,58 +670,116 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
       max-height: 120px; overflow-y: auto;
     }
 
-    /* v4.12.0 Authentic Telegram Comments Thread View */
+    /* v4.13.0 TSB-Themed Comments Thread View (Telegram Mechanism + Full TSB Items List Capabilities) */
     .tsb-tg-comments-win {
-      width: 660px; max-width: 95vw; height: 82vh; max-height: 760px;
-      background: #0e1621; color: #f5f5f5; border: 1px solid rgba(100, 165, 240, 0.28);
-      border-radius: 14px; box-shadow: 0 26px 70px rgba(0,0,0,0.8);
+      position: relative;
+      width: 820px; max-width: 95vw; height: 84vh; max-height: 820px;
+      background: #0d1629; color: #eef4ff; border: 1px solid rgba(100, 165, 240, 0.32);
+      border-radius: 14px; box-shadow: 0 26px 70px rgba(0,0,0,0.82);
       display: flex; flex-direction: column; overflow: hidden;
     }
     .tsb-tgc-hdr {
-      display: flex; align-items: center; gap: 12px; padding: 12px 16px;
-      background: #17212b; border-bottom: 1px solid rgba(255,255,255,0.08);
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px;
+      background: #14213d; border-bottom: 1px solid rgba(100, 165, 240, 0.22);
     }
+    .tsb-tgc-hdr-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
     .tsb-tgc-back {
-      width: 34px; height: 34px; border-radius: 50%; border: none; background: transparent;
-      color: #8ea1b8; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+      width: 34px; height: 34px; border-radius: 10px; border: 1px solid rgba(100, 165, 240, 0.24);
+      background: rgba(15, 30, 58, 0.85); color: #b8d0f2; cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center;
     }
-    .tsb-tgc-back:hover { background: rgba(255,255,255,0.08); color: #fff; }
-    .tsb-tgc-title { font-size: 15px; font-weight: 700; color: #fff; line-height: 1.2; }
-    .tsb-tgc-sub { font-size: 12px; color: #7f91a4; }
+    .tsb-tgc-back:hover { background: rgba(233, 69, 96, 0.2); border-color: #e94560; color: #fff; }
+    .tsb-tgc-title { font-size: 15.5px; font-weight: 700; color: #fff; line-height: 1.2; }
+    .tsb-tgc-sub { font-size: 12px; color: #8ab4f8; }
     .tsb-tgc-post {
       margin: 12px 16px 6px 16px; padding: 11px 14px; border-radius: 12px;
-      background: #182533; border-left: 3px solid #5288c1;
+      background: #122342; border: 1px solid rgba(99, 145, 214, 0.24); border-left: 3px solid #e94560;
     }
     .tsb-tgc-post-sender { font-size: 12.5px; font-weight: 700; color: #64b5f6; margin-bottom: 4px; }
     .tsb-tgc-post-body { font-size: 13px; color: #e2ecf7; white-space: pre-wrap; word-break: break-word; }
     .tsb-tgc-list {
-      flex: 1; overflow-y: auto; padding: 10px 16px 16px 16px; display: flex; flex-direction: column; gap: 8px;
+      flex: 1; overflow-y: auto; padding: 10px 16px 16px 16px; display: flex; flex-direction: column; gap: 10px;
     }
-    .tsb-tgc-bubble {
-      align-self: flex-start; max-width: 86%; padding: 8px 12px 7px 12px;
-      background: #182533; border-radius: 12px 12px 12px 4px; border: 1px solid rgba(255,255,255,0.05);
+    .tsb-tgc-card {
+      background: #10203d; border: 1px solid rgba(99, 145, 214, 0.24); border-radius: 12px;
+      padding: 10px 12px; display: flex; align-items: flex-start; gap: 12px;
+      transition: background 0.14s ease, border-color 0.14s ease;
     }
-    .tsb-tgc-bubble.me {
-      align-self: flex-end; background: #2b5278; border-radius: 12px 12px 4px 12px;
+    .tsb-tgc-card:hover { background: #152a50; border-color: rgba(233, 69, 96, 0.48); }
+    .tsb-tgc-card.me { border-left: 3px solid #e94560; background: #132548; }
+    .tsb-tgc-thumb {
+      position: relative; width: 92px; height: 56px; border-radius: 8px; overflow: hidden;
+      background: #091224; border: 1px solid rgba(99, 145, 214, 0.22); flex-shrink: 0;
+      display: flex; align-items: center; justify-content: center; cursor: pointer;
     }
-    .tsb-tgc-b-author { font-size: 12px; font-weight: 700; color: #71b7ff; margin-bottom: 2px; }
-    .tsb-tgc-b-text { font-size: 13.5px; color: #f1f5f9; white-space: pre-wrap; word-break: break-word; line-height: 1.4; }
-    .tsb-tgc-b-time { font-size: 10.5px; color: rgba(255,255,255,0.52); text-align: right; margin-top: 3px; }
-    .tsb-tgc-empty { text-align: center; color: #7f91a4; font-size: 13px; padding: 34px 12px; }
+    .tsb-tgc-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .tsb-tgc-play {
+      position: absolute; width: 28px; height: 28px; border-radius: 50%;
+      background: rgba(233, 69, 96, 0.92); color: #fff; border: none;
+      display: flex; align-items: center; justify-content: center; cursor: pointer;
+      box-shadow: 0 3px 10px rgba(0,0,0,0.45);
+    }
+    .tsb-tgc-play:hover { background: #ff5c77; transform: scale(1.06); }
+    .tsb-tgc-body { flex: 1; min-width: 0; }
+    .tsb-tgc-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
+    .tsb-tgc-meta-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+    .tsb-tgc-b-author { font-size: 12.5px; font-weight: 700; color: #64b5f6; }
+    .tsb-tgc-pill {
+      font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 5px;
+      background: rgba(100, 181, 246, 0.14); color: #93c5fd; border: 1px solid rgba(100, 181, 246, 0.22);
+    }
+    .tsb-tgc-actions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+    .tsb-tgc-act {
+      font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 6px; cursor: pointer;
+      border: 1px solid rgba(100, 165, 240, 0.28); background: rgba(20, 36, 68, 0.9); color: #dbeafe;
+    }
+    .tsb-tgc-act:hover { background: rgba(100, 165, 240, 0.22); color: #fff; }
+    .tsb-tgc-act.primary { background: #e94560; border-color: #e94560; color: #fff; }
+    .tsb-tgc-act.primary:hover { background: #ff5c77; }
+    .tsb-tgc-act.danger { background: rgba(220, 38, 38, 0.2); border-color: rgba(239, 68, 68, 0.45); color: #fca5a5; }
+    .tsb-tgc-act.danger:hover { background: #dc2626; color: #fff; }
+    .tsb-tgc-b-text { font-size: 13.5px; color: #eef4ff; white-space: pre-wrap; word-break: break-word; line-height: 1.42; }
+    .tsb-tgc-b-time { font-size: 11px; color: #8ea6cb; margin-top: 4px; text-align: right; }
+    .tsb-tgc-empty { text-align: center; color: #8ea6cb; font-size: 13px; padding: 34px 12px; }
+    .tsb-tgc-reply-bar {
+      display: none; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 6px 14px; background: #122342; border-top: 1px solid rgba(100, 165, 240, 0.2);
+      font-size: 12px; color: #93c5fd;
+    }
+    .tsb-tgc-reply-bar.open { display: flex; }
     .tsb-tgc-composer {
-      display: flex; align-items: center; gap: 10px; padding: 10px 14px;
-      background: #17212b; border-top: 1px solid rgba(255,255,255,0.08);
+      display: flex; align-items: center; gap: 8px; padding: 10px 14px;
+      background: #14213d; border-top: 1px solid rgba(100, 165, 240, 0.22);
+    }
+    .tsb-tgc-attach {
+      height: 36px; padding: 0 11px; border-radius: 10px;
+      border: 1px solid rgba(100, 165, 240, 0.3); background: rgba(15, 30, 58, 0.9);
+      color: #dbeafe; font-size: 12px; font-weight: 600; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0;
+    }
+    .tsb-tgc-attach:hover { border-color: #e94560; background: rgba(233, 69, 96, 0.16); color: #fff; }
+    .tsb-tgc-mode-sel {
+      height: 36px; border-radius: 10px; padding: 0 8px; font-size: 12px;
+      background: #0d1629; color: #dbeafe; border: 1px solid rgba(100, 165, 240, 0.28); outline: none;
     }
     .tsb-tgc-input {
-      flex: 1; background: #0e1621; color: #fff; border: 1px solid rgba(255,255,255,0.1);
-      border-radius: 20px; padding: 9px 15px; font-size: 13.5px; outline: none;
+      flex: 1; background: #0d1629; color: #eef4ff; border: 1px solid rgba(100, 165, 240, 0.26);
+      border-radius: 10px; padding: 9px 14px; font-size: 13.5px; outline: none;
     }
-    .tsb-tgc-input:focus { border-color: #5288c1; }
+    .tsb-tgc-input:focus { border-color: #e94560; }
     .tsb-tgc-send {
-      width: 38px; height: 38px; border-radius: 50%; border: none; background: #5288c1;
-      color: #fff; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+      height: 36px; padding: 0 16px; border-radius: 10px; border: none; background: #e94560;
+      color: #fff; font-size: 13px; font-weight: 700; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0;
     }
-    .tsb-tgc-send:hover { background: #649bd4; }
+    .tsb-tgc-send:hover { background: #ff5c77; }
+    .tsb-tgc-drop-ov {
+      position: absolute; inset: 0; z-index: 20; display: none;
+      align-items: center; justify-content: center; flex-direction: column; gap: 8px;
+      background: rgba(13, 22, 41, 0.9); border: 2px dashed #e94560; border-radius: 14px;
+      color: #fff; font-size: 16px; font-weight: 700; pointer-events: none;
+    }
+    .tsb-tg-comments-win.drag-active .tsb-tgc-drop-ov { display: flex; }
 
     /* v4.12.0 Authentic Telegram Desktop Right-Click Context Menu (matches image_bb9d1b.png) */
     #tsb-tg-ctx-wrap {
@@ -2150,6 +2208,7 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
         netState.general_interface = d.general_interface || 'auto';
         netState.resolved = d.resolved || {};
         netState.proxy = d.proxy || null;
+        netState.proxies = d.proxies || {};
         renderNetworkInterfacesUI();
       }
     } catch (_) {}
@@ -2180,18 +2239,6 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
   }
 
   function renderNetworkInterfacesUI() {
-    const pbox = document.getElementById('tsb-net-proxy-text');
-    if (pbox) {
-      const p = netState.proxy;
-      if (p && p.active && p.port > 0) {
-        const tdSt = p.td_result === 'error'
-          ? ('TDLib Error: ' + (p.td_error || 'addProxy failed'))
-          : (p.proxy_id > 0 ? ('TDLib Bound (proxy_id=' + p.proxy_id + ')') : 'TDLib Relay Ready');
-        pbox.innerHTML = `<span style="color:#4ade80;font-weight:700;">● Active SOCKS5 Relay:</span> <code>127.0.0.1:${p.port}</code> → <strong>${escHtml(p.adapter_name || p.adapter_id || '')}</strong> (${escHtml(p.adapter_ipv4 || '')}) · <span>${escHtml(tdSt)}</span> · <strong>Routed Connections: ${Number(p.routed_connections || 0)}</strong>`;
-      } else {
-        pbox.innerHTML = `<span style="color:#94a3b8;font-weight:600;">○ Routing: OS Default (Auto)</span> — choose an adapter above and click <strong>Save Interface Routing</strong> to bind TDLib traffic.`;
-      }
-    }
     const listEl = document.getElementById('tsb-net-list');
     const upSel = document.getElementById('tsb-net-upload');
     const dlSel = document.getElementById('tsb-net-download');
@@ -2353,9 +2400,7 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
             <select id="tsb-net-general"></select>
           </div>
         </div>
-        <div id="tsb-net-proxy-status" style="margin:0 0 12px 0;padding:8px 12px;border-radius:8px;background:rgba(15,28,54,0.85);border:1px solid rgba(99,145,214,0.28);font-size:12px;color:#b8d0f2;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-          <span id="tsb-net-proxy-text">Checking active TDLib adapter proxy status...</span>
-        </div>
+
         <div class="tsb-net-list" id="tsb-net-list"></div>
       </div>
 
@@ -2873,6 +2918,7 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
       if (d && Array.isArray(d.interfaces)) {
         netState.interfaces = d.interfaces;
         netState.proxy = d.proxy || null;
+        netState.proxies = d.proxies || {};
       }
     } catch (_) {}
     const iface = (netState.interfaces || []).find(x => x.id === __tsbNetDetailsIfaceId);
@@ -2881,10 +2927,27 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
     if (!iface || !bodyEl) return;
     if (titleEl) titleEl.textContent = `${iface.name} — Adapter & Routing Details`;
 
-    const p = netState.proxy || {};
-    const isBoundAdapter = !!(p.active && (p.adapter_id === iface.id || p.adapter_name === iface.name || (iface.ipv4 && p.adapter_ipv4 === iface.ipv4)));
+    const proxies = netState.proxies || {};
+    const matchedProxies = [];
+    for (const [roleKey, label] of [['upload', 'Upload'], ['download', 'Download'], ['general', 'General']]) {
+      const rp = proxies[roleKey];
+      if (rp && rp.active && (rp.adapter_id === iface.id || rp.adapter_name === iface.name || (iface.ipv4 && rp.adapter_ipv4 === iface.ipv4))) {
+        matchedProxies.push({ roleKey, label, rp });
+      }
+    }
+    const isBoundAdapter = matchedProxies.length > 0;
     const now = Date.now();
-    const tx = Number(p.bytes_tx || 0), rx = Number(p.bytes_rx || 0);
+    let tx = 0, rx = 0, totalConn = 0, activeConn = 0;
+    const mergedTargets = [];
+    for (const { label, rp } of matchedProxies) {
+      tx += Number(rp.bytes_tx || 0);
+      rx += Number(rp.bytes_rx || 0);
+      totalConn += Number(rp.routed_connections || 0);
+      activeConn += Number(rp.active_connections || 0);
+      if (Array.isArray(rp.recent_targets)) {
+        for (const t of rp.recent_targets) mergedTargets.push(`[${label}] ${t}`);
+      }
+    }
     if (isBoundAdapter && __tsbLastBytesSample.ts > 0 && now > __tsbLastBytesSample.ts) {
       const dt = (now - __tsbLastBytesSample.ts) / 1000;
       __tsbLastBytesSample.txBps = Math.max(0, (tx - __tsbLastBytesSample.tx) / dt);
@@ -2899,8 +2962,15 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
     if (netState.download_interface === iface.id) roles.push('Downloads / Stream Only');
     if (netState.general_interface === iface.id) roles.push('General / Control');
 
-    const targets = isBoundAdapter && Array.isArray(p.recent_targets) && p.recent_targets.length
-      ? p.recent_targets.slice().reverse().map(t => `<div>→ ${escHtml(t)}</div>`).join('')
+    const relayText = isBoundAdapter
+      ? matchedProxies.map(({ label, rp }) => `${label}: 127.0.0.1:${rp.port}`).join(' · ')
+      : 'Not Bound';
+    const tdBindText = isBoundAdapter
+      ? matchedProxies.map(({ label, rp }) => `${label}: ${rp.proxy_id > 0 ? 'proxy_id=' + rp.proxy_id : (rp.td_result || 'Ready')}`).join(' · ')
+      : 'Idle';
+
+    const targets = mergedTargets.length
+      ? mergedTargets.slice().reverse().map(t => `<div>→ ${escHtml(t)}</div>`).join('')
       : '<div style="color:#64748b;">No routed connections recorded yet for this adapter.</div>';
 
     bodyEl.innerHTML = `
@@ -2911,9 +2981,9 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
         <div class="tsb-nd-cell"><div class="tsb-nd-k">MAC Address &amp; IF Index</div><div class="tsb-nd-v">${escHtml(iface.mac || 'N/A')} (idx #${iface.if_index || 0})</div></div>
         <div class="tsb-nd-cell"><div class="tsb-nd-k">OS Description</div><div class="tsb-nd-v">${escHtml(iface.description || 'N/A')}</div></div>
         <div class="tsb-nd-cell"><div class="tsb-nd-k">Assigned TSB Roles</div><div class="tsb-nd-v">${roles.length ? escHtml(roles.join(', ')) : 'Standby (Priority Queue)'}</div></div>
-        <div class="tsb-nd-cell"><div class="tsb-nd-k">Local SOCKS5 Relay Server</div><div class="tsb-nd-v">${isBoundAdapter ? `127.0.0.1:${p.port} (Active)` : 'Not Bound'}</div></div>
-        <div class="tsb-nd-cell"><div class="tsb-nd-k">TDLib Proxy Binding</div><div class="tsb-nd-v">${isBoundAdapter ? (p.proxy_id > 0 ? `Bound (proxy_id=${p.proxy_id})` : (p.td_result || 'Active')) : 'Idle'}</div></div>
-        <div class="tsb-nd-cell"><div class="tsb-nd-k">Routed / Active Connections</div><div class="tsb-nd-v">${isBoundAdapter ? `${Number(p.routed_connections || 0)} total · ${Number(p.active_connections || 0)} active` : '0'}</div></div>
+        <div class="tsb-nd-cell"><div class="tsb-nd-k">Active Role SOCKS5 Relays</div><div class="tsb-nd-v">${escHtml(relayText)}</div></div>
+        <div class="tsb-nd-cell"><div class="tsb-nd-k">TDLib Proxy Bindings</div><div class="tsb-nd-v">${escHtml(tdBindText)}</div></div>
+        <div class="tsb-nd-cell"><div class="tsb-nd-k">Routed / Active Connections</div><div class="tsb-nd-v">${isBoundAdapter ? `${totalConn} total · ${activeConn} active` : '0'}</div></div>
         <div class="tsb-nd-cell"><div class="tsb-nd-k">Live Throughput (↓ RX / ↑ TX)</div><div class="tsb-nd-v">${isBoundAdapter ? `↓ ${fmtRate(__tsbLastBytesSample.rxBps)} · ↑ ${fmtRate(__tsbLastBytesSample.txBps)}` : '0 B/s'}</div></div>
         <div class="tsb-nd-cell"><div class="tsb-nd-k">Total Transferred (↓ RX / ↑ TX)</div><div class="tsb-nd-v">${isBoundAdapter ? `↓ ${fmtBytes(rx)} · ↑ ${fmtBytes(tx)}` : '0 B'}</div></div>
         <div class="tsb-nd-cell"><div class="tsb-nd-k">Adapter GUID / ID</div><div class="tsb-nd-v" style="font-size:11.5px;font-family:monospace;">${escHtml(iface.id)}</div></div>
@@ -2934,62 +3004,152 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
   }
 
   // =========================================================================
-  // 16. v4.12.0 Authentic Telegram Comments Thread View (No window.prompt!)
+  // 16. v4.13.0 TSB-Themed Comments Thread View (Full Items List Parity + Uploads)
   // =========================================================================
   let __tsbActiveCommentItem = null;
+  let __tsbCommentThreadInfo = { thread_chat_id: 0, thread_root_id: 0, reply_to_id: 0, reply_to_label: '' };
+
+  function updateCommentReplyBar() {
+    const bar = document.getElementById('tsb-tgc-reply-bar');
+    const lbl = document.getElementById('tsb-tgc-reply-lbl');
+    if (!bar || !lbl) return;
+    if (__tsbCommentThreadInfo.reply_to_id > 0) {
+      lbl.textContent = `Replying to #${__tsbCommentThreadInfo.reply_to_id}: ${__tsbCommentThreadInfo.reply_to_label || ''}`;
+      bar.classList.add('open');
+    } else {
+      bar.classList.remove('open');
+    }
+  }
+
+  async function uploadFilesToCommentThread(fileList) {
+    if (!fileList || !fileList.length || !__tsbActiveCommentItem) return;
+    const targetChat = __tsbCommentThreadInfo.thread_chat_id || __tsbActiveCommentItem.chat_id;
+    const replyId = __tsbCommentThreadInfo.reply_to_id || __tsbCommentThreadInfo.thread_root_id || __tsbActiveCommentItem.message_id;
+    const modeSel = document.getElementById('tsb-tgc-mode-sel');
+    const sendMode = modeSel ? modeSel.value : 'document';
+    const inp = document.getElementById('tsb-tgc-input');
+    const cap = inp ? inp.value.trim() : '';
+    if (inp) inp.value = '';
+    for (const file of Array.from(fileList)) {
+      const fd = new FormData();
+      fd.append('chat_id', String(targetChat));
+      fd.append('reply_to_message_id', String(replyId));
+      fd.append('send_mode', sendMode);
+      fd.append('caption', cap);
+      fd.append('file', file, file.name);
+      try {
+        await _origFetch('/api/channel-browser/upload', { method: 'POST', body: fd });
+      } catch (_) {}
+    }
+    __tsbCommentThreadInfo.reply_to_id = 0;
+    __tsbCommentThreadInfo.reply_to_label = '';
+    updateCommentReplyBar();
+    if (typeof pollUploadQueue === 'function') pollUploadQueue();
+    setTimeout(() => { if (__tsbActiveCommentItem) loadTelegramComments(__tsbActiveCommentItem); }, 1200);
+  }
 
   function ensureTelegramCommentsModal() {
     if (document.getElementById('tsb-comments-modal-bg')) return;
     const bg = document.createElement('div');
     bg.id = 'tsb-comments-modal-bg';
     bg.innerHTML = `
-      <div class="tsb-tg-comments-win" role="dialog" aria-modal="true">
+      <div class="tsb-tg-comments-win" id="tsb-tgc-win" role="dialog" aria-modal="true">
+        <div class="tsb-tgc-drop-ov" id="tsb-tgc-drop-ov">
+          <div>⬆ Drop files to upload to this Comments thread</div>
+          <div style="font-size:12.5px;font-weight:500;color:#93c5fd;">Uses your configured Uploads Only adapter &amp; FIFO upload queue</div>
+        </div>
         <div class="tsb-tgc-hdr">
-          <button type="button" class="tsb-tgc-back" id="tsb-tgc-close" title="Back">
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
-          </button>
-          <div>
-            <div class="tsb-tgc-title">Comments</div>
-            <div class="tsb-tgc-sub" id="tsb-tgc-count">Loading comments...</div>
+          <div class="tsb-tgc-hdr-left">
+            <button type="button" class="tsb-tgc-back" id="tsb-tgc-close" title="Back to Items List">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+            </button>
+            <div>
+              <div class="tsb-tgc-title">Comments &amp; Thread Items</div>
+              <div class="tsb-tgc-sub" id="tsb-tgc-count">Loading comments...</div>
+            </div>
           </div>
+          <button type="button" class="tsb-tgc-act" id="tsb-tgc-refresh" title="Refresh comments">Refresh</button>
         </div>
         <div class="tsb-tgc-post" id="tsb-tgc-post"></div>
         <div class="tsb-tgc-list" id="tsb-tgc-list"><div class="tsb-tgc-empty">Loading discussion thread...</div></div>
+        <div class="tsb-tgc-reply-bar" id="tsb-tgc-reply-bar">
+          <span id="tsb-tgc-reply-lbl"></span>
+          <button type="button" class="tsb-tgc-act" id="tsb-tgc-reply-clear">✕</button>
+        </div>
         <div class="tsb-tgc-composer">
-          <input type="text" class="tsb-tgc-input" id="tsb-tgc-input" placeholder="Leave a comment..." autocomplete="off">
-          <button type="button" class="tsb-tgc-send" id="tsb-tgc-send" title="Send comment">
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>
+          <input type="file" id="tsb-tgc-file-input" multiple style="display:none;">
+          <button type="button" class="tsb-tgc-attach" id="tsb-tgc-attach-btn" title="Upload files into this comment thread">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+            Upload
           </button>
+          <select class="tsb-tgc-mode-sel" id="tsb-tgc-mode-sel" title="Upload send mode">
+            <option value="document">Document</option>
+            <option value="media">Media</option>
+          </select>
+          <input type="text" class="tsb-tgc-input" id="tsb-tgc-input" placeholder="Write a comment or drop files anywhere to upload..." autocomplete="off">
+          <button type="button" class="tsb-tgc-send" id="tsb-tgc-send" title="Send comment">Send</button>
         </div>
       </div>
     `;
     document.body.appendChild(bg);
-    const closeFn = () => { bg.classList.remove('open'); __tsbActiveCommentItem = null; };
+    const closeFn = () => {
+      bg.classList.remove('open');
+      __tsbActiveCommentItem = null;
+      __tsbCommentThreadInfo = { thread_chat_id: 0, thread_root_id: 0, reply_to_id: 0, reply_to_label: '' };
+      updateCommentReplyBar();
+    };
     bg.querySelector('#tsb-tgc-close').addEventListener('click', closeFn);
+    bg.querySelector('#tsb-tgc-refresh').addEventListener('click', () => { if (__tsbActiveCommentItem) loadTelegramComments(__tsbActiveCommentItem); });
+    bg.querySelector('#tsb-tgc-reply-clear').addEventListener('click', () => {
+      __tsbCommentThreadInfo.reply_to_id = 0; __tsbCommentThreadInfo.reply_to_label = ''; updateCommentReplyBar();
+    });
     bg.addEventListener('click', (e) => { if (e.target === bg) closeFn(); });
+
+    const fileInp = bg.querySelector('#tsb-tgc-file-input');
+    bg.querySelector('#tsb-tgc-attach-btn').addEventListener('click', () => fileInp && fileInp.click());
+    fileInp.addEventListener('change', () => {
+      if (fileInp.files && fileInp.files.length) uploadFilesToCommentThread(fileInp.files);
+      fileInp.value = '';
+    });
+
+    const winEl = bg.querySelector('#tsb-tgc-win');
+    let dragDepth = 0;
+    winEl.addEventListener('dragenter', (e) => { e.preventDefault(); e.stopPropagation(); dragDepth++; winEl.classList.add('drag-active'); });
+    winEl.addEventListener('dragover', (e) => { e.preventDefault(); e.stopPropagation(); });
+    winEl.addEventListener('dragleave', (e) => { e.preventDefault(); e.stopPropagation(); dragDepth = Math.max(0, dragDepth - 1); if (dragDepth === 0) winEl.classList.remove('drag-active'); });
+    winEl.addEventListener('drop', (e) => {
+      e.preventDefault(); e.stopPropagation(); dragDepth = 0; winEl.classList.remove('drag-active');
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+        uploadFilesToCommentThread(e.dataTransfer.files);
+      }
+    });
 
     const sendFn = async () => {
       const inp = document.getElementById('tsb-tgc-input');
       const txt = inp ? inp.value.trim() : '';
       if (!txt || !__tsbActiveCommentItem) return;
       inp.value = '';
-      // Optimistically render comment immediately just like Telegram!
       const list = document.getElementById('tsb-tgc-list');
       if (list) {
         const empty = list.querySelector('.tsb-tgc-empty');
         if (empty) empty.remove();
-        const b = document.createElement('div');
-        b.className = 'tsb-tgc-bubble me';
+        const card = document.createElement('div');
+        card.className = 'tsb-tgc-card me';
         const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
-        b.innerHTML = `<div class="tsb-tgc-b-author">You</div><div class="tsb-tgc-b-text">${escHtml(txt)}</div><div class="tsb-tgc-b-time">${nowStr}</div>`;
-        list.appendChild(b);
+        card.innerHTML = `<div class="tsb-tgc-body"><div class="tsb-tgc-top"><div class="tsb-tgc-meta-row"><span class="tsb-tgc-b-author">You</span></div></div><div class="tsb-tgc-b-text">${escHtml(txt)}</div><div class="tsb-tgc-b-time">${nowStr}</div></div>`;
+        list.appendChild(card);
         list.scrollTop = list.scrollHeight;
       }
       try {
         await _origFetch('/api/channel-browser/comment', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ chat_id: __tsbActiveCommentItem.chat_id, message_id: __tsbActiveCommentItem.message_id, text: txt })
+          body: JSON.stringify({
+            chat_id: __tsbActiveCommentItem.chat_id,
+            message_id: __tsbCommentThreadInfo.reply_to_id || __tsbActiveCommentItem.message_id,
+            text: txt
+          })
         });
+        __tsbCommentThreadInfo.reply_to_id = 0; __tsbCommentThreadInfo.reply_to_label = ''; updateCommentReplyBar();
         await loadTelegramComments(__tsbActiveCommentItem);
       } catch (_) {}
     };
@@ -3006,23 +3166,94 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
     try {
       const r = await _origFetch(`/api/channel-browser/comments?chat_id=${encodeURIComponent(it.chat_id)}&message_id=${encodeURIComponent(it.message_id)}`);
       const d = await r.json();
+      if (d && d.thread_chat_id) __tsbCommentThreadInfo.thread_chat_id = d.thread_chat_id;
+      if (d && d.thread_root_id) __tsbCommentThreadInfo.thread_root_id = d.thread_root_id;
       const arr = (d && Array.isArray(d.comments)) ? d.comments : [];
-      if (cntEl) cntEl.textContent = `${arr.length} comment${arr.length === 1 ? '' : 's'}`;
+      if (cntEl) cntEl.textContent = `${arr.length} comment${arr.length === 1 ? '' : 's'} · Drop files or click Upload to add media`;
       if (!arr.length) {
-        list.innerHTML = '<div class="tsb-tgc-empty">No comments yet. Be the first to leave a comment below.</div>';
+        list.innerHTML = '<div class="tsb-tgc-empty">No comments yet. Write a comment below or drag &amp; drop files to upload into this thread.</div>';
         return;
       }
       list.innerHTML = '';
       for (const c of arr) {
-        const b = document.createElement('div');
-        b.className = 'tsb-tgc-bubble';
+        const card = document.createElement('div');
+        card.className = 'tsb-tgc-card';
         const tStr = c.date ? new Date(c.date * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : '';
-        b.innerHTML = `
-          <div class="tsb-tgc-b-author">${escHtml(c.sender_name || 'Member')}</div>
-          <div class="tsb-tgc-b-text">${escHtml(c.text || c.file_name || '(Media)')}</div>
-          <div class="tsb-tgc-b-time">${escHtml(tStr)}</div>
+        const ext = c.file_name && c.file_name.includes('.') ? c.file_name.split('.').pop().toUpperCase() : (c.media_kind && c.media_kind !== 'text' ? c.media_kind.toUpperCase() : '');
+        const thumbHtml = c.has_media ? `
+          <div class="tsb-tgc-thumb" title="Play / Open media">
+            <img src="${escHtml(c.thumbnail_url || '')}" alt="" onerror="this.style.display='none';">
+            <button type="button" class="tsb-tgc-play" title="Play / Open">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg>
+            </button>
+          </div>` : '';
+        const mediaBtns = c.has_media
+          ? `<button type="button" class="tsb-tgc-act" data-act="open">Open</button><button type="button" class="tsb-tgc-act primary" data-act="download">Download</button>`
+          : '';
+        card.innerHTML = `
+          ${thumbHtml}
+          <div class="tsb-tgc-body">
+            <div class="tsb-tgc-top">
+              <div class="tsb-tgc-meta-row">
+                <span class="tsb-tgc-b-author">${escHtml(c.sender_name || 'Member')}</span>
+                <span class="tsb-tgc-pill">#${c.message_id}</span>
+                ${c.size > 0 ? `<span class="tsb-tgc-pill">${fmtBytes(c.size)}</span>` : ''}
+                ${ext ? `<span class="tsb-tgc-pill">${escHtml(ext)}</span>` : ''}
+              </div>
+              <div class="tsb-tgc-actions">
+                ${mediaBtns}
+                <button type="button" class="tsb-tgc-act" data-act="reply">Reply</button>
+                <button type="button" class="tsb-tgc-act" data-act="edit">Edit</button>
+                <button type="button" class="tsb-tgc-act danger" data-act="delete">Delete</button>
+              </div>
+            </div>
+            <div class="tsb-tgc-b-text">${escHtml(c.text || c.caption || c.file_name || '(Media)')}</div>
+            <div class="tsb-tgc-b-time">${escHtml(tStr)}</div>
+          </div>
         `;
-        list.appendChild(b);
+        const openMedia = () => { if (c.stream_url) window.open(c.stream_url, '_blank'); };
+        const thumbEl = card.querySelector('.tsb-tgc-thumb');
+        if (thumbEl) thumbEl.addEventListener('click', openMedia);
+        const openBtn = card.querySelector('[data-act="open"]');
+        if (openBtn) openBtn.addEventListener('click', openMedia);
+        const dlBtn = card.querySelector('[data-act="download"]');
+        if (dlBtn) dlBtn.addEventListener('click', () => {
+          if (!c.download_url) return;
+          const a = document.createElement('a'); a.href = c.download_url; a.download = c.file_name || ('file_' + c.message_id);
+          document.body.appendChild(a); a.click(); a.remove();
+        });
+        card.querySelector('[data-act="reply"]').addEventListener('click', () => {
+          __tsbCommentThreadInfo.reply_to_id = c.message_id;
+          __tsbCommentThreadInfo.reply_to_label = (c.text || c.file_name || '').slice(0, 48);
+          updateCommentReplyBar();
+          const inp = document.getElementById('tsb-tgc-input'); if (inp) inp.focus();
+        });
+        card.querySelector('[data-act="edit"]').addEventListener('click', async () => {
+          const next = window.prompt('Edit comment #' + c.message_id + ':', c.text || c.caption || '');
+          if (next === null) return;
+          try {
+            await _origFetch('/api/channel-browser/edit', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ chat_id: c.chat_id || __tsbCommentThreadInfo.thread_chat_id || it.chat_id, message_id: c.message_id, text: next })
+            });
+            await loadTelegramComments(it);
+          } catch (_) {}
+        });
+        card.querySelector('[data-act="delete"]').addEventListener('click', async () => {
+          if (!window.confirm('Delete comment #' + c.message_id + '?')) return;
+          try {
+            await _origFetch('/api/channel-browser/delete', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ chat_id: c.chat_id || __tsbCommentThreadInfo.thread_chat_id || it.chat_id, message_id: c.message_id })
+            });
+            await loadTelegramComments(it);
+          } catch (_) {}
+        });
+        card.addEventListener('contextmenu', (e) => {
+          e.preventDefault(); e.stopPropagation();
+          if (typeof openTelegramContextMenu === 'function') openTelegramContextMenu(e, c);
+        });
+        list.appendChild(card);
       }
       list.scrollTop = list.scrollHeight;
     } catch (_) {
@@ -3034,6 +3265,8 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
   function openTelegramCommentsView(it) {
     ensureTelegramCommentsModal();
     __tsbActiveCommentItem = it;
+    __tsbCommentThreadInfo = { thread_chat_id: it.chat_id || 0, thread_root_id: it.message_id || 0, reply_to_id: 0, reply_to_label: '' };
+    updateCommentReplyBar();
     const postEl = document.getElementById('tsb-tgc-post');
     const sel = document.getElementById('channel-select');
     const chName = (sel && sel.selectedOptions && sel.selectedOptions[0]) ? sel.selectedOptions[0].textContent.trim() : 'Channel Post';

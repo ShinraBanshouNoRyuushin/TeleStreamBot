@@ -125,6 +125,8 @@ struct HttpRequest {
     std::unordered_map<std::string, std::string> query;
     std::unordered_map<std::string, std::string> headers; // lowercase keys
     std::string body;
+    std::string body_file_path; // For large streaming uploads (>0 bytes on disk)
+    int64_t body_bytes = 0;
 };
 
 inline std::string get_ffmpeg_path() {
@@ -341,11 +343,44 @@ private:
             req.headers[k] = v;
         }
 
-        size_t content_len = 0;
+        uint64_t content_len = 0;
         if (auto it = req.headers.find("content-length"); it != req.headers.end()) {
-            try { content_len = static_cast<size_t>(std::stoull(it->second)); } catch (...) {}
+            try { content_len = std::stoull(it->second); } catch (...) {}
         }
-        if (content_len > 32 * 1024 * 1024) return false;
+        const bool is_streaming_upload = (req.method == "POST" && req.path == "/api/channel-browser/upload");
+        const uint64_t max_allowed = is_streaming_upload ? (4ULL * 1024ULL * 1024ULL * 1024ULL) : (32ULL * 1024ULL * 1024ULL);
+        if (content_len > max_allowed) return false;
+
+        if (is_streaming_upload && content_len > 0) {
+            std::error_code ec;
+            std::filesystem::create_directories("cache/uploads", ec);
+            static std::atomic<uint64_t> raw_seq{0};
+            auto ts_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            std::string raw_path = std::filesystem::absolute(
+                std::filesystem::path("cache/uploads") / ("raw_" + std::to_string(ts_ms) + "_" + std::to_string(++raw_seq) + ".tmp"), ec).string();
+            std::ofstream ofs(raw_path, std::ios::binary | std::ios::trunc);
+            if (!ofs) return false;
+            uint64_t written = 0;
+            if (!rest.empty()) {
+                uint64_t take = std::min<uint64_t>(rest.size(), content_len);
+                ofs.write(rest.data(), static_cast<std::streamsize>(take));
+                written += take;
+            }
+            std::vector<char> bigbuf(65536);
+            while (written < content_len) {
+                size_t want = static_cast<size_t>(std::min<uint64_t>(bigbuf.size(), content_len - written));
+                auto n = ::recv(fd, bigbuf.data(), static_cast<int>(want), 0);
+                if (n <= 0) break;
+                ofs.write(bigbuf.data(), static_cast<std::streamsize>(n));
+                written += static_cast<uint64_t>(n);
+            }
+            ofs.flush();
+            ofs.close();
+            req.body_file_path = raw_path;
+            req.body_bytes = static_cast<int64_t>(written);
+            return true;
+        }
 
         req.body = std::move(rest);
         while (req.body.size() < content_len) {
@@ -353,7 +388,8 @@ private:
             if (n <= 0) break;
             req.body.append(buf, static_cast<size_t>(n));
         }
-        if (req.body.size() > content_len) req.body.resize(content_len);
+        if (req.body.size() > content_len) req.body.resize(static_cast<size_t>(content_len));
+        req.body_bytes = static_cast<int64_t>(req.body.size());
         return true;
     }
 
@@ -1409,7 +1445,8 @@ private:
                     {"download", dl_if ? dl_if->to_json() : json(nullptr)},
                     {"general", gn_if ? gn_if->to_json() : json(nullptr)}
                 }},
-                {"proxy", td_.adapter_proxy_status_json()}
+                {"proxy", td_.adapter_proxy_status_json()},
+                {"proxies", td_.adapter_proxies_status_json()}
             });
             close_socket(fd);
             return;
@@ -1441,7 +1478,8 @@ private:
                 td_.apply_network_adapter_routing();
                 hub_.log("INFO", "Updated network interface routing: Upload=" + saved.net_iface_upload +
                                  ", Download=" + saved.net_iface_download + ", General=" + saved.net_iface_general);
-                send_json(fd, 200, {{"ok", true}, {"settings", saved.to_json()}, {"proxy", td_.adapter_proxy_status_json()}});
+                send_json(fd, 200, {{"ok", true}, {"settings", saved.to_json()}, {"proxy", td_.adapter_proxy_status_json()},
+                {"proxies", td_.adapter_proxies_status_json()}});
             } catch (const std::exception& e) {
                 send_json(fd, 400, {{"error", e.what()}});
             }
@@ -1472,72 +1510,138 @@ private:
         if (req.path == "/api/channel-browser/upload" && req.method == "POST") {
             std::string ct = req.headers.count("content-type") ? req.headers["content-type"] : "";
             int64_t chat_id = 0;
+            int64_t reply_to_message_id = 0;
             std::string caption, send_mode = "document", file_name = "upload.bin", saved_path;
             int64_t total_bytes = 0;
+
+            auto cleanup_raw = [&]() {
+                if (!req.body_file_path.empty()) {
+                    std::error_code cec;
+                    std::filesystem::remove(req.body_file_path, cec);
+                }
+            };
 
             auto bpos = ct.find("boundary=");
             if (bpos != std::string::npos) {
                 std::string boundary = "--" + trim_copy(ct.substr(bpos + 9));
+                auto semi = boundary.find(';');
+                if (semi != std::string::npos) boundary = trim_copy(boundary.substr(0, semi));
                 if (!boundary.empty() && boundary.back() == '"') boundary.pop_back();
                 if (boundary.size() > 2 && boundary[2] == '"') boundary.erase(2, 1);
 
                 std::error_code ec;
                 std::filesystem::create_directories("cache/uploads", ec);
 
-                size_t pos = 0;
-                while (true) {
-                    size_t part_start = req.body.find(boundary, pos);
-                    if (part_start == std::string::npos) break;
-                    part_start += boundary.size();
-                    if (part_start + 2 <= req.body.size() && req.body.substr(part_start, 2) == "--") break;
-                    if (part_start + 2 <= req.body.size() && req.body.substr(part_start, 2) == "\r\n") part_start += 2;
-
-                    size_t hdr_end = req.body.find("\r\n\r\n", part_start);
-                    if (hdr_end == std::string::npos) break;
-                    std::string phdr = req.body.substr(part_start, hdr_end - part_start);
-                    size_t data_start = hdr_end + 4;
-                    size_t next_b = req.body.find("\r\n" + boundary, data_start);
-                    if (next_b == std::string::npos) next_b = req.body.size();
-                    std::string_view pdata(req.body.data() + data_start, next_b - data_start);
-                    pos = next_b;
-
-                    auto extract_attr = [&](const std::string& key) -> std::string {
-                        std::string pat = key + "=\"";
-                        auto k = phdr.find(pat);
-                        if (k == std::string::npos) return "";
-                        k += pat.size();
-                        auto e = phdr.find('"', k);
-                        return (e == std::string::npos) ? "" : phdr.substr(k, e - k);
-                    };
-                    std::string fname_attr = extract_attr("name");
-                    if (fname_attr == "chat_id") {
-                        try { chat_id = std::stoll(trim_copy(std::string(pdata))); } catch (...) {}
-                    } else if (fname_attr == "caption") {
-                        caption = std::string(pdata);
-                    } else if (fname_attr == "send_mode" || fname_attr == "mode") {
-                        send_mode = trim_copy(std::string(pdata));
-                    } else if (fname_attr == "file") {
-                        std::string fn = extract_attr("filename");
-                        if (!fn.empty()) file_name = fn;
-                        // Sanitize filename
-                        for (char& ch : file_name) {
-                            if (ch == '/' || ch == '\\' || ch == ':' || ch == '*' || ch == '?') ch = '_';
+                // Stream-parse multipart from disk file (supports up to 4 GB uploads without RAM spikes)
+                if (!req.body_file_path.empty()) {
+                    std::ifstream ifs(req.body_file_path, std::ios::binary);
+                    const std::string delim = "\r\n" + boundary;
+                    auto find_in_file = [&](uint64_t start_off, const std::string& needle) -> int64_t {
+                        ifs.clear();
+                        ifs.seekg(static_cast<std::streamoff>(start_off), std::ios::beg);
+                        if (!ifs) return -1;
+                        const size_t nlen = needle.size();
+                        std::string carry;
+                        std::vector<char> chunk(65536);
+                        uint64_t file_pos = start_off;
+                        while (ifs) {
+                            ifs.read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+                            std::streamsize got = ifs.gcount();
+                            if (got <= 0) break;
+                            std::string window = carry;
+                            window.append(chunk.data(), static_cast<size_t>(got));
+                            auto f = window.find(needle);
+                            if (f != std::string::npos) {
+                                return static_cast<int64_t>(file_pos - carry.size() + f);
+                            }
+                            file_pos += static_cast<uint64_t>(got);
+                            if (window.size() >= nlen) carry = window.substr(window.size() - (nlen - 1));
+                            else carry = window;
                         }
-                        auto ts_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                            std::chrono::system_clock::now().time_since_epoch()).count();
-                        saved_path = std::filesystem::absolute(std::filesystem::path("cache/uploads") / (std::to_string(ts_ms) + "_" + file_name), ec).string();
-                        std::ofstream ofs(saved_path, std::ios::binary | std::ios::trunc);
-                        ofs.write(pdata.data(), static_cast<std::streamsize>(pdata.size()));
-                        ofs.flush();
-                        hub_.io_trace("WRITE", "upload_stage", saved_path, static_cast<int64_t>(pdata.size()), {{"file_name", file_name}});
-                        total_bytes = static_cast<int64_t>(pdata.size());
+                        return -1;
+                    };
+                    auto read_range_str = [&](uint64_t off, uint64_t len) -> std::string {
+                        ifs.clear();
+                        ifs.seekg(static_cast<std::streamoff>(off), std::ios::beg);
+                        std::string out(static_cast<size_t>(len), '\0');
+                        ifs.read(out.data(), static_cast<std::streamsize>(len));
+                        out.resize(static_cast<size_t>(ifs.gcount()));
+                        return out;
+                    };
+
+                    int64_t pos = find_in_file(0, boundary);
+                    while (pos >= 0) {
+                        uint64_t pstart = static_cast<uint64_t>(pos) + boundary.size();
+                        std::string two = read_range_str(pstart, 2);
+                        if (two == "--") break;
+                        if (two == "\r\n") pstart += 2;
+                        int64_t hdr_end = find_in_file(pstart, "\r\n\r\n");
+                        if (hdr_end < 0) break;
+                        std::string phdr = read_range_str(pstart, static_cast<uint64_t>(hdr_end) - pstart);
+                        uint64_t data_start = static_cast<uint64_t>(hdr_end) + 4;
+                        int64_t next_b = find_in_file(data_start, delim);
+                        uint64_t data_end = (next_b >= 0) ? static_cast<uint64_t>(next_b) : static_cast<uint64_t>(req.body_bytes);
+                        uint64_t data_len = (data_end >= data_start) ? (data_end - data_start) : 0;
+
+                        auto extract_attr = [&](const std::string& key) -> std::string {
+                            std::string pat = key + "=\"";
+                            auto k = phdr.find(pat);
+                            if (k == std::string::npos) return "";
+                            k += pat.size();
+                            auto e = phdr.find('"', k);
+                            return (e == std::string::npos) ? "" : phdr.substr(k, e - k);
+                        };
+                        std::string fname_attr = extract_attr("name");
+                        if (fname_attr == "chat_id") {
+                            try { chat_id = std::stoll(trim_copy(read_range_str(data_start, std::min<uint64_t>(data_len, 64)))); } catch (...) {}
+                        } else if (fname_attr == "reply_to_message_id") {
+                            try { reply_to_message_id = std::stoll(trim_copy(read_range_str(data_start, std::min<uint64_t>(data_len, 64)))); } catch (...) {}
+                        } else if (fname_attr == "caption") {
+                            caption = read_range_str(data_start, std::min<uint64_t>(data_len, 65536));
+                        } else if (fname_attr == "send_mode" || fname_attr == "mode") {
+                            send_mode = trim_copy(read_range_str(data_start, std::min<uint64_t>(data_len, 64)));
+                        } else if (fname_attr == "file") {
+                            std::string fn = extract_attr("filename");
+                            if (!fn.empty()) file_name = fn;
+                            for (char& ch : file_name) {
+                                if (ch == '/' || ch == '\\' || ch == ':' || ch == '*' || ch == '?') ch = '_';
+                            }
+                            auto ts_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::system_clock::now().time_since_epoch()).count();
+                            saved_path = std::filesystem::absolute(std::filesystem::path("cache/uploads") / (std::to_string(ts_ms) + "_" + file_name), ec).string();
+                            std::ofstream ofs(saved_path, std::ios::binary | std::ios::trunc);
+                            ifs.clear();
+                            ifs.seekg(static_cast<std::streamoff>(data_start), std::ios::beg);
+                            std::vector<char> copybuf(65536);
+                            uint64_t rem = data_len;
+                            while (rem > 0 && ifs) {
+                                size_t want = static_cast<size_t>(std::min<uint64_t>(copybuf.size(), rem));
+                                ifs.read(copybuf.data(), static_cast<std::streamsize>(want));
+                                std::streamsize got = ifs.gcount();
+                                if (got <= 0) break;
+                                ofs.write(copybuf.data(), got);
+                                rem -= static_cast<uint64_t>(got);
+                            }
+                            ofs.flush();
+                            total_bytes = static_cast<int64_t>(data_len);
+                            hub_.io_trace("WRITE", "upload_stage", saved_path, total_bytes, {{"file_name", file_name}, {"reply_to_message_id", reply_to_message_id}});
+                        }
+                        if (next_b < 0) break;
+                        pos = next_b + 2; // skip \r\n before boundary
                     }
+                    ifs.close();
                 }
             } else {
                 // Also support JSON upload enqueue for programmatic/local file paths
                 try {
-                    json body = json::parse(req.body);
+                    std::string jraw = req.body;
+                    if (jraw.empty() && !req.body_file_path.empty()) {
+                        std::ifstream jf(req.body_file_path, std::ios::binary);
+                        jraw.assign((std::istreambuf_iterator<char>(jf)), std::istreambuf_iterator<char>());
+                    }
+                    json body = json::parse(jraw);
                     chat_id = body.value("chat_id", int64_t{0});
+                    reply_to_message_id = body.value("reply_to_message_id", int64_t{0});
                     caption = body.value("caption", "");
                     send_mode = body.value("send_mode", "document");
                     file_name = body.value("file_name", "upload.bin");
@@ -1545,6 +1649,7 @@ private:
                     total_bytes = body.value("total_bytes", int64_t{0});
                 } catch (...) {}
             }
+            cleanup_raw();
 
             if (chat_id == 0) {
                 send_json(fd, 400, {{"error", "invalid chat_id"}});
@@ -1553,7 +1658,7 @@ private:
             }
             json job;
             std::string uerr;
-            if (!td_.enqueue_upload(chat_id, file_name, saved_path, caption, send_mode, total_bytes, job, uerr)) {
+            if (!td_.enqueue_upload(chat_id, file_name, saved_path, caption, send_mode, total_bytes, job, uerr, reply_to_message_id)) {
                 send_json(fd, 400, {{"error", uerr}});
             } else {
                 send_json(fd, 200, {{"ok", true}, {"job", job}, {"queue", td_.uploads_snapshot_json()}});
