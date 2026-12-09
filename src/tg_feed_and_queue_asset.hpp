@@ -7497,7 +7497,16 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
             reply_to_message_id: replyTo,
             items: payloadItems
           })
-        }).then(r => r.ok && pollUploadQueue()).catch(() => {});
+        }).then(async r => {
+          if (r.ok) { pollUploadQueue(); return; }
+          let msg = 'HTTP ' + r.status;
+          try { const j = await r.json(); if (j && j.error) msg = j.error; } catch (_) {}
+          if (typeof showTgToast === 'function') showTgToast('Upload rejected: ' + msg);
+          console.error('[TSB] upload rejected:', msg);
+        }).catch(err => {
+          if (typeof showTgToast === 'function') showTgToast('Upload request failed: ' + (err?.message || err));
+          console.error('[TSB] upload fetch error:', err);
+        });
       } else {
         for (let i = 0; i < nativeItems.length; i++) {
           const it = nativeItems[i];
@@ -7514,7 +7523,16 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
               reply_to: replyTo,
               reply_to_message_id: replyTo
             })
-          }).then(r => r.ok && pollUploadQueue()).catch(() => {});
+          }).then(async r => {
+          if (r.ok) { pollUploadQueue(); return; }
+          let msg = 'HTTP ' + r.status;
+          try { const j = await r.json(); if (j && j.error) msg = j.error; } catch (_) {}
+          if (typeof showTgToast === 'function') showTgToast('Upload rejected: ' + msg);
+          console.error('[TSB] upload rejected:', msg);
+        }).catch(err => {
+          if (typeof showTgToast === 'function') showTgToast('Upload request failed: ' + (err?.message || err));
+          console.error('[TSB] upload fetch error:', err);
+        });
         }
       }
     }

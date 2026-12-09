@@ -270,10 +270,10 @@ public:
                                     CoTaskMemFree(wpath);
                                     if (!u8.empty()) {
                                         std::error_code ec;
-                                        std::filesystem::path fp(u8);
+                                        std::filesystem::path fp = utf8_to_fs_path(u8);
                                         int64_t fsz = 0;
                                         if (std::filesystem::is_regular_file(fp, ec)) fsz = static_cast<int64_t>(std::filesystem::file_size(fp, ec));
-                                        arr.push_back({{"path", u8}, {"name", fp.filename().string()}, {"size", fsz}});
+                                        arr.push_back({{"path", u8}, {"name", fs_path_to_utf8(fp.filename())}, {"size", fsz}});
                                     }
                                 }
                                 wvFile->Release();

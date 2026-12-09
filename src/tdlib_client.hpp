@@ -3418,7 +3418,11 @@ public:
             std::string fp = it.value("file_path", "");
             if (fp.empty()) continue;
             std::error_code ec;
-            std::filesystem::path p(fp);
+            std::filesystem::path p = utf8_to_fs_path(fp);
+            if (std::filesystem::is_directory(p, ec)) {
+                hub_.log("WARN", "Skipping dropped directory in album upload: " + fp);
+                continue;
+            }
             if (!std::filesystem::is_regular_file(p, ec)) {
                 err = "File not found on disk: " + fp;
                 return false;
@@ -3426,7 +3430,7 @@ public:
             PendingItem pi;
             pi.file_path = fp;
             pi.file_name = it.value("file_name", "");
-            if (pi.file_name.empty()) pi.file_name = p.filename().string();
+            if (pi.file_name.empty()) pi.file_name = fs_path_to_utf8(p.filename());
             pi.caption = it.value("caption", "");
             pi.entities = (it.contains("entities") && it["entities"].is_array()) ? it["entities"] : json::array();
             std::string sm = it.value("send_mode", "document");
@@ -4070,13 +4074,13 @@ public:
         std::vector<std::string> abs_paths;
         for (auto& s : group_snaps) {
             std::error_code ec;
-            std::filesystem::path fp(s.local_path);
+            std::filesystem::path fp = utf8_to_fs_path(s.local_path);
             if (!fp.is_absolute()) fp = std::filesystem::absolute(fp, ec);
             if (!std::filesystem::exists(fp, ec) || std::filesystem::file_size(fp, ec) == 0) {
-                schedule_group_retry_or_fail(all_ids, "Local file missing or empty: " + fp.string());
+                schedule_group_retry_or_fail(all_ids, "Local file missing or empty: " + fs_path_to_utf8(fp));
                 return;
             }
-            abs_paths.push_back(fp.string());
+            abs_paths.push_back(fs_path_to_utf8(fp));
         }
         if (upload_proxy_.is_running()) activate_role_proxy_on_client(cid, "upload");
         int64_t td_chat_id = group_snaps[0].td_chat_id;

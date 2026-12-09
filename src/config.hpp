@@ -16,7 +16,7 @@ namespace tsb {
 
 using json = nlohmann::json;
 
-inline constexpr const char* kVersionString = "4.28.0-cpp23-tdlib";
+inline constexpr const char* kVersionString = "4.29.0-cpp23-tdlib";
 inline constexpr const char* kRuntimeSettingsFile = "telestreambot.settings.json";
 
 inline std::string trim_copy(std::string s) {
@@ -629,5 +629,44 @@ struct AppConfig {
         runtime = std::move(rs);
     }
 };
+
+} // namespace tsb
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
+namespace tsb {
+
+// UTF-8 safe std::filesystem::path conversion on Windows (MinGW std::filesystem::path(std::string) uses ANSI CP!)
+inline std::filesystem::path utf8_to_fs_path(const std::string& u8) {
+#ifdef _WIN32
+    if (u8.empty()) return std::filesystem::path();
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, u8.data(), static_cast<int>(u8.size()), nullptr, 0);
+    if (wlen <= 0) return std::filesystem::path(u8);
+    std::wstring ws(static_cast<size_t>(wlen), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, u8.data(), static_cast<int>(u8.size()), ws.data(), wlen);
+    return std::filesystem::path(ws);
+#else
+    return std::filesystem::path(u8);
+#endif
+}
+
+inline std::string fs_path_to_utf8(const std::filesystem::path& p) {
+#ifdef _WIN32
+    std::wstring ws = p.wstring();
+    if (ws.empty()) return "";
+    int len = WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), nullptr, 0, nullptr, nullptr);
+    if (len <= 0) return p.string();
+    std::string out(static_cast<size_t>(len), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), out.data(), len, nullptr, nullptr);
+    return out;
+#else
+    return p.string();
+#endif
+}
 
 } // namespace tsb

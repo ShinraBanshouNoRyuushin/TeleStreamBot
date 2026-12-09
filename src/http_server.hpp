@@ -3,6 +3,7 @@
 #include "console_hub.hpp"
 #include "crypto_utils.hpp"
 #include "embedded_assets.hpp"
+#include "favicon_asset.hpp"
 #include "auth_wizard_asset.hpp"
 #include "tg_feed_and_queue_asset.hpp"
 #include "network_interfaces.hpp"
@@ -857,6 +858,14 @@ private:
             close_socket(fd);
             return;
         }
+        if (req.path == "/favicon.ico" && req.method == "GET") {
+            send_response(fd, 200, "OK", "image/x-icon",
+                          reinterpret_cast<const char*>(kFaviconIcoData), kFaviconIcoSize,
+                          {{"Cache-Control", "public, max-age=86400"}}, false);
+            close_socket(fd);
+            return;
+        }
+
 
         if (req.path == "/ui") {
             auto asset = assets::find_asset("control_room.html");
@@ -1488,10 +1497,10 @@ private:
             json arr = json::array();
             for (const auto& u8 : paths) {
                 std::error_code ec;
-                std::filesystem::path fp(u8);
+                std::filesystem::path fp = utf8_to_fs_path(u8);
                 int64_t fsz = 0;
                 if (std::filesystem::is_regular_file(fp, ec)) fsz = static_cast<int64_t>(std::filesystem::file_size(fp, ec));
-                arr.push_back({{"path", u8}, {"name", fp.filename().string()}, {"size", fsz}});
+                arr.push_back({{"path", u8}, {"name", fs_path_to_utf8(fp.filename())}, {"size", fsz}});
             }
             send_json(fd, 200, {{"ok", true}, {"native", true}, {"files", arr}});
 #else
@@ -1520,17 +1529,20 @@ private:
                     return;
                 }
                 std::error_code ec;
-                std::filesystem::path fp(file_path);
+                std::filesystem::path fp = utf8_to_fs_path(file_path);
                 if (!std::filesystem::is_regular_file(fp, ec)) {
-                    send_json(fd, 400, {{"error", "File not found on disk: " + file_path}});
+                    std::string emsg = "File not found on disk: " + file_path;
+                    hub_.log("ERROR", "upload-local rejected: " + emsg);
+                    send_json(fd, 400, {{"error", emsg}});
                     close_socket(fd);
                     return;
                 }
                 int64_t fsz = static_cast<int64_t>(std::filesystem::file_size(fp, ec));
-                if (file_name.empty()) file_name = fp.filename().string();
+                if (file_name.empty()) file_name = fs_path_to_utf8(fp.filename());
                 json out_job;
                 std::string err;
                 if (!td_.enqueue_upload(chat_id, file_name, file_path, caption, send_mode, fsz, out_job, err, reply_to, width, height, duration, false, ents)) {
+                    hub_.log("ERROR", "upload-local rejected: " + err);
                     send_json(fd, 400, {{"error", err}});
                 } else {
                     send_json(fd, 200, {{"ok", true}, {"zero_copy", true}, {"job_id", out_job.value("id", "")}, {"job", out_job}});
@@ -1556,6 +1568,7 @@ private:
                 json out_jobs;
                 std::string err;
                 if (!td_.enqueue_upload_group(chat_id, items, reply_to, out_jobs, err)) {
+                    hub_.log("ERROR", "upload-album rejected (chat_id=" + std::to_string(chat_id) + ", items=" + std::to_string(items.size()) + "): " + err);
                     send_json(fd, 400, {{"error", err}});
                 } else {
                     send_json(fd, 200, {{"ok", true}, {"zero_copy", true}, {"jobs", out_jobs}, {"queue", td_.uploads_snapshot_json()}});
