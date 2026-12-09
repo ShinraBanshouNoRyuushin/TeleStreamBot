@@ -45,6 +45,9 @@ inline void close_socket(socket_t s) { ::close(s); }
 #endif
 
 namespace tsb {
+#ifdef _WIN32
+inline std::vector<std::string> open_native_file_dialog();
+#endif
 
 using json = nlohmann::json;
 
@@ -1448,6 +1451,67 @@ private:
                     td_.invalidate_items_cache();
                     hub_.broadcast_event("tg_sync", {{"kind", "edit"}, {"chat_id", ech_id}, {"message_id", em_id}});
                     send_json(fd, 200, {{"ok", true}});
+                }
+            } catch (const std::exception& e) {
+                send_json(fd, 400, {{"error", e.what()}});
+            }
+            close_socket(fd);
+            return;
+        }
+
+
+        if (req.path == "/api/native/pick-files" && req.method == "POST") {
+#ifdef _WIN32
+            auto paths = open_native_file_dialog();
+            json arr = json::array();
+            for (const auto& u8 : paths) {
+                std::error_code ec;
+                std::filesystem::path fp(u8);
+                int64_t fsz = 0;
+                if (std::filesystem::is_regular_file(fp, ec)) fsz = static_cast<int64_t>(std::filesystem::file_size(fp, ec));
+                arr.push_back({{"path", u8}, {"name", fp.filename().string()}, {"size", fsz}});
+            }
+            send_json(fd, 200, {{"ok", true}, {"native", true}, {"files", arr}});
+#else
+            send_json(fd, 200, {{"ok", false}, {"native", false}, {"files", json::array()}});
+#endif
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/channel-browser/upload-local" && req.method == "POST") {
+            try {
+                json body = json::parse(req.body);
+                int64_t chat_id = body.value("chat_id", int64_t{0});
+                std::string file_path = body.value("file_path", "");
+                std::string file_name = body.value("file_name", "");
+                std::string caption = body.value("caption", "");
+                json ents = body.contains("entities") && body["entities"].is_array() ? body["entities"] : json::array();
+                std::string send_mode = body.value("send_mode", "document");
+                int64_t reply_to = body.value("reply_to", int64_t{0});
+                int width = body.value("width", 0);
+                int height = body.value("height", 0);
+                int duration = body.value("duration", 0);
+                if (chat_id == 0 || file_path.empty()) {
+                    send_json(fd, 400, {{"error", "chat_id and file_path required"}});
+                    close_socket(fd);
+                    return;
+                }
+                std::error_code ec;
+                std::filesystem::path fp(file_path);
+                if (!std::filesystem::is_regular_file(fp, ec)) {
+                    send_json(fd, 400, {{"error", "File not found on disk: " + file_path}});
+                    close_socket(fd);
+                    return;
+                }
+                int64_t fsz = static_cast<int64_t>(std::filesystem::file_size(fp, ec));
+                if (file_name.empty()) file_name = fp.filename().string();
+                json out_job;
+                std::string err;
+                if (!td_.enqueue_upload(chat_id, file_name, file_path, caption, send_mode, fsz, out_job, err, reply_to, width, height, duration, false, ents)) {
+                    send_json(fd, 400, {{"error", err}});
+                } else {
+                    send_json(fd, 200, {{"ok", true}, {"zero_copy", true}, {"job_id", out_job.value("id", "")}, {"job", out_job}});
                 }
             } catch (const std::exception& e) {
                 send_json(fd, 400, {{"error", e.what()}});

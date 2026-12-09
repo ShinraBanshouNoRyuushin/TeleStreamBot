@@ -263,6 +263,8 @@ struct UploadJob {
     int td_file_id = 0;
     int64_t td_message_id = 0;
     int64_t reply_to_message_id = 0;
+    bool is_staged_temp = true;
+    json caption_entities = json::array();
     int64_t created_at = 0;
     int retry_count = 0;
     int64_t next_retry_at = 0;
@@ -2650,7 +2652,8 @@ public:
     bool enqueue_upload(int64_t chat_id, const std::string& file_name, const std::string& local_path,
                         const std::string& caption, const std::string& send_mode, int64_t total_bytes,
                         json& out_job, std::string& err, int64_t reply_to_message_id = 0,
-                        int width = 0, int height = 0, int duration = 0) {
+                        int width = 0, int height = 0, int duration = 0,
+                        bool is_staged_temp = true, const json& caption_entities = json::array()) {
         if (!cfg_.userbot_mutate) {
             err = "Uploads require USERBOT_ENABLE_MUTATIONS=true";
             return false;
@@ -2679,6 +2682,8 @@ public:
             job.height = height;
             job.duration = duration;
             job.reply_to_message_id = reply_to_message_id;
+            job.is_staged_temp = is_staged_temp;
+            job.caption_entities = caption_entities.is_array() ? caption_entities : json::array();
             job.uploaded_bytes = 0;
             job.progress_pct = 0.0;
             job.status = "queued";
@@ -2738,22 +2743,28 @@ public:
                         j.error = "Cancelled by user";
                         if (j.td_file_id > 0) files_to_cancel.push_back(j.td_file_id);
                         if (j.td_message_id > 0) msgs_to_delete.emplace_back(j.td_chat_id, j.td_message_id);
-                        if (!j.local_path.empty()) temp_files.push_back(j.local_path);
+                        if (j.is_staged_temp && !j.local_path.empty()) temp_files.push_back(j.local_path);
                         found = true;
                     }
                 }
             }
         }
-        if (cid >= 0 && lib_.is_loaded()) {
-            for (int fid : files_to_cancel) {
-                lib_.send(cid, json{{"@type", "cancelDownloadFile"}, {"file_id", fid}, {"only_if_pending", false}}.dump());
-            }
-            for (auto [tcid, tmid] : msgs_to_delete) {
-                lib_.send(cid, json{{"@type", "deleteMessages"}, {"chat_id", tcid}, {"message_ids", json::array({tmid})}, {"revoke", true}}.dump());
-            }
+        if (found) broadcast_upload_sync(true);
+        if (!files_to_cancel.empty() || !msgs_to_delete.empty() || !temp_files.empty()) {
+            std::thread([this, cid, files_to_cancel = std::move(files_to_cancel),
+                         msgs_to_delete = std::move(msgs_to_delete), temp_files = std::move(temp_files)]() {
+                if (cid >= 0 && lib_.is_loaded()) {
+                    for (int fid : files_to_cancel) {
+                        lib_.send(cid, json{{"@type", "cancelPreliminaryUploadFile"}, {"file_id", fid}}.dump());
+                        lib_.send(cid, json{{"@type", "cancelDownloadFile"}, {"file_id", fid}, {"only_if_pending", false}}.dump());
+                    }
+                    for (auto [tcid, tmid] : msgs_to_delete) {
+                        lib_.send(cid, json{{"@type", "deleteMessages"}, {"chat_id", tcid}, {"message_ids", json::array({tmid})}, {"revoke", true}}.dump());
+                    }
+                }
+                for (const auto& pth : temp_files) remove_file_with_retry(pth);
+            }).detach();
         }
-        std::error_code ec;
-        for (const auto& pth : temp_files) std::filesystem::remove(pth, ec);
         return found;
     }
 
@@ -2957,7 +2968,7 @@ public:
     static json build_tdlib_upload_content(const UploadJob& snapshot, const std::string& abs_path, bool legacy_unwrapped = false) {
         const std::string ext = ext_lower_of(snapshot.file_name);
         json file_obj = {{"@type", "inputFileLocal"}, {"path", abs_path}};
-        json cap_obj = build_tdlib_formatted_text(snapshot.caption);
+        json cap_obj = make_formatted_text(snapshot.caption, snapshot.caption_entities);
 
         if (snapshot.send_mode == "media") {
             if (ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "webp" || ext == "bmp") {
@@ -3202,7 +3213,7 @@ public:
                     std::this_thread::sleep_for(std::chrono::milliseconds(200));
                 }
                 if (final_st == "completed" || final_st == "cancelled") {
-                    remove_file_with_retry(fpath);
+                    if (snapshot.is_staged_temp) remove_file_with_retry(fpath);
                     if (sent_fid > 0) {
                         send_sync(cid, {{"@type", "deleteFile"}, {"file_id", sent_fid}}, 3000);
                     }

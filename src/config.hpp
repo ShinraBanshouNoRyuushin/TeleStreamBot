@@ -16,7 +16,7 @@ namespace tsb {
 
 using json = nlohmann::json;
 
-inline constexpr const char* kVersionString = "4.20.0-cpp23-tdlib";
+inline constexpr const char* kVersionString = "4.21.0-cpp23-tdlib";
 inline constexpr const char* kRuntimeSettingsFile = "telestreambot.settings.json";
 
 inline std::string trim_copy(std::string s) {
@@ -165,6 +165,9 @@ struct RuntimeSettings {
     int mtu_target_value = 1280;             // Default 1280 for cellular USB tethering PMTUD stability
     int mtu_check_interval_sec = 30;         // Check interval when enabled
     std::string log_level = "TRACE"; // Default ALWAYS TRACE (TRACE|DEBUG|INFO|WARN|ERROR)
+    json special_messages = json::array(); // Box 8 Section C: pinned sidebar special messages
+    std::string theme_accent = "#e11d48";  // Optional UI accent color
+    std::string chat_bg_url = "";          // Optional chat background/wallpaper URL or preset
     json ui_state = json{
         {"filter_all", true},
         {"filter_media", true},
@@ -257,6 +260,9 @@ struct RuntimeSettings {
             {"mtu_target_value", mtu_target_value},
             {"mtu_check_interval_sec", mtu_check_interval_sec},
             {"log_level", log_level},
+            {"special_messages", special_messages},
+            {"theme_accent", theme_accent},
+            {"chat_bg_url", chat_bg_url},
             {"ui_state", ui_state},
         };
     }
@@ -336,6 +342,15 @@ struct RuntimeSettings {
             base.mtu_check_interval_sec = std::clamp(j["mtu_check_interval_sec"].get<int>(), 5, 600);
         if (j.contains("log_level") && j["log_level"].is_string())
             base.log_level = j["log_level"].get<std::string>();
+        if (j.contains("special_messages") && j["special_messages"].is_array()) {
+            base.special_messages = j["special_messages"];
+        }
+        if (j.contains("theme_accent") && j["theme_accent"].is_string()) {
+            base.theme_accent = j["theme_accent"].get<std::string>();
+        }
+        if (j.contains("chat_bg_url") && j["chat_bg_url"].is_string()) {
+            base.chat_bg_url = j["chat_bg_url"].get<std::string>();
+        }
         if (j.contains("ui_state") && j["ui_state"].is_object()) {
             if (!base.ui_state.is_object()) base.ui_state = json::object();
             for (auto& [k, v] : j["ui_state"].items()) base.ui_state[k] = v;

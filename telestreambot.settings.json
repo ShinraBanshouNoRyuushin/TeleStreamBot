@@ -8,6 +8,7 @@
     "-1002",
     "-1003"
   ],
+  "chat_bg_url": "",
   "default_group_by": "date",
   "default_send_mode": "document",
   "default_sort_by": "date-desc",
@@ -20,10 +21,38 @@
   "net_iface_general": "auto",
   "net_iface_priority": [],
   "net_iface_upload": "auto",
+  "special_messages": [
+    {
+      "chat_id": -1003,
+      "chat_title": "Anime Abode Discussion Board",
+      "entities": [],
+      "message_id": 41948,
+      "text": "Dated Upload - 28/11/2026 (Non-BD)"
+    },
+    {
+      "chat_id": -1001,
+      "chat_title": "Anime Abode Discussion Board",
+      "entities": [
+        {
+          "length": 11,
+          "offset": 10,
+          "type": "textEntityTypeHashtag"
+        },
+        {
+          "length": 9,
+          "offset": 22,
+          "type": "textEntityTypeHashtag"
+        }
+      ],
+      "message_id": 9012,
+      "text": "Watchlist #F2026AL_29 #anime_hd"
+    }
+  ],
   "stream_adaptive_fallback": true,
   "stream_chunk_size_kb": 1024,
   "stream_max_cache_seconds": 60,
   "stream_prefetch_chunks": 4,
+  "theme_accent": "#e11d48",
   "ui_state": {
     "active_tab": "channel",
     "case_sensitive": false,
@@ -32,7 +61,7 @@
     "filter_other": true,
     "filter_text": true,
     "search_query": "",
-    "selected_channel": "-1003",
+    "selected_channel": "-1001003",
     "win_h": 820,
     "win_maximized": false,
     "win_w": 1280,

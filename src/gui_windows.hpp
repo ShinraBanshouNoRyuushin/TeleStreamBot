@@ -8,6 +8,7 @@
 #endif
 #include <windows.h>
 #include <shellapi.h>
+#include <commdlg.h>
 #include <objbase.h>
 #include <dwmapi.h>
 #include <winsock2.h>
@@ -180,6 +181,122 @@ inline void navigate_if_ready() {
     }
 }
 
+
+// Convert UTF-16 std::wstring -> UTF-8 std::string
+static inline std::string wstr_to_utf8(const std::wstring& ws) {
+    if (ws.empty()) return {};
+    int sz = WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), nullptr, 0, nullptr, nullptr);
+    if (sz <= 0) return {};
+    std::string out(static_cast<size_t>(sz), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), out.data(), sz, nullptr, nullptr);
+    return out;
+}
+
+static inline std::wstring utf8_to_wstr(const std::string& s) {
+    if (s.empty()) return {};
+    int sz = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (sz <= 0) return {};
+    std::wstring out(static_cast<size_t>(sz), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), sz);
+    return out;
+}
+
+// Native Win32 multi-file picker returning exact disk paths (0 bytes staged!)
+inline std::vector<std::string> open_native_file_dialog() {
+    std::vector<std::string> out;
+    std::vector<wchar_t> buf(65536, L'\0');
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = g_gui.hwnd;
+    ofn.lpstrFilter = L"All Files (*.*)\0*.*\0Videos & Media\0*.mp4;*.mkv;*.mov;*.webm;*.avi;*.jpg;*.jpeg;*.png;*.webp;*.gif;*.mp3;*.flac\0";
+    ofn.lpstrFile = buf.data();
+    ofn.nMaxFile = static_cast<DWORD>(buf.size());
+    ofn.Flags = OFN_EXPLORER | OFN_ALLOWMULTISELECT | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&ofn)) return out;
+    const wchar_t* p = buf.data();
+    std::wstring dir(p);
+    p += dir.size() + 1;
+    if (*p == L'\0') {
+        out.push_back(wstr_to_utf8(dir));
+    } else {
+        while (*p != L'\0') {
+            std::wstring fn(p);
+            std::wstring full = dir;
+            if (!full.empty() && full.back() != L'\\' && full.back() != L'/') full += L'\\';
+            full += fn;
+            out.push_back(wstr_to_utf8(full));
+            p += fn.size() + 1;
+        }
+    }
+    return out;
+}
+
+// WebView2 WebMessageReceived handler: extracts real Windows paths from ICoreWebView2File objects on drag-and-drop!
+class WebMessageReceivedHandler final : public ICoreWebView2WebMessageReceivedEventHandler {
+public:
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++ref_; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG r = --ref_;
+        if (r == 0) delete this;
+        return r;
+    }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ICoreWebView2WebMessageReceivedEventHandler)) {
+            *ppv = static_cast<ICoreWebView2WebMessageReceivedEventHandler*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2* sender, ICoreWebView2WebMessageReceivedEventArgs* args) override {
+        if (!sender || !args) return S_OK;
+        ICoreWebView2WebMessageReceivedEventArgs2* args2 = nullptr;
+        if (SUCCEEDED(args->QueryInterface(IID_ICoreWebView2WebMessageReceivedEventArgs2, reinterpret_cast<void**>(&args2))) && args2) {
+            ICoreWebView2ObjectCollectionView* objs = nullptr;
+            if (SUCCEEDED(args2->get_AdditionalObjects(&objs)) && objs) {
+                UINT32 count = 0;
+                if (SUCCEEDED(objs->get_Count(&count)) && count > 0) {
+                    json arr = json::array();
+                    for (UINT32 i = 0; i < count; ++i) {
+                        IUnknown* unk = nullptr;
+                        if (SUCCEEDED(objs->GetValueAtIndex(i, &unk)) && unk) {
+                            ICoreWebView2File* wvFile = nullptr;
+                            if (SUCCEEDED(unk->QueryInterface(IID_ICoreWebView2File, reinterpret_cast<void**>(&wvFile))) && wvFile) {
+                                LPWSTR wpath = nullptr;
+                                if (SUCCEEDED(wvFile->get_Path(&wpath)) && wpath) {
+                                    std::string u8 = wstr_to_utf8(std::wstring(wpath));
+                                    CoTaskMemFree(wpath);
+                                    if (!u8.empty()) {
+                                        std::error_code ec;
+                                        std::filesystem::path fp(u8);
+                                        int64_t fsz = 0;
+                                        if (std::filesystem::is_regular_file(fp, ec)) fsz = static_cast<int64_t>(std::filesystem::file_size(fp, ec));
+                                        arr.push_back({{"path", u8}, {"name", fp.filename().string()}, {"size", fsz}});
+                                    }
+                                }
+                                wvFile->Release();
+                            }
+                            unk->Release();
+                        }
+                    }
+                    if (!arr.empty()) {
+                        std::string js = "window.__tsbOnNativeDroppedPaths && window.__tsbOnNativeDroppedPaths(" + arr.dump() + ");";
+                        std::wstring wjs = utf8_to_wstr(js);
+                        sender->ExecuteScript(wjs.c_str(), nullptr);
+                    }
+                }
+                objs->Release();
+            }
+            args2->Release();
+        }
+        return S_OK;
+    }
+private:
+    std::atomic<ULONG> ref_{1};
+};
+
 class ControllerCompletedHandler final : public ICoreWebView2CreateCoreWebView2ControllerCompletedHandler {
 public:
     explicit ControllerCompletedHandler(HWND hwnd) : hwnd_(hwnd) {}
@@ -225,6 +342,8 @@ public:
                 settings->put_IsStatusBarEnabled(FALSE);
                 settings->Release();
             }
+            EventRegistrationToken msg_tok{};
+            wv->add_WebMessageReceived(new WebMessageReceivedHandler(), &msg_tok);
             RECT bounds{};
             GetClientRect(hwnd_, &bounds);
             controller->put_Bounds(bounds);
@@ -593,6 +712,10 @@ inline void run_windows_gui(const AppConfig& cfg, ConsoleHub& hub) {
 }
 
 } // namespace win_gui
+
+inline std::vector<std::string> open_native_file_dialog() {
+    return win_gui::open_native_file_dialog();
+}
 
 inline void run_windows_gui(const AppConfig& cfg, ConsoleHub& hub) {
     win_gui::run_windows_gui(cfg, hub);
