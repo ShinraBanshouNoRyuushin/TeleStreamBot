@@ -1,9 +1,7 @@
-// TeleStream Bot — Linux Mock-DC + Drop-In Mock TDLib Shared Library (LBBDSA Harness)
-// Faithfully models Telegram DC4 upload physics & TDLib UploadResourceManager:
-//   - TSB_MOCK_MODE=stock_greedy   : Stock TDLib 4 MiB Greedy (1 file active, ~13.3 MB/s @ 300ms RTT)
-//   - TSB_MOCK_MODE=fairshare_32mb : Option A Patched 32 MiB Fair-Share (all 8 files equal speed, 200 Mbps saturation)
-//
-// Build: g++ -std=c++23 -O2 -fPIC -shared -I../../third_party mock_tdjson.cpp -pthread -o libmock_tdjson.so
+// TeleStream Bot — Stateful Pseudo-Telegram Server & Drop-In Mock TDLib Shared Library (LBBDSA Harness)
+// Faithfully models Telegram DC4 upload physics, chat history, reply quotes, rich-text entities,
+// forwardMessages, deleteMessages, and TDLib 32 MiB Fair-Share UploadResourceManager.
+// Persists authoritative Pseudo-Telegram server state to TSB_MOCK_STATE_PATH for 1:1 LBBDSA tallying.
 
 #include "json.hpp"
 #include <algorithm>
@@ -15,6 +13,7 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -24,6 +23,9 @@
 using json = nlohmann::json;
 
 namespace {
+
+constexpr int64_t kPrimaryChatId = -1001792163365LL;
+constexpr int64_t kArchiveChatId = -1001792163366LL;
 
 struct MockUploadFile {
     int id = 0;
@@ -36,7 +38,6 @@ struct MockUploadFile {
     bool active = false;
     bool completed = false;
     bool cancelled = false;
-    int64_t active_limit = 0; // in-flight bytes allocated by ResourceManager
 };
 
 struct MockState {
@@ -45,30 +46,41 @@ struct MockState {
     std::deque<std::string> out_q;
     std::atomic<int> next_cid{1};
     std::atomic<int> next_fid{2000};
-    std::atomic<int64_t> next_mid{50000};
+    std::atomic<int64_t> next_mid{200};
     std::atomic<bool> running{true};
 
     bool fairshare = true;
     double uplink_bps = 25.0 * 1024.0 * 1024.0; // 200 Mbps (~25 MB/s)
     int64_t part_size = 512 * 1024;             // 512 KiB TDLib big-file part
     double rtt_sec = 0.30;                      // 300 ms DC4 RTT
+    std::string state_path;
 
     std::unordered_map<int, MockUploadFile> files_by_id;
     std::unordered_map<std::string, int> fid_by_path;
-    std::vector<int> upload_order; // insertion order (mirrors TDLib to_xload_)
+    std::vector<int> upload_order;
+
+    // Stateful Pseudo-Telegram chats & tally counters
+    std::unordered_map<int64_t, std::vector<json>> chat_messages;
+    json sent_texts = json::array();
+    json forwarded_records = json::array();
+    json deleted_message_ids = json::array();
+    json album_sends = json::array();
+    int sent_text_count = 0;
+
     std::thread worker;
 
     MockState() {
         const char* mode = std::getenv("TSB_MOCK_MODE");
-        if (mode && std::string(mode) == "stock_greedy") {
-            fairshare = false;
-        } else {
-            fairshare = true;
-        }
+        fairshare = !(mode && std::string(mode) == "stock_greedy");
         if (const char* mbps_env = std::getenv("TSB_MOCK_UPLINK_MBPS")) {
             double m = std::atof(mbps_env);
             if (m > 1.0) uplink_bps = (m * 1000000.0) / 8.0;
         }
+        if (const char* sp = std::getenv("TSB_MOCK_STATE_PATH")) {
+            state_path = sp;
+        }
+        seed_pseudo_telegram_chats();
+        persist_state_locked();
         worker = std::thread([this]() { scheduler_loop(); });
     }
 
@@ -76,6 +88,119 @@ struct MockState {
         running.store(false);
         cv.notify_all();
         if (worker.joinable()) worker.join();
+    }
+
+    static json make_doc_msg(int64_t chat_id, int64_t mid, int64_t date_unix,
+                             const std::string& fname, const std::string& mime,
+                             int64_t size_bytes, int fid, int64_t reply_to_mid) {
+        json m = {
+            {"@type", "message"},
+            {"id", mid << 20},
+            {"chat_id", chat_id},
+            {"date", date_unix},
+            {"is_outgoing", true},
+            {"can_get_message_thread", true},
+            {"content", {
+                {"@type", "messageDocument"},
+                {"document", {
+                    {"@type", "document"},
+                    {"file_name", fname},
+                    {"mime_type", mime},
+                    {"document", {
+                        {"@type", "file"},
+                        {"id", fid},
+                        {"size", size_bytes},
+                        {"expected_size", size_bytes},
+                        {"local", {{"@type", "localFile"}, {"path", ""}, {"is_downloading_completed", false}}},
+                        {"remote", {{"@type", "remoteFile"}, {"id", "R_SEED_" + std::to_string(fid)}, {"unique_id", "U_" + std::to_string(fid)}, {"is_uploading_completed", true}, {"is_uploading_active", false}, {"uploaded_size", size_bytes}}}
+                    }}
+                }},
+                {"caption", {{"@type", "formattedText"}, {"text", ""}, {"entities", json::array()}}}
+            }}
+        };
+        if (reply_to_mid > 0) {
+            m["reply_to"] = {
+                {"@type", "messageReplyToMessage"},
+                {"chat_id", chat_id},
+                {"message_id", reply_to_mid << 20}
+            };
+        }
+        return m;
+    }
+
+    void seed_pseudo_telegram_chats() {
+        int64_t base_ts = 1796370000LL;
+        auto& primary = chat_messages[kPrimaryChatId];
+        primary.push_back({
+            {"@type", "message"},
+            {"id", int64_t{100} << 20},
+            {"chat_id", kPrimaryChatId},
+            {"date", base_ts},
+            {"is_outgoing", true},
+            {"content", {
+                {"@type", "messageText"},
+                {"text", {
+                    {"@type", "formattedText"},
+                    {"text", "Dated Upload - 28/11/2026 (Non-BD)"},
+                    {"entities", json::array()}
+                }}
+            }}
+        });
+        primary.push_back(make_doc_msg(
+            kPrimaryChatId, 101, base_ts + 60,
+            "Romelia_War_Chronicle_S01E09_A_Story_of_the_Future_1080p_CR_WEB.mkv",
+            "video/x-matroska", 970560000LL, 1001, 100));
+        primary.push_back(make_doc_msg(
+            kPrimaryChatId, 102, base_ts + 61,
+            "Romelia_War_Chronicle_S01E10_A_Story_of_the_Future_1080p_CR_WEB.mkv",
+            "video/x-matroska", 990690000LL, 1002, 100));
+        primary.push_back(make_doc_msg(
+            kPrimaryChatId, 103, base_ts + 62,
+            "manifest -> 28/11/2026 — 09:19:28.txt",
+            "text/plain", 19968LL, 1003, 100));
+
+        auto& archive = chat_messages[kArchiveChatId];
+        archive.push_back({
+            {"@type", "message"},
+            {"id", int64_t{50} << 20},
+            {"chat_id", kArchiveChatId},
+            {"date", base_ts - 3600},
+            {"is_outgoing", true},
+            {"content", {
+                {"@type", "messageText"},
+                {"text", {{"@type", "formattedText"}, {"text", "Archive Root"}, {"entities", json::array()}}}
+            }}
+        });
+    }
+
+    void persist_state_locked() {
+        if (state_path.empty()) return;
+        try {
+            json counts = json::object();
+            for (const auto& [cid, vec] : chat_messages) {
+                counts[std::to_string(cid)] = static_cast<int>(vec.size());
+            }
+            json dump_obj = {
+                {"sent_text_count", sent_text_count},
+                {"sent_texts", sent_texts},
+                {"forwarded_records", forwarded_records},
+                {"deleted_message_ids", deleted_message_ids},
+                {"album_sends", album_sends},
+                {"chat_message_counts", counts}
+            };
+            std::string tmp = state_path + ".tmp";
+            std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
+            if (ofs) {
+                ofs << dump_obj.dump(2);
+                ofs.close();
+                std::error_code ec;
+                std::filesystem::rename(tmp, state_path, ec);
+                if (ec) {
+                    std::ofstream ofs2(state_path, std::ios::binary | std::ios::trunc);
+                    if (ofs2) ofs2 << dump_obj.dump(2);
+                }
+            }
+        } catch (...) {}
     }
 
     void push_locked(const json& j) {
@@ -112,7 +237,6 @@ struct MockState {
     }
 
     void scheduler_loop() {
-        // Tick every 50ms: distribute simulated wire bytes faithfully according to TDLib ResourceManager mode
         constexpr int kTickMs = 50;
         double carry_bytes = 0.0;
         size_t rr_cursor = 0;
@@ -121,7 +245,6 @@ struct MockState {
             std::this_thread::sleep_for(std::chrono::milliseconds(kTickMs));
             std::lock_guard<std::mutex> lk(mu);
 
-            // Collect active files in top priority tier
             int top_prio = -1;
             std::vector<MockUploadFile*> active_files;
             for (int fid : upload_order) {
@@ -142,9 +265,6 @@ struct MockState {
                 continue;
             }
 
-            // Compute effective wire throughput:
-            // - stock_greedy: 4 MiB in-flight / 0.30s RTT = ~13.98 MB/s (~111 Mbps) on 1 single file!
-            // - fairshare_32mb: 32 MiB in-flight / 0.30s RTT = ~111 MB/s window -> capped by user's 200 Mbps (25 MB/s) uplink!
             const double max_window_bps = fairshare
                 ? (static_cast<double>(32LL << 20) / rtt_sec)
                 : (static_cast<double>(4LL << 20) / rtt_sec);
@@ -156,8 +276,6 @@ struct MockState {
             carry_bytes -= static_cast<double>(parts_to_send * part_size);
 
             if (!fairshare) {
-                // Stock TDLib Mode::Greedy / Mode::Baseline:
-                // ResourceManager::satisfy_node gives 100% of 4 MiB budget to ONE file (first active) until done!
                 MockUploadFile* f = active_files[0];
                 int64_t add = parts_to_send * part_size;
                 f->uploaded = std::min(f->size, f->uploaded + add);
@@ -172,10 +290,8 @@ struct MockState {
                     {"file", make_file_json(*f)}
                 });
             } else {
-                // Option A Patched TDLib Mode::FairShare (32 MiB budget, 512 KiB round-robin quanta across ALL active files!)
                 std::vector<MockUploadFile*> touched;
                 for (int64_t p = 0; p < parts_to_send; ++p) {
-                    // Pick next unfinished active file in strict round-robin order
                     MockUploadFile* chosen = nullptr;
                     for (size_t tries = 0; tries < active_files.size(); ++tries) {
                         MockUploadFile* cand = active_files[(rr_cursor + tries) % active_files.size()];
@@ -230,9 +346,15 @@ std::string extract_input_file_path(const json& obj) {
 
 } // namespace
 
+#ifdef _WIN32
+#define TSB_EXPORT __declspec(dllexport)
+#else
+#define TSB_EXPORT
+#endif
+
 extern "C" {
 
-int td_create_client_id() {
+TSB_EXPORT int td_create_client_id() {
     auto& st = state();
     int cid = st.next_cid.fetch_add(1);
     std::lock_guard<std::mutex> lk(st.mu);
@@ -244,7 +366,7 @@ int td_create_client_id() {
     return cid;
 }
 
-const char* td_execute(const char* request) {
+TSB_EXPORT const char* td_execute(const char* request) {
     auto& st = state();
     json req;
     try { req = json::parse(request ? request : "{}"); } catch (...) { req = json::object(); }
@@ -257,7 +379,7 @@ const char* td_execute(const char* request) {
     return tls_exec_buf.c_str();
 }
 
-void td_send(int cid, const char* request) {
+TSB_EXPORT void td_send(int cid, const char* request) {
     auto& st = state();
     json req;
     try { req = json::parse(request ? request : "{}"); } catch (...) { return; }
@@ -293,8 +415,8 @@ void td_send(int cid, const char* request) {
         reply({
             {"@type", "user"},
             {"id", 100001},
-            {"first_name", "MockUser"},
-            {"usernames", {{"@type", "usernames"}, {"editable_username", "mock_tsb_user"}}}
+            {"first_name", "PseudoTGUser"},
+            {"usernames", {{"@type", "usernames"}, {"editable_username", "pseudo_tsb_user"}}}
         });
         return;
     }
@@ -303,37 +425,139 @@ void td_send(int cid, const char* request) {
         reply({{"@type", "proxy"}, {"id", ++pid}});
         return;
     }
-    if (t == "enableProxy" || t == "disableProxy" || t == "optimizeStorage" || t == "close" || t == "deleteFile" || t == "loadChats") {
+    if (t == "enableProxy" || t == "disableProxy" || t == "optimizeStorage" || t == "close" ||
+        t == "deleteFile" || t == "loadChats" || t == "setChatDraftMessage") {
         reply({{"@type", "ok"}});
         return;
     }
     if (t == "getChats") {
-        reply({{"@type", "chats"}, {"total_count", 1}, {"chat_ids", json::array({-1001792163365LL})}});
+        reply({{"@type", "chats"}, {"total_count", 2}, {"chat_ids", json::array({kPrimaryChatId, kArchiveChatId})}});
         return;
     }
     if (t == "getChat") {
-        int64_t ch_id = req.value("chat_id", -1001792163365LL);
-        reply({
+        int64_t ch_id = req.value("chat_id", kPrimaryChatId);
+        bool is_arch = (ch_id == kArchiveChatId);
+        json chat_obj = {
             {"@type", "chat"},
             {"id", ch_id},
-            {"title", "Mock Anime Abode Discussion Board"},
-            {"type", {{"@type", "chatTypeSupergroup"}, {"supergroup_id", 1792163365LL}, {"is_channel", false}}}
-        });
+            {"title", is_arch ? "Anime Abode Archive" : "Anime Abode Discussion Board"},
+            {"type", {{"@type", "chatTypeSupergroup"}, {"supergroup_id", is_arch ? 1792163366LL : 1792163365LL}, {"is_channel", false}}}
+        };
+        if (auto it = st.chat_messages.find(ch_id); it != st.chat_messages.end() && !it->second.empty()) {
+            chat_obj["last_message"] = it->second.back();
+        }
+        reply(chat_obj);
         return;
     }
     if (t == "getChatHistory") {
-        reply({{"@type", "messages"}, {"total_count", 0}, {"messages", json::array()}});
+        int64_t ch_id = req.value("chat_id", kPrimaryChatId);
+        int64_t from_mid = req.value("from_message_id", int64_t{0});
+        int limit = std::clamp(req.value("limit", 50), 1, 100);
+        json out = json::array();
+        auto it = st.chat_messages.find(ch_id);
+        if (it != st.chat_messages.end()) {
+            const auto& vec = it->second;
+            for (auto rit = vec.rbegin(); rit != vec.rend(); ++rit) {
+                int64_t mid = rit->value("id", int64_t{0});
+                if (from_mid > 0 && mid >= from_mid) continue;
+                out.push_back(*rit);
+                if (static_cast<int>(out.size()) >= limit) break;
+            }
+        }
+        reply({{"@type", "messages"}, {"total_count", out.size()}, {"messages", out}});
         return;
     }
     if (t == "getMessage") {
-        reply({{"@type", "message"}, {"id", req.value("message_id", int64_t{1})}, {"chat_id", req.value("chat_id", int64_t{0})}});
+        int64_t ch_id = req.value("chat_id", kPrimaryChatId);
+        int64_t mid = req.value("message_id", int64_t{0});
+        auto it = st.chat_messages.find(ch_id);
+        if (it != st.chat_messages.end()) {
+            for (const auto& m : it->second) {
+                if (m.value("id", int64_t{0}) == mid) {
+                    reply(m);
+                    return;
+                }
+            }
+        }
+        reply({{"@type", "message"}, {"id", mid}, {"chat_id", ch_id}});
+        return;
+    }
+    if (t == "deleteMessages") {
+        int64_t ch_id = req.value("chat_id", kPrimaryChatId);
+        std::vector<int64_t> del_td_ids;
+        if (req.contains("message_ids") && req["message_ids"].is_array()) {
+            for (const auto& x : req["message_ids"]) {
+                int64_t td_id = x.get<int64_t>();
+                del_td_ids.push_back(td_id);
+                st.deleted_message_ids.push_back(td_id >> 20);
+            }
+        }
+        if (auto it = st.chat_messages.find(ch_id); it != st.chat_messages.end()) {
+            auto& vec = it->second;
+            vec.erase(std::remove_if(vec.begin(), vec.end(), [&](const json& m) {
+                int64_t id = m.value("id", int64_t{0});
+                return std::find(del_td_ids.begin(), del_td_ids.end(), id) != del_td_ids.end();
+            }), vec.end());
+        }
+        st.persist_state_locked();
+        reply({{"@type", "ok"}});
+        st.push_locked({
+            {"@type", "updateDeleteMessages"},
+            {"@client_id", cid},
+            {"chat_id", ch_id},
+            {"message_ids", del_td_ids},
+            {"is_permanent", true},
+            {"from_cache", false}
+        });
+        return;
+    }
+    if (t == "forwardMessages") {
+        int64_t to_chat = req.value("chat_id", kArchiveChatId);
+        int64_t from_chat = req.value("from_chat_id", kPrimaryChatId);
+        json fwd_msgs = json::array();
+        json rec_ids = json::array();
+        if (req.contains("message_ids") && req["message_ids"].is_array()) {
+            for (const auto& x : req["message_ids"]) {
+                int64_t src_td_id = x.get<int64_t>();
+                int64_t src_mid = src_td_id >> 20;
+                rec_ids.push_back(src_mid);
+                json copy_m = {
+                    {"@type", "message"},
+                    {"id", st.next_mid.fetch_add(1) << 20},
+                    {"chat_id", to_chat},
+                    {"date", static_cast<int64_t>(std::time(nullptr))},
+                    {"is_outgoing", true},
+                    {"content", {{"@type", "messageText"}, {"text", {{"@type", "formattedText"}, {"text", "Forwarded #" + std::to_string(src_mid)}, {"entities", json::array()}}}}}
+                };
+                if (auto it = st.chat_messages.find(from_chat); it != st.chat_messages.end()) {
+                    for (const auto& m : it->second) {
+                        if (m.value("id", int64_t{0}) == src_td_id) {
+                            copy_m = m;
+                            copy_m["id"] = st.next_mid.fetch_add(1) << 20;
+                            copy_m["chat_id"] = to_chat;
+                            break;
+                        }
+                    }
+                }
+                st.chat_messages[to_chat].push_back(copy_m);
+                fwd_msgs.push_back(copy_m);
+            }
+        }
+        st.forwarded_records.push_back({
+            {"from_chat_id", from_chat},
+            {"to_chat_id", to_chat},
+            {"message_ids", rec_ids},
+            {"count", rec_ids.size()}
+        });
+        st.persist_state_locked();
+        reply({{"@type", "messages"}, {"total_count", fwd_msgs.size()}, {"messages", fwd_msgs}});
         return;
     }
     if (t == "preliminaryUploadFile") {
         std::string fpath = extract_input_file_path(req.value("file", json::object()));
         int prio = req.value("priority", 32);
         std::error_code ec;
-        int64_t fsz = std::filesystem::exists(fpath, ec) ? static_cast<int64_t>(std::filesystem::file_size(fpath, ec)) : (64LL << 20);
+        int64_t fsz = std::filesystem::exists(fpath, ec) ? static_cast<int64_t>(std::filesystem::file_size(fpath, ec)) : (16LL << 20);
         int fid = 0;
         if (auto it = st.fid_by_path.find(fpath); it != st.fid_by_path.end()) {
             fid = it->second;
@@ -369,7 +593,11 @@ void td_send(int cid, const char* request) {
         return;
     }
     if (t == "sendMessageAlbum") {
-        int64_t ch_id = req.value("chat_id", int64_t{0});
+        int64_t ch_id = req.value("chat_id", kPrimaryChatId);
+        int64_t reply_td = 0;
+        if (req.contains("reply_to") && req["reply_to"].is_object()) {
+            reply_td = req["reply_to"].value("message_id", int64_t{0});
+        }
         json msgs = json::array();
         std::vector<std::pair<int64_t, json>> committed;
         if (req.contains("input_message_contents") && req["input_message_contents"].is_array()) {
@@ -384,19 +612,31 @@ void td_send(int cid, const char* request) {
                     {"@type", "message"},
                     {"id", tmp_mid},
                     {"chat_id", ch_id},
+                    {"date", static_cast<int64_t>(std::time(nullptr))},
+                    {"is_outgoing", true},
                     {"sending_state", {{"@type", "messageSendingStatePending"}}},
                     {"content", {
                         {"@type", "messageDocument"},
                         {"document", {{"@type", "document"}, {"file_name", std::filesystem::path(fpath).filename().string()}, {"document", fobj}}}
                     }}
                 };
+                if (reply_td > 0) {
+                    m["reply_to"] = {{"@type", "messageReplyToMessage"}, {"chat_id", ch_id}, {"message_id", reply_td}};
+                }
                 msgs.push_back(m);
                 json m_ok = m;
                 m_ok.erase("sending_state");
                 m_ok["id"] = (st.next_mid.fetch_add(1)) << 20;
+                st.chat_messages[ch_id].push_back(m_ok);
                 committed.emplace_back(tmp_mid, m_ok);
             }
         }
+        st.album_sends.push_back({
+            {"chat_id", ch_id},
+            {"count", committed.size()},
+            {"reply_to_message_id", reply_td >> 20}
+        });
+        st.persist_state_locked();
         reply({{"@type", "messages"}, {"total_count", msgs.size()}, {"messages", msgs}});
         for (const auto& [old_id, m_ok] : committed) {
             st.push_locked({
@@ -409,29 +649,68 @@ void td_send(int cid, const char* request) {
         return;
     }
     if (t == "sendMessage") {
-        int64_t ch_id = req.value("chat_id", int64_t{0});
-        std::string fpath = extract_input_file_path(req.value("input_message_content", json::object()));
-        int64_t tmp_mid = st.next_mid.fetch_add(1) << 20;
-        int fid = st.fid_by_path.count(fpath) ? st.fid_by_path[fpath] : st.next_fid.fetch_add(1);
-        json fobj = st.files_by_id.count(fid)
-            ? MockState::make_file_json(st.files_by_id[fid])
-            : json{{"@type", "file"}, {"id", fid}, {"size", 0}, {"remote", {{"@type", "remoteFile"}, {"is_uploading_completed", true}, {"is_uploading_active", false}}}};
-        json m = {
-            {"@type", "message"},
-            {"id", tmp_mid},
-            {"chat_id", ch_id},
-            {"content", {
-                {"@type", "messageDocument"},
-                {"document", {{"@type", "document"}, {"file_name", std::filesystem::path(fpath).filename().string()}, {"document", fobj}}}
-            }}
-        };
+        int64_t ch_id = req.value("chat_id", kPrimaryChatId);
+        int64_t reply_td = 0;
+        if (req.contains("reply_to") && req["reply_to"].is_object()) {
+            reply_td = req["reply_to"].value("message_id", int64_t{0});
+        }
+        json imc = req.value("input_message_content", json::object());
+        std::string imc_type = imc.value("@type", "");
+        int64_t new_mid = st.next_mid.fetch_add(1) << 20;
+        json m;
+        if (imc_type == "inputMessageText") {
+            json ft = imc.value("text", json{{"@type", "formattedText"}, {"text", ""}, {"entities", json::array()}});
+            m = {
+                {"@type", "message"},
+                {"id", new_mid},
+                {"chat_id", ch_id},
+                {"date", static_cast<int64_t>(std::time(nullptr))},
+                {"is_outgoing", true},
+                {"content", {{"@type", "messageText"}, {"text", ft}}}
+            };
+            if (reply_td > 0) {
+                m["reply_to"] = {{"@type", "messageReplyToMessage"}, {"chat_id", ch_id}, {"message_id", reply_td}};
+            }
+            st.sent_text_count += 1;
+            st.sent_texts.push_back({
+                {"chat_id", ch_id},
+                {"message_id", new_mid >> 20},
+                {"text", ft.value("text", "")},
+                {"entities", ft.value("entities", json::array())},
+                {"reply_to_message_id", reply_td >> 20}
+            });
+            st.chat_messages[ch_id].push_back(m);
+            st.persist_state_locked();
+        } else {
+            std::string fpath = extract_input_file_path(imc);
+            int fid = st.fid_by_path.count(fpath) ? st.fid_by_path[fpath] : st.next_fid.fetch_add(1);
+            json fobj = st.files_by_id.count(fid)
+                ? MockState::make_file_json(st.files_by_id[fid])
+                : json{{"@type", "file"}, {"id", fid}, {"size", 0}, {"remote", {{"@type", "remoteFile"}, {"is_uploading_completed", true}, {"is_uploading_active", false}}}};
+            m = {
+                {"@type", "message"},
+                {"id", new_mid},
+                {"chat_id", ch_id},
+                {"date", static_cast<int64_t>(std::time(nullptr))},
+                {"is_outgoing", true},
+                {"content", {
+                    {"@type", "messageDocument"},
+                    {"document", {{"@type", "document"}, {"file_name", std::filesystem::path(fpath).filename().string()}, {"document", fobj}}}
+                }}
+            };
+            if (reply_td > 0) {
+                m["reply_to"] = {{"@type", "messageReplyToMessage"}, {"chat_id", ch_id}, {"message_id", reply_td}};
+            }
+            st.chat_messages[ch_id].push_back(m);
+            st.persist_state_locked();
+        }
         reply(m);
         return;
     }
     reply({{"@type", "ok"}});
 }
 
-const char* td_receive(double timeout) {
+TSB_EXPORT const char* td_receive(double timeout) {
     auto& st = state();
     std::unique_lock<std::mutex> lk(st.mu);
     if (st.out_q.empty()) {

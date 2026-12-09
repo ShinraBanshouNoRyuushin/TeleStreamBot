@@ -1701,9 +1701,15 @@ public:
                 }
                 bool can_comment = m.value("can_get_message_thread", false) || reply_count > 0;
                 int64_t reply_to_mid = 0;
+                std::string reply_to_quote;
                 if (m.contains("reply_to") && m["reply_to"].is_object()) {
-                    int64_t rtd = m["reply_to"].value("message_id", int64_t{0});
+                    const auto& rt = m["reply_to"];
+                    int64_t rtd = rt.value("message_id", int64_t{0});
                     if (rtd > 0) reply_to_mid = rtd >> 20;
+                    if (rt.contains("quote") && rt["quote"].is_object() &&
+                        rt["quote"].contains("text") && rt["quote"]["text"].is_object()) {
+                        reply_to_quote = rt["quote"]["text"].value("text", "");
+                    }
                 }
                 std::string text;
                 json entities = json::array();
@@ -1784,6 +1790,7 @@ public:
                     {"can_comment", can_comment},
                     {"reactions", reactions_arr},
                     {"reply_to_message_id", reply_to_mid},
+                    {"reply_to_preview", reply_to_quote},
                     {"is_outgoing", m.value("is_outgoing", false)},
                     {"is_pinned", m.value("is_pinned", false)},
                     {"media_album_id", m.contains("media_album_id") ? (m["media_album_id"].is_string() ? m["media_album_id"].get<std::string>() : std::to_string(m.value("media_album_id", int64_t{0}))) : "0"},
@@ -1815,6 +1822,48 @@ public:
             } else {
                 if (!advanced || oldest_td_mid == cur_from_msg) break;
                 cur_from_msg = oldest_td_mid;
+            }
+        }
+        // v4.45.0 Bug 1 Fix: Resolve reply_to_preview for all replied messages (in-batch first, then cached getMessage fallback)
+        if (out_items.is_array() && !out_items.empty()) {
+            std::unordered_map<int64_t, std::string> batch_preview;
+            for (const auto& it : out_items) {
+                int64_t mid = it.value("message_id", int64_t{0});
+                if (mid <= 0) continue;
+                std::string p = trim_copy(it.value("text", ""));
+                if (p.empty()) p = trim_copy(it.value("file_name", ""));
+                if (!p.empty()) batch_preview[mid] = p.substr(0, 140);
+            }
+            std::unordered_map<int64_t, std::string> fetched_preview;
+            int remote_lookups = 0;
+            for (auto& it : out_items) {
+                int64_t rmid = it.value("reply_to_message_id", int64_t{0});
+                if (rmid <= 0) continue;
+                if (!trim_copy(it.value("reply_to_preview", "")).empty()) continue;
+                if (auto bit = batch_preview.find(rmid); bit != batch_preview.end()) {
+                    it["reply_to_preview"] = bit->second;
+                    continue;
+                }
+                if (auto fit = fetched_preview.find(rmid); fit != fetched_preview.end()) {
+                    it["reply_to_preview"] = fit->second;
+                    continue;
+                }
+                if (remote_lookups < 8) {
+                    ++remote_lookups;
+                    auto rmsg = send_sync(cid, {{"@type", "getMessage"}, {"chat_id", td_chat_id}, {"message_id", rmid << 20}}, 1500);
+                    std::string rp;
+                    if (rmsg && rmsg->value("@type", "") == "message" && rmsg->contains("content") && (*rmsg)["content"].is_object()) {
+                        const auto& rc = (*rmsg)["content"];
+                        if (rc.contains("text") && rc["text"].is_object()) rp = rc["text"].value("text", "");
+                        else if (rc.contains("caption") && rc["caption"].is_object()) rp = rc["caption"].value("text", "");
+                        if (rp.empty() && rc.contains("document") && rc["document"].is_object()) rp = rc["document"].value("file_name", "");
+                        if (rp.empty() && rc.contains("video") && rc["video"].is_object()) rp = rc["video"].value("file_name", "");
+                        rp = trim_copy(rp);
+                        if (rp.size() > 140) rp.resize(140);
+                    }
+                    fetched_preview[rmid] = rp;
+                    if (!rp.empty()) it["reply_to_preview"] = rp;
+                }
             }
         }
         {
@@ -4599,10 +4648,8 @@ public:
         int64_t td_chat_id = group_snaps[0].td_chat_id;
         int64_t reply_mid = group_snaps[0].reply_to_message_id;
         int64_t rtd = normalize_td_reply_id(reply_mid);
-        send_sync(cid, {{"@type", "getChat"}, {"chat_id", td_chat_id}}, 5000);
-        if (rtd > 0) {
-            send_sync(cid, {{"@type", "getMessage"}, {"chat_id", td_chat_id}, {"message_id", rtd}}, 3000);
-        }
+        // v4.45.0 Bug 3 Fix: Defer getChat/getMessage warmup until right before sendMessageAlbum so
+        // preliminaryUploadFile begins saturating the uplink IMMEDIATELY at t=0ms with zero initiation delay!
 
         // v4.42.0 Strict Batch-of-N Barrier Upload Scheduler (Zero Preemption, Zero Byte Loss, Zero Scrambling)
         // Upstream TDLib (FileUploadManager.cpp:22 + ResourceManager.cpp:119-128) allocates its 4 MiB in-flight
@@ -4682,18 +4729,18 @@ public:
                     return true;
                 };
 
-                size_t batch_num = 0;
-                for (size_t batch_start = 0;
-                     !pre_aborted && !pre_failed && batch_start < group_snaps.size();
-                     batch_start += static_cast<size_t>(grp_conc)) {
-                    ++batch_num;
-                    const size_t batch_end = std::min(group_snaps.size(), batch_start + static_cast<size_t>(grp_conc));
-                    std::vector<size_t> batch_active;
-                    auto t_batch0 = std::chrono::steady_clock::now();
+                // v4.45.0 Bug 3 Fix: Smooth Continuous Sliding Window of N (up to 8) — Zero Idle Slots, Zero Preemption!
+                // Immediately stage up to grp_conc files; the instant ANY 1 file finishes, immediately start the next queued file!
+                std::vector<size_t> active_window;
+                size_t next_idx = 0;
+                auto t_win0 = std::chrono::steady_clock::now();
 
-                    // Stage ALL files in this batch immediately in strict FIFO order (priorities 32, 31, ..., 25)
-                    for (size_t idx = batch_start; idx < batch_end; ++idx) {
+                auto refill_window = [&](bool is_initial) {
+                    while (!pre_aborted && !pre_failed &&
+                           active_window.size() < static_cast<size_t>(grp_conc) &&
+                           next_idx < group_snaps.size()) {
                         if (upload_cancel_gen_.load() != my_cancel_gen) { pre_aborted = true; break; }
+                        const size_t idx = next_idx++;
                         bool still_queued = false;
                         {
                             std::lock_guard<std::mutex> lk(uploads_mu_);
@@ -4705,46 +4752,53 @@ public:
                             }
                         }
                         if (!still_queued) continue;
-                        const int prio = 32; // Equal priority (32) across all active files in the batch
-                        if (!start_one_fifo(idx, prio, batch_active)) {
+                        if (!start_one_fifo(idx, 32, active_window)) {
                             if (!pre_aborted) pre_failed = true;
                             break;
                         }
+                        if (!is_initial) {
+                            hub_.io_trace("UPLOAD", "tdlib_window_refill", group_snaps[idx].file_name,
+                                          static_cast<int64_t>(active_window.size()),
+                                          {{"fifo_idx", idx}, {"active_window", active_window.size()}, {"grp_conc", grp_conc}});
+                        }
                     }
-                    if (pre_aborted || pre_failed) break;
+                };
 
-                    hub_.io_trace("UPLOAD", "tdlib_batch_staged", group_snaps[0].group_id,
-                                  static_cast<int64_t>(batch_active.size()),
-                                  {{"batch_num", batch_num}, {"batch_start", batch_start}, {"batch_end", batch_end},
-                                   {"staged_active", batch_active.size()}, {"grp_conc", grp_conc}});
+                refill_window(true);
+                hub_.io_trace("UPLOAD", "tdlib_batch_staged", group_snaps[0].group_id,
+                              static_cast<int64_t>(active_window.size()),
+                              {{"scheduler", "sliding_window"}, {"staged_active", active_window.size()},
+                               {"next_idx", next_idx}, {"total_items", group_snaps.size()}, {"grp_conc", grp_conc}});
 
-                    // Strict Batch Barrier: wait until EVERY file in this batch finishes (zero preemption, zero sliding window!)
-                    while (!pre_aborted && !batch_active.empty()) {
-                        if (upload_cancel_gen_.load() != my_cancel_gen) { pre_aborted = true; break; }
-                        std::this_thread::sleep_for(std::chrono::milliseconds(200));
-                        std::vector<size_t> still_active;
-                        {
-                            std::lock_guard<std::mutex> lk(uploads_mu_);
-                            for (size_t aidx : batch_active) {
-                                const auto& aid = group_snaps[aidx].id;
-                                for (const auto& j : upload_jobs_) {
-                                    if (j.id == aid) {
-                                        if (j.status == "uploading" && !(j.progress_pct >= 99.0 && j.uploaded_bytes >= j.total_bytes && j.total_bytes > 0)) {
-                                            still_active.push_back(aidx);
-                                        }
-                                        break;
+                while (!pre_aborted && !pre_failed && (!active_window.empty() || next_idx < group_snaps.size())) {
+                    if (upload_cancel_gen_.load() != my_cancel_gen) { pre_aborted = true; break; }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    std::vector<size_t> still_active;
+                    {
+                        std::lock_guard<std::mutex> lk(uploads_mu_);
+                        for (size_t aidx : active_window) {
+                            const auto& aid = group_snaps[aidx].id;
+                            for (const auto& j : upload_jobs_) {
+                                if (j.id == aid) {
+                                    if (j.status == "uploading" && !(j.progress_pct >= 99.0 && j.uploaded_bytes >= j.total_bytes && j.total_bytes > 0)) {
+                                        still_active.push_back(aidx);
                                     }
+                                    break;
                                 }
                             }
                         }
-                        batch_active = std::move(still_active);
                     }
-                    auto batch_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                        std::chrono::steady_clock::now() - t_batch0).count();
-                    hub_.io_trace("UPLOAD", "tdlib_batch_completed", group_snaps[0].group_id,
-                                  static_cast<int64_t>(batch_end - batch_start),
-                                  {{"batch_num", batch_num}, {"duration_ms", batch_ms}, {"aborted", pre_aborted}});
+                    const bool slot_freed = still_active.size() < active_window.size();
+                    active_window = std::move(still_active);
+                    if ((slot_freed || active_window.size() < static_cast<size_t>(grp_conc)) && next_idx < group_snaps.size()) {
+                        refill_window(false);
+                    }
                 }
+                auto win_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - t_win0).count();
+                hub_.io_trace("UPLOAD", "tdlib_batch_completed", group_snaps[0].group_id,
+                              static_cast<int64_t>(group_snaps.size()),
+                              {{"scheduler", "sliding_window"}, {"duration_ms", win_ms}, {"aborted", pre_aborted}});
                 if (pre_aborted || upload_cancel_gen_.load() != my_cancel_gen) return;
             }
         }
@@ -4775,6 +4829,12 @@ public:
             group_snaps = std::move(surviving_snaps);
             abs_paths = std::move(surviving_paths);
             all_ids = std::move(surviving_ids);
+        }
+
+        // Warm TDLib chat/reply message cache right before committing the album (zero startup delay during upload)
+        send_sync(cid, {{"@type", "getChat"}, {"chat_id", td_chat_id}}, 3000);
+        if (rtd > 0) {
+            send_sync(cid, {{"@type", "getMessage"}, {"chat_id", td_chat_id}, {"message_id", rtd}}, 2000);
         }
 
         auto make_album_req = [&](bool legacy_unwrapped) {
@@ -5003,9 +5063,8 @@ public:
                                 break;
                             }
                         } else {
-                            // v4.42.0 Strict Batch Barrier: wait until active batch of up to max_slots finishes completely
-                            // before staging the next batch (never trickle-start item 9 while batch 1 is finishing!)
-                            if (any_group_active || !groups_to_launch.empty() || active_upload_slots_.load() > 0) break;
+                            // v4.45.0 Smooth Sliding Window: refill any freed slot immediately up to max_slots (8)
+                            if (any_group_active || !groups_to_launch.empty()) break;
                             j.status = "uploading";
                             j.retry_interval_sec = retry_iv;
                             single_to_launch.push_back(j);

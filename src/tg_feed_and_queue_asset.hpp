@@ -109,7 +109,6 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     .tsb-sel-act-btn:active { transform: translateY(0); }
     .tsb-sel-act-btn.forward { background: #22c55e; color: #052e16; }
     .tsb-sel-act-btn.delete  { background: #e11d48; color: #ffffff; }
-    .tsb-sel-act-btn.playlist { background: #38bdf8; color: #082f49; }
     .tsb-sel-cancel-btn {
       margin-left: auto; background: transparent; border: 1px solid rgba(148,163,184,0.35);
       color: #cbd5e1; padding: 6px 14px; border-radius: 6px; font-size: 12px;
@@ -226,9 +225,20 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       background: rgba(100, 181, 246, 0.14); color: #9bd0ff;
     }
     .tg-reply-quote {
-      border-left: 3px solid #64b5f6; padding: 2px 8px; margin: 1px 0;
-      background: rgba(100, 181, 246, 0.08); border-radius: 0 6px 6px 0;
-      font-size: 11.5px; color: #9db8df;
+      border-left: 3px solid #ff4d6d; padding: 4px 9px; margin: 2px 0 6px 0;
+      background: rgba(255, 77, 109, 0.11); border-radius: 0 6px 6px 0;
+      font-size: 11.5px; color: #dce8ff; cursor: pointer;
+      display: flex; flex-direction: column; gap: 1px; max-width: 100%; overflow: hidden;
+      transition: background 0.12s ease;
+    }
+    .tg-reply-quote:hover { background: rgba(255, 77, 109, 0.19); }
+    .tg-reply-quote-author {
+      font-weight: 700; font-size: 11.5px; color: #ff7a92;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .tg-reply-quote-text {
+      font-size: 11.5px; color: #c7d7f2;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
     .tg-caption {
       font-size: 13.5px; color: #eef4ff; line-height: 1.38; word-break: break-word; white-space: pre-wrap;
@@ -2087,10 +2097,8 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     hdr.classList.toggle('tsb-sel-active', cnt > 0);
     const fwdCnt = document.getElementById('tsb-sel-fwd-cnt');
     const delCnt = document.getElementById('tsb-sel-del-cnt');
-    const plCnt  = document.getElementById('tsb-sel-pl-cnt');
     if (fwdCnt) fwdCnt.textContent = String(cnt);
     if (delCnt) delCnt.textContent = String(cnt);
-    if (plCnt)  plCnt.textContent  = String(cnt);
   }
 
   function clearAllSelection() {
@@ -2574,7 +2582,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         const midKey = String(it.message_id);
         const rxSig = Array.isArray(it.reactions) ? it.reactions.map(r => r.emoji + r.count).join(',') : '';
         const rmSig = (it.rich_message && Array.isArray(it.rich_message.blocks)) ? ('rm:' + it.rich_message.blocks.length) : '';
-        const rowSig = `${it.text || ''}|${it.edit_date || 0}|${it.reply_count || 0}|${it.views || 0}|${rxSig}|${it.file_name || ''}|${rmSig}`;
+        const rowSig = `${it.text || ''}|${it.edit_date || 0}|${it.reply_count || 0}|${it.views || 0}|${rxSig}|${it.file_name || ''}|${rmSig}|r:${it.reply_to_message_id || 0}:${it.reply_to_preview || ''}`;
         const cachedRow = existingRowMap.get(midKey);
         if (cachedRow && cachedRow.dataset.tsbSig === rowSig) {
           frag.appendChild(cachedRow);
@@ -2635,6 +2643,30 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           hdr.className = 'tg-bubble-sender';
           hdr.textContent = it.sender_name || channelTitle;
           row.appendChild(hdr);
+
+          // v4.45.0 Bug 1 Fix: Render clickable Telegram reply-quote banner whenever message replies to another message
+          const replyMid = Number(it.reply_to_message_id || 0);
+          if (replyMid > 0) {
+            const refItem = tgItemCache.get(replyMid) || (tgMasterItems || []).find(x => Number(x.message_id) === replyMid);
+            const rAuthor = (refItem && refItem.sender_name) ? refItem.sender_name : channelTitle;
+            const rSnippetRaw = (it.reply_to_preview && String(it.reply_to_preview).trim())
+              || (refItem && ((refItem.text && refItem.text.trim()) || refItem.file_name || ''))
+              || `Message #${replyMid}`;
+            const rSnippet = String(rSnippetRaw).replace(/\s+/g, ' ').slice(0, 120);
+            const rq = document.createElement('div');
+            rq.className = 'tg-reply-quote';
+            rq.dataset.replyToId = String(replyMid);
+            rq.title = `Jump to replied message #${replyMid}`;
+            rq.innerHTML = `<div class="tg-reply-quote-author">${escHtml(rAuthor)}</div><div class="tg-reply-quote-text">${escHtml(rSnippet)}</div>`;
+            rq.addEventListener('click', (ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+              if (typeof window.__tsbJumpToMessageInstant === 'function') {
+                window.__tsbJumpToMessageInstant(it.chat_id, replyMid);
+              }
+            });
+            row.appendChild(rq);
+          }
 
           if (isPhoto) {
             const mw = document.createElement('div');
@@ -5373,6 +5405,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     const t = e.target;
     if (!t || !t.closest) return;
     if (t.closest('#channel-items') ||
+        t.closest('#tsb-tg-sel-bar') ||
         t.closest('#tsb-tg-ctx-wrap') ||
         t.closest('#tsb-tg-dialog-bg') ||
         t.closest('#tsb-live-modal-bg') ||
@@ -6788,9 +6821,103 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
 
     oldEl.parentNode.replaceChild(div, oldEl);
 
+    // v4.45.0 Bug 4 Fix: Parse Telegram Desktop rich-text HTML clipboard (bold, italic, underline, strike, code, pre, spoiler, quote, links)
+    function sanitizeTelegramClipboardHtml(rawHtml) {
+      if (!rawHtml || typeof rawHtml !== 'string') return '';
+      const doc = new DOMParser().parseFromString(rawHtml, 'text/html');
+      const out = document.createDocumentFragment();
+      const hasRichTag = (root) => !!root.querySelector('b,strong,i,em,u,s,strike,del,code,pre,blockquote,a[href],tg-spoiler,[class*="spoiler"],[style*="font-weight"],[style*="font-style"],[style*="text-decoration"]');
+      if (!hasRichTag(doc.body)) return '';
+
+      const convert = (node) => {
+        if (node.nodeType === 3) return document.createTextNode(node.nodeValue || '');
+        if (node.nodeType !== 1) return null;
+        const tag = node.tagName.toUpperCase();
+        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'META' || tag === 'LINK') return null;
+        if (tag === 'BR') return document.createElement('br');
+
+        const inner = document.createDocumentFragment();
+        for (const ch of node.childNodes) {
+          const c = convert(ch);
+          if (c) inner.appendChild(c);
+        }
+
+        let wrap = null;
+        const st = (node.getAttribute('style') || '').toLowerCase();
+        const cls = (node.className && typeof node.className === 'string') ? node.className.toLowerCase() : '';
+        const isSpoiler = tag === 'TG-SPOILER' || cls.includes('spoiler') || node.dataset?.fmt === 'spoiler';
+        if (tag === 'B' || tag === 'STRONG' || /font-weight\s*:\s*(bold|[6-9]00)/.test(st)) wrap = document.createElement('b');
+        else if (tag === 'I' || tag === 'EM' || /font-style\s*:\s*italic/.test(st)) wrap = document.createElement('i');
+        else if (tag === 'U' || /text-decoration[^;]*underline/.test(st)) wrap = document.createElement('u');
+        else if (tag === 'S' || tag === 'STRIKE' || tag === 'DEL' || /text-decoration[^;]*line-through/.test(st)) wrap = document.createElement('s');
+        else if (tag === 'CODE') wrap = document.createElement('code');
+        else if (tag === 'PRE') wrap = document.createElement('pre');
+        else if (tag === 'BLOCKQUOTE') wrap = document.createElement('blockquote');
+        else if (tag === 'A' && node.getAttribute('href')) {
+          const href = node.getAttribute('href').trim();
+          if (/^(https?:\/\/|tg:\/\/|mailto:)/i.test(href)) {
+            wrap = document.createElement('a');
+            wrap.href = href;
+            wrap.target = '_blank';
+            wrap.rel = 'noopener noreferrer';
+          }
+        } else if (isSpoiler) {
+          wrap = document.createElement('span');
+          wrap.className = 'tg-spoiler-edit';
+          wrap.dataset.fmt = 'spoiler';
+        }
+
+        if (wrap) {
+          wrap.appendChild(inner);
+          return wrap;
+        }
+        if ((tag === 'P' || tag === 'DIV') && node.nextSibling) {
+          inner.appendChild(document.createElement('br'));
+        }
+        return inner;
+      };
+
+      for (const ch of doc.body.childNodes) {
+        const c = convert(ch);
+        if (c) out.appendChild(c);
+      }
+      const tmp = document.createElement('div');
+      tmp.appendChild(out);
+      return tmp.innerHTML;
+    }
+
     div.addEventListener('paste', (e) => {
       e.preventDefault();
-      const txt = (e.clipboardData || window.clipboardData)?.getData('text/plain') || '';
+      const cd = e.clipboardData || window.clipboardData;
+      const html = cd?.getData('text/html') || '';
+      const cleanHtml = sanitizeTelegramClipboardHtml(html);
+      if (cleanHtml) {
+        const sel = window.getSelection();
+        if (sel && sel.rangeCount > 0) {
+          const range = sel.getRangeAt(0);
+          range.deleteContents();
+          const holder = document.createElement('div');
+          holder.innerHTML = cleanHtml;
+          const frag = document.createDocumentFragment();
+          let lastNode = null;
+          while (holder.firstChild) {
+            lastNode = holder.firstChild;
+            frag.appendChild(lastNode);
+          }
+          range.insertNode(frag);
+          if (lastNode) {
+            range.setStartAfter(lastNode);
+            range.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(range);
+          }
+        } else {
+          div.innerHTML += cleanHtml;
+        }
+        div.dispatchEvent(new Event('input', { bubbles: true }));
+        return;
+      }
+      const txt = cd?.getData('text/plain') || '';
       document.execCommand('insertText', false, txt);
     });
 
@@ -6807,6 +6934,9 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
         if (__tsbMainComposeMode.mode !== 'none') return;
         e.preventDefault();
+        // v4.45.0 Bug 5 Fix: Stop app.js's duplicate keydown Enter listener on the same element from also calling channelSubmitCompose()!
+        e.stopImmediatePropagation();
+        e.stopPropagation();
         const sendBtn = document.getElementById('channel-compose-submit') || div.closest('.telegram-composer')?.querySelector('button[type="submit"], button:last-of-type');
         if (sendBtn) sendBtn.click();
       }
@@ -6822,12 +6952,26 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', upgradeComposerToWysiwyg);
 
   const __tsbBaseFetch2 = window.fetch;
+  let __tsbLastSendSig = '';
+  let __tsbLastSendTs = 0;
   window.fetch = async function(input, init) {
     try {
       const url = typeof input === 'string' ? input : (input && input.url) || '';
       if (init && init.method === 'POST' && typeof init.body === 'string' &&
           (url.includes('/api/channel-browser/send') || url.includes('/api/channel-browser/reply') ||
            url.includes('/api/channel-browser/edit') || url.includes('/api/channel-browser/comment'))) {
+        if (url.includes('/api/channel-browser/send') || url.includes('/api/channel-browser/reply')) {
+          const sig = url + '|' + init.body;
+          const nowTs = Date.now();
+          if (sig === __tsbLastSendSig && (nowTs - __tsbLastSendTs) < 600) {
+            return new Response(JSON.stringify({ ok: true, deduplicated: true }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          __tsbLastSendSig = sig;
+          __tsbLastSendTs = nowTs;
+        }
         const b = JSON.parse(init.body);
         if (!Array.isArray(b.entities) || !b.entities.length) {
           const inp = document.getElementById('channel-compose-input');
@@ -8884,7 +9028,6 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           <div id="tsb-tg-sel-bar">
             <button type="button" class="tsb-sel-act-btn forward" id="tsb-sel-fwd-btn">Forward <span id="tsb-sel-fwd-cnt">0</span></button>
             <button type="button" class="tsb-sel-act-btn delete" id="tsb-sel-del-btn">Delete <span id="tsb-sel-del-cnt">0</span></button>
-            <button type="button" class="tsb-sel-act-btn playlist" id="tsb-sel-pl-btn">Playlist <span id="tsb-sel-pl-cnt">0</span></button>
             <button type="button" class="tsb-sel-cancel-btn" id="tsb-sel-cancel-btn">Cancel</button>
           </div>
         </div>
@@ -9387,18 +9530,24 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     });
     // v4.37.0 Telegram Desktop TopBarWidget Selection Actions + Delete/Backspace/Escape keybinds
     // (1:1 port of history_view_top_bar_widget.cpp & history_view_list_widget.cpp:4337)
-    shell.querySelector('#tsb-sel-fwd-btn')?.addEventListener('click', () => {
-      const items = selState.orderedIds.map(id => tgItemCache.get(id)).filter(Boolean);
+    const resolveSelectedItems = () => selState.orderedIds
+      .map(id => tgItemCache.get(Number(id)) || (tgMasterItems || []).find(x => Number(x.message_id) === Number(id)))
+      .filter(Boolean);
+    shell.querySelector('#tsb-sel-fwd-btn')?.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const items = resolveSelectedItems();
       if (items.length) openForwardShareBox(items);
     });
-    shell.querySelector('#tsb-sel-del-btn')?.addEventListener('click', () => {
-      const items = selState.orderedIds.map(id => tgItemCache.get(id)).filter(Boolean);
+    shell.querySelector('#tsb-sel-del-btn')?.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const items = resolveSelectedItems();
       if (items.length) openDeleteMessagesBox(items, () => clearAllSelection());
     });
-    shell.querySelector('#tsb-sel-pl-btn')?.addEventListener('click', () => {
-      if (selState.orderedIds.length) buildOrderedPlaylistAndOpen('playlist');
-    });
-    shell.querySelector('#tsb-sel-cancel-btn')?.addEventListener('click', () => {
+    shell.querySelector('#tsb-sel-cancel-btn')?.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
       clearAllSelection();
     });
     if (!window.__tsbDelKeyBound) {

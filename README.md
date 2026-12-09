@@ -9,6 +9,9 @@
 [![C++23](https://img.shields.io/badge/Standard-C%2B%2B23-00599C?logo=cplusplus&logoColor=white)](Makefile)
 [![TDLib Patch](https://img.shields.io/badge/TDLib-Fair--Share%2032%20MiB-8A2BE2)](tdlib_patch/tdlib_fairshare_32mb_upload.patch)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D6?logo=windows&logoColor=white)](https://github.com/EienNoRyu/TeleStreamBot/releases/latest)
+[![Issues](https://img.shields.io/github/issues/EienNoRyu/TeleStreamBot)](https://github.com/EienNoRyu/TeleStreamBot/issues)
+[![Pull Requests](https://img.shields.io/github/issues-pr/EienNoRyu/TeleStreamBot)](https://github.com/EienNoRyu/TeleStreamBot/pulls)
+[![Dev Build Cache](https://img.shields.io/badge/Dev%20Cache-Single%20dev%20Branch-blue)](https://github.com/EienNoRyu/TeleStreamBot/tree/dev)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 </div>

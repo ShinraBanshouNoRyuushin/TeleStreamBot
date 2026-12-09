@@ -56,7 +56,7 @@ def main():
         parsed = yaml.safe_load(yml_text)
         assert "jobs" in parsed and "tdlib-permanent-cache" in parsed["jobs"]
         assert "build-and-permanent-release" in parsed["jobs"]
-        assert "linux-lbbdsa-tests" in parsed["jobs"]
+        assert "windows-lbbdsa-tests" in parsed["jobs"]
         print("[PASS] 1. Workflow YAML parsed cleanly with PyYAML (3 jobs verified)")
     except ImportError:
         assert "tdlib-permanent-cache:" in yml_text and "build-and-permanent-release:" in yml_text
@@ -166,7 +166,8 @@ def main():
             check=True, capture_output=True, text=True,
         )
         assert "ghp_MOCK_TEST_TOKEN_12345" not in r_init.stdout
-        assert (stat.S_IMODE(cfg_path.stat().st_mode)) == 0o600
+        if os.name != "nt":
+            assert (stat.S_IMODE(cfg_path.stat().st_mode)) == 0o600
         print("[PASS] 2. `init` verified repo, wrote 0600 github_token.json, zero token echo")
 
         # 3. Test `publish --zip`
