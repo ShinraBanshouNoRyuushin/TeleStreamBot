@@ -914,7 +914,7 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
     .tsb-inpane-back:hover { background: #e94560; border-color: #e94560; color: #fff; }
     .tsb-inpane-title { font-size: 15px; font-weight: 700; color: #eef4ff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .tsb-inpane-sub { font-size: 12px; color: #8ea6cb; }
-    .tsb-inpane-post {
+    .tsb-inpane-post { max-height: 140px; overflow-y: auto;
       padding: 12px 16px; background: #132544; border-bottom: 1px solid #1f3358; flex-shrink: 0;
     }
     .tsb-inpane-feed {
@@ -1043,6 +1043,105 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
       margin-top: 12px; padding: 11px 14px; border-radius: 10px;
       background: #10203d; border: 1px solid #213863;
     }
+
+    /* =====================================================================
+       v4.16.0 1:1 Telegram Formatting Entities + SlideAnimation + SendFilesBox
+       ===================================================================== */
+    .tg-spoiler {
+      background: rgba(148, 163, 184, 0.35); color: transparent; border-radius: 4px;
+      padding: 0 3px; cursor: pointer; user-select: none;
+      text-shadow: 0 0 8px rgba(203, 213, 225, 0.75); transition: all 0.18s ease;
+    }
+    .tg-spoiler.revealed {
+      background: rgba(148, 163, 184, 0.14); color: inherit; text-shadow: none; user-select: text;
+    }
+    .tg-code {
+      font-family: ui-monospace, Consolas, 'Cascadia Code', monospace; font-size: 0.9em;
+      background: rgba(56, 189, 248, 0.14); color: #7dd3fc; padding: 1px 5px; border-radius: 4px;
+      cursor: pointer;
+    }
+    .tg-pre {
+      margin: 6px 0; background: #081326; border: 1px solid #1f355c; border-radius: 8px;
+      overflow: hidden; font-family: ui-monospace, Consolas, monospace; font-size: 12px;
+    }
+    .tg-pre-hdr {
+      display: flex; align-items: center; justify-content: space-between; padding: 4px 10px;
+      background: #0d1d3a; border-bottom: 1px solid #1b3157; font-size: 11px; color: #8ea6cb;
+    }
+    .tg-pre-copy {
+      background: transparent; border: 1px solid #2b4570; color: #cbd5e1; border-radius: 4px;
+      padding: 1px 7px; font-size: 10.5px; cursor: pointer;
+    }
+    .tg-pre-copy:hover { background: #e94560; border-color: #e94560; color: #fff; }
+    .tg-pre code { display: block; padding: 8px 10px; overflow-x: auto; color: #dbeafe; white-space: pre; }
+    .tg-quote {
+      margin: 5px 0; padding: 6px 10px; border-left: 3px solid #38bdf8;
+      background: rgba(56, 189, 248, 0.08); border-radius: 0 7px 7px 0;
+      color: #cbd5e1; font-size: 0.94em;
+    }
+    .tg-bot-cmd { color: #38bdf8; font-family: ui-monospace, Consolas, monospace; }
+
+    /* Scoped In-Column Comments Slide Stage (1:1 tdesktop window_slide_animation.cpp) */
+    .tsb-slide-stage {
+      position: relative !important; overflow: hidden !important;
+    }
+    .tsb-feed-under {
+      transition: transform 240ms cubic-bezier(0.075, 0.82, 0.165, 1), opacity 220ms ease;
+    }
+    .tsb-feed-under.slid-out {
+      transform: translateX(-24%); opacity: 0.18; pointer-events: none;
+    }
+    #tsb-comments-inpane {
+      position: absolute !important; inset: 0 !important; z-index: 30;
+      margin-top: 0 !important; height: 100% !important; min-height: 0 !important;
+      display: flex !important; flex-direction: column;
+      background: #0d1b33; border: 1px solid #1f3358; border-radius: 10px; overflow: hidden;
+      transform: translateX(100%); opacity: 0; pointer-events: none;
+      transition: transform 240ms cubic-bezier(0.075, 0.82, 0.165, 1), opacity 200ms ease;
+    }
+    #tsb-comments-inpane.open {
+      transform: translateX(0%); opacity: 1; pointer-events: auto;
+    }
+
+    /* Paperclip Attach Button inside Composers */
+    .tsb-attach-btn {
+      width: 38px; height: 38px; border-radius: 8px; border: 1px solid #294574;
+      background: #132544; color: #93c5fd; cursor: pointer; display: inline-flex;
+      align-items: center; justify-content: center; flex-shrink: 0; transition: all 0.14s ease;
+    }
+    .tsb-attach-btn:hover { background: #1c3663; border-color: #e94560; color: #fff; }
+
+    /* Unified Main Feed+Composer Split Dropzone Overlay */
+    #tsb-main-split-drop {
+      display: none; position: absolute; inset: 6px; z-index: 45;
+      flex-direction: column; gap: 10px; pointer-events: none;
+    }
+    #tsb-main-split-drop.active { display: flex; pointer-events: auto; }
+
+    /* Telegram SendFilesBox (1:1 boxes/send_files_box.cpp + send_files_box_reply_header.cpp) */
+    .tsb-sfb-reply {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 8px 12px; margin-bottom: 10px; border-radius: 8px;
+      background: #132544; border: 1px solid #284574; border-left: 3px solid #e94560;
+    }
+    .tsb-sfb-files {
+      max-height: 190px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px;
+    }
+    .tsb-sfb-file {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 8px 10px; border-radius: 8px; background: #0d1a33; border: 1px solid #1f355c;
+      font-size: 12.5px; color: #eef4ff;
+    }
+    .tsb-sfb-mode-row {
+      display: flex; gap: 8px; margin-bottom: 10px;
+    }
+    .tsb-sfb-mode-btn {
+      flex: 1; padding: 7px 10px; border-radius: 8px; border: 1px solid #284574;
+      background: #132544; color: #cbd5e1; font-size: 12.5px; font-weight: 600; cursor: pointer;
+    }
+    .tsb-sfb-mode-btn.active {
+      background: rgba(233, 69, 96, 0.22); border-color: #e94560; color: #fff;
+    }
   `;
   const stEl = document.createElement('style');
   stEl.textContent = CSS;
@@ -1155,14 +1254,103 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
     return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
   }
 
-  function formatTelegramText(text) {
-    let html = escHtml(text || '');
-    html = html.replace(/`([^`]+)`/g, '<code class="tg-code">$1</code>');
-    html = html.replace(/(https?:\/\/[^\s<]+)/g, '<a class="tg-link" href="$1" target="_blank" rel="noopener">$1</a>');
-    html = html.replace(/(^|[\s(])(#[A-Za-z0-9_]+)/g, '$1<span class="tg-hashtag" data-tag="$2">$2</span>');
-    html = html.replace(/(^|[\s(])(@[A-Za-z0-9_]{3,})/g, '$1<span class="tg-mention" data-mention="$2">$2</span>');
-    return html;
+  // 1:1 Port of tdesktop api/api_text_entities.cpp — renders all Telegram TextEntity types via UTF-16 offsets
+  function formatTelegramText(text, entities) {
+    const raw = String(text || '');
+    if (!raw) return '';
+    const ents = Array.isArray(entities) ? entities.filter(e => e && typeof e.offset === 'number' && typeof e.length === 'number' && e.length > 0) : [];
+    if (!ents.length) {
+      let html = escHtml(raw).replace(/\n/g, '<br>');
+      html = html.replace(/`([^`]+)`/g, '<code class="tg-code" title="Click to copy">$1</code>');
+      html = html.replace(/(https?:\/\/[^\s<]+)/g, '<a class="tg-link" href="$1" target="_blank" rel="noopener">$1</a>');
+      html = html.replace(/(^|[\s(>])(#[A-Za-z0-9_]+)/g, '$1<span class="tg-hashtag" data-tag="$2">$2</span>');
+      html = html.replace(/(^|[\s(>])(@[A-Za-z0-9_]{3,})/g, '$1<span class="tg-mention" data-mention="$2">$2</span>');
+      return html;
+    }
+
+    // Collect boundary points across all entities so overlapping/nested entities (e.g. Bold + Italic + Spoiler) render cleanly
+    const ptsSet = new Set([0, raw.length]);
+    const normEnts = [];
+    for (const e of ents) {
+      const a = Math.max(0, Math.min(raw.length, e.offset));
+      const b = Math.max(a, Math.min(raw.length, e.offset + e.length));
+      if (b <= a) continue;
+      const tObj = (e.type && typeof e.type === 'object') ? e.type : {};
+      const tName = tObj['@type'] || (typeof e.type === 'string' ? e.type : '');
+      normEnts.push({ a, b, tName, tObj });
+      ptsSet.add(a);
+      ptsSet.add(b);
+    }
+    const pts = Array.from(ptsSet).sort((x, y) => x - y);
+
+    let out = '';
+    for (let i = 0; i < pts.length - 1; i++) {
+      const s0 = pts[i], s1 = pts[i + 1];
+      if (s1 <= s0) continue;
+      const segText = raw.slice(s0, s1);
+      const active = normEnts.filter(e => e.a <= s0 && e.b >= s1);
+
+      // Handle block-level Pre / PreCode directly when matching exact entity span
+      const preEnt = active.find(e => e.tName === 'textEntityTypePre' || e.tName === 'textEntityTypePreCode');
+      if (preEnt) {
+        const lang = preEnt.tObj.language || 'code';
+        out += `<pre class="tg-pre"><div class="tg-pre-hdr"><span>${escHtml(lang)}</span><button type="button" class="tg-pre-copy" data-copy-pre="1">Copy</button></div><code>${escHtml(segText)}</code></pre>`;
+        continue;
+      }
+
+      let chunk = escHtml(segText).replace(/\n/g, '<br>');
+      for (const e of active) {
+        switch (e.tName) {
+          case 'textEntityTypeBold': chunk = `<strong>${chunk}</strong>`; break;
+          case 'textEntityTypeItalic': chunk = `<em>${chunk}</em>`; break;
+          case 'textEntityTypeUnderline': chunk = `<u>${chunk}</u>`; break;
+          case 'textEntityTypeStrikethrough': chunk = `<s>${chunk}</s>`; break;
+          case 'textEntityTypeSpoiler': chunk = `<span class="tg-spoiler" data-spoiler="1" title="Click to reveal spoiler">${chunk}</span>`; break;
+          case 'textEntityTypeCode': chunk = `<code class="tg-code" data-copy-code="1" title="Click to copy">${chunk}</code>`; break;
+          case 'textEntityTypeBlockQuote':
+          case 'textEntityTypeExpandableBlockQuote': chunk = `<blockquote class="tg-quote">${chunk}</blockquote>`; break;
+          case 'textEntityTypeTextUrl': {
+            const u = e.tObj.url || '#';
+            chunk = `<a class="tg-link" href="${escHtml(u)}" target="_blank" rel="noopener">${chunk}</a>`;
+            break;
+          }
+          case 'textEntityTypeUrl': {
+            const href = /^https?:\/\//i.test(segText) ? segText : ('https://' + segText);
+            chunk = `<a class="tg-link" href="${escHtml(href)}" target="_blank" rel="noopener">${chunk}</a>`;
+            break;
+          }
+          case 'textEntityTypeEmailAddress': chunk = `<a class="tg-link" href="mailto:${escHtml(segText)}">${chunk}</a>`; break;
+          case 'textEntityTypePhoneNumber': chunk = `<a class="tg-link" href="tel:${escHtml(segText)}">${chunk}</a>`; break;
+          case 'textEntityTypeHashtag':
+          case 'textEntityTypeCashtag': chunk = `<span class="tg-hashtag" data-tag="${escHtml(segText)}">${chunk}</span>`; break;
+          case 'textEntityTypeMention':
+          case 'textEntityTypeMentionName': chunk = `<span class="tg-mention" data-mention="${escHtml(segText)}">${chunk}</span>`; break;
+          case 'textEntityTypeBotCommand': chunk = `<span class="tg-bot-cmd">${chunk}</span>`; break;
+          default: break;
+        }
+      }
+      out += chunk;
+    }
+    return out;
   }
+
+  // Interactive Spoiler click-to-reveal & Code click-to-copy (exact Telegram Desktop behavior)
+  document.addEventListener('click', (e) => {
+    const sp = e.target && e.target.closest ? e.target.closest('.tg-spoiler') : null;
+    if (sp) { e.stopPropagation(); sp.classList.toggle('revealed'); return; }
+    const cp = e.target && e.target.closest ? e.target.closest('.tg-pre-copy') : null;
+    if (cp) {
+      e.stopPropagation();
+      const codeEl = cp.closest('.tg-pre')?.querySelector('code');
+      if (codeEl) navigator.clipboard.writeText(codeEl.textContent || '').then(() => showTgToast('Code copied to clipboard')).catch(() => {});
+      return;
+    }
+    const ic = e.target && e.target.closest ? e.target.closest('.tg-code') : null;
+    if (ic) {
+      e.stopPropagation();
+      navigator.clipboard.writeText(ic.textContent || '').then(() => showTgToast('Copied: ' + (ic.textContent || '').slice(0, 32))).catch(() => {});
+    }
+  });
 
   const viewPrefs = {
     mode: localStorage.getItem('tsb_view_mode') || 'details-thumbs',
@@ -1744,7 +1932,7 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
 
         if (viewPrefs.mode === 'details') {
           row.innerHTML += `
-            <div class="tg-caption" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${formatTelegramText(captionText)}</div>
+            <div class="tg-caption" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${formatTelegramText(captionText, it.entities)}</div>
             <div class="tg-det-cell">${escHtml(classifyItemType(it))}</div>
             <div class="tg-det-cell">${(it.file_size || it.size || 0) ? fmtBytes((it.file_size || it.size || 0)) : '--'}</div>
             <div class="tg-det-cell">${escHtml(((it.date_unix || it.date) ? new Date((it.date_unix || it.date) * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '--'))}</div>
@@ -1802,7 +1990,7 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
               <span class="tg-mid">#${it.message_id}</span>
               ${pills.length ? `<span class="tg-media-pills">${pills.map(p => `<span class="tg-pill">${escHtml(p)}</span>`).join('')}</span>` : ''}
             </div>
-            <div class="tg-caption">${formatTelegramText(captionText)}</div>
+            <div class="tg-caption">${formatTelegramText(captionText, it.entities)}</div>
           `;
           row.appendChild(body);
 
@@ -3676,26 +3864,34 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
     setTimeout(() => { if (__tsbActiveCommentItem) loadTelegramComments(__tsbActiveCommentItem); }, 1000);
   }
 
+  function getScopedFeedStage() {
+    const feed = document.getElementById('channel-items');
+    if (!feed) return document.getElementById('view-channel-browser') || document.body;
+    const stage = feed.parentElement || feed;
+    stage.classList.add('tsb-slide-stage');
+    feed.classList.add('tsb-feed-under');
+    return stage;
+  }
+
   function closeTelegramCommentsView() {
     const pane = document.getElementById('tsb-comments-inpane');
     if (pane) {
       pane.classList.remove('open', 'drag-active');
     }
-    __tsbHiddenMainNodes.forEach(({ node, prevDisplay }) => {
-      if (node) node.style.display = prevDisplay;
-    });
-    __tsbHiddenMainNodes = [];
+    const feed = document.getElementById('channel-items');
+    if (feed) {
+      feed.classList.remove('slid-out');
+      feed.scrollTop = __tsbSavedMainScrollTop;
+    }
     __tsbActiveCommentItem = null;
     __tsbCommentThreadInfo = { thread_chat_id: 0, thread_root_id: 0, reply_to_id: 0, reply_to_label: '', edit_id: 0 };
     updateInPaneCommentComposeBar();
-    const feed = document.getElementById('channel-items');
-    if (feed) feed.scrollTop = __tsbSavedMainScrollTop;
   }
 
   function ensureInPaneCommentsView() {
     let pane = document.getElementById('tsb-comments-inpane');
     if (pane) return pane;
-    const host = document.getElementById('view-channel-browser') || document.querySelector('.main-content') || document.body;
+    const host = getScopedFeedStage();
     pane = document.createElement('div');
     pane.id = 'tsb-comments-inpane';
     pane.innerHTML = `
@@ -3734,6 +3930,10 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
       </div>
       <div class="tsb-inpane-hint">Drag files into top/bottom zone to choose send mode before upload</div>
       <div class="tsb-inpane-composer">
+        <input type="file" id="tsb-inpane-file-pick" multiple style="display:none;">
+        <button type="button" class="tsb-attach-btn" id="tsb-inpane-attach-btn" title="Attach media or files (supports Reply with Media)">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+        </button>
         <textarea class="tsb-inpane-textarea" id="tsb-inpane-input" rows="1" placeholder="Write a message..."></textarea>
         <button type="button" class="tsb-btn-primary" id="tsb-inpane-send" style="height:40px;padding:0 20px;">Send</button>
       </div>
@@ -3784,7 +3984,10 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
       const files = e.dataTransfer ? e.dataTransfer.files : null;
       clearDrag();
       if (files && files.length) {
-        uploadFilesToCommentThread(files, isTop ? 'media' : 'document');
+        openSendFilesBox(Array.from(files), {
+          context: 'comment',
+          defaultMode: isTop ? 'media' : 'document'
+        });
       }
     });
     window.addEventListener('dragend', clearDrag);
@@ -3838,6 +4041,14 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
         await loadTelegramComments(__tsbActiveCommentItem);
       } catch (_) {}
     };
+    const cPick = pane.querySelector('#tsb-inpane-file-pick');
+    pane.querySelector('#tsb-inpane-attach-btn')?.addEventListener('click', () => cPick && cPick.click());
+    cPick?.addEventListener('change', () => {
+      if (cPick.files && cPick.files.length) {
+        openSendFilesBox(Array.from(cPick.files), { context: 'comment', defaultMode: 'document' });
+      }
+      cPick.value = '';
+    });
     pane.querySelector('#tsb-inpane-send').addEventListener('click', sendFn);
     pane.querySelector('#tsb-inpane-input').addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendFn(); }
@@ -3895,7 +4106,7 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
                 <button type="button" class="tsb-tgc-act danger" data-act="delete">Delete</button>
               </div>
             </div>
-            <div class="tsb-tgc-b-text">${escHtml(c.text || c.caption || c.file_name || '(Media)')}</div>
+            <div class="tsb-tgc-b-text">${formatTelegramText(c.text || c.caption || c.file_name || '(Media)', c.entities)}</div>
             <div class="tsb-tgc-b-time">${escHtml(tStr)}</div>
           </div>
         `;
@@ -3949,14 +4160,8 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
     const feed = document.getElementById('channel-items');
     __tsbSavedMainScrollTop = feed ? feed.scrollTop : 0;
 
-    if (!__tsbHiddenMainNodes.length && host) {
-      Array.from(host.children).forEach(child => {
-        if (child === pane) return;
-        if (child.tagName === 'H1' || child.tagName === 'H2') return;
-        __tsbHiddenMainNodes.push({ node: child, prevDisplay: child.style.display });
-        child.style.display = 'none';
-      });
-    }
+    // 1:1 tdesktop SlideAnimation: slide underlying feed slightly left while Comments slides in FromRight inside the feed column ONLY!
+    if (feed) feed.classList.add('slid-out');
 
     __tsbActiveCommentItem = it;
     __tsbCommentThreadInfo = { thread_chat_id: it.chat_id || 0, thread_root_id: it.message_id || 0, reply_to_id: 0, reply_to_label: '', edit_id: 0 };
@@ -3968,12 +4173,12 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
     if (postEl) {
       postEl.innerHTML = `
         <div class="tsb-tgc-post-sender">${escHtml(it.sender_name || chName)} · #${it.message_id}</div>
-        <div class="tsb-tgc-post-body">${escHtml(it.caption || it.text || it.file_name || '(Media post)')}</div>
+        <div class="tsb-tgc-post-body">${formatTelegramText(it.caption || it.text || it.file_name || '(Media post)', it.entities)}</div>
       `;
     }
     const list = document.getElementById('tsb-inpane-list');
     if (list) list.innerHTML = '<div class="tsb-tgc-empty">Loading comments...</div>';
-    pane.classList.add('open');
+    requestAnimationFrame(() => pane.classList.add('open'));
     loadTelegramComments(it);
     setTimeout(() => { const inp = document.getElementById('tsb-inpane-input'); if (inp) inp.focus(); }, 60);
   }
@@ -4233,6 +4438,215 @@ inline constexpr std::string_view kTgFeedAndQueueJs = R"TSBTG(
     connect();
   }
   setTimeout(initTgSyncWebSocket, 400);
+
+  // =========================================================================
+  // 18B. v4.16.0 1:1 Telegram SendFilesBox (boxes/send_files_box.cpp +
+  //      send_files_box_reply_header.cpp) + Unified Main Composer Attach & Drop
+  // =========================================================================
+  function openSendFilesBox(filesArr, opts) {
+    let files = Array.from(filesArr || []).filter(Boolean);
+    if (!files.length) return;
+    const isComment = opts && opts.context === 'comment' && __tsbActiveCommentItem;
+    let sendMode = (opts && opts.defaultMode === 'media') ? 'media' : 'document';
+
+    // Determine target chat, active reply target, and pre-filled caption from the unified composer!
+    const sel = document.getElementById('channel-select');
+    const targetChat = isComment
+      ? (__tsbCommentThreadInfo.thread_chat_id || __tsbActiveCommentItem.chat_id)
+      : Number(sel ? sel.value : 0);
+    let replyToId = isComment
+      ? (__tsbCommentThreadInfo.reply_to_id || __tsbCommentThreadInfo.thread_root_id || __tsbActiveCommentItem.message_id)
+      : ((__tsbMainComposeMode.mode === 'reply' && __tsbMainComposeMode.item) ? Number(__tsbMainComposeMode.item.message_id) : 0);
+    let replyPreview = isComment
+      ? (__tsbCommentThreadInfo.reply_to_id > 0
+          ? `Reply to Comment #${__tsbCommentThreadInfo.reply_to_id}: ${__tsbCommentThreadInfo.reply_to_label || ''}`
+          : `Comment on Post #${__tsbActiveCommentItem.message_id}`)
+      : ((__tsbMainComposeMode.mode === 'reply' && __tsbMainComposeMode.item)
+          ? `Reply to ${__tsbMainComposeMode.item.sender_name || getActiveChannelTitle() || ('#' + __tsbMainComposeMode.item.message_id)} (#${__tsbMainComposeMode.item.message_id}): ${(__tsbMainComposeMode.item.text || __tsbMainComposeMode.item.file_name || 'Media').slice(0, 64)}`
+          : '');
+
+    const activeInp = isComment
+      ? document.getElementById('tsb-inpane-input')
+      : document.querySelector('#view-channel-browser textarea[placeholder*="message"], #channel-msg-input, textarea[placeholder*="Write a message"]');
+    const initialCaption = activeInp ? (activeInp.value || '').trim() : '';
+
+    const bg = ensureTgDialogHost();
+    const box = document.getElementById('tsb-tg-dialog-box');
+
+    function renderSfb() {
+      const replyHtml = replyToId > 0 ? `
+        <div class="tsb-sfb-reply">
+          <div style="min-width:0;flex:1;">
+            <div style="font-size:11.5px;font-weight:700;color:#ff7a92;">Replying with Media</div>
+            <div style="font-size:12px;color:#c7d7f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escHtml(replyPreview)}</div>
+          </div>
+          ${!isComment ? '<button type="button" class="tsb-compose-ctx-close" id="tsb-sfb-clear-reply" title="Send without reply">✕</button>' : ''}
+        </div>` : '';
+
+      const filesHtml = files.map((f, idx) => `
+        <div class="tsb-sfb-file">
+          <div style="min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+            <strong>${escHtml(f.name)}</strong>
+            <span style="color:#8ea6cb;margin-left:6px;">${fmtBytes(f.size)}</span>
+          </div>
+          <button type="button" class="tsb-compose-ctx-close" data-sfb-rm="${idx}" title="Remove file">✕</button>
+        </div>
+      `).join('');
+
+      box.innerHTML = `
+        <div class="tsb-tg-dlg-hdr">
+          <span>Send ${files.length === 1 ? 'File' : files.length + ' Files'}</span>
+          <button type="button" class="tsb-compose-ctx-close" id="tsb-dlg-x" title="Close">✕</button>
+        </div>
+        <div class="tsb-tg-dlg-body">
+          ${replyHtml}
+          <div class="tsb-sfb-files">${filesHtml}</div>
+          <div class="tsb-sfb-mode-row">
+            <button type="button" class="tsb-sfb-mode-btn ${sendMode === 'media' ? 'active' : ''}" id="tsb-sfb-mode-media">🎬 Send as Media</button>
+            <button type="button" class="tsb-sfb-mode-btn ${sendMode === 'document' ? 'active' : ''}" id="tsb-sfb-mode-doc">📄 Send as Document</button>
+          </div>
+          <textarea id="tsb-sfb-caption" rows="2" placeholder="Add a caption..." style="width:100%;padding:8px 11px;border-radius:8px;border:1px solid #27416f;background:#0d1a33;color:#eef4ff;font-size:13px;font-family:inherit;resize:none;outline:none;">${escHtml(initialCaption)}</textarea>
+        </div>
+        <div class="tsb-tg-dlg-ftr">
+          <button type="button" class="tsb-tg-dlg-btn" id="tsb-dlg-cancel">Cancel</button>
+          <button type="button" class="tsb-tg-dlg-btn primary" id="tsb-sfb-send">Send</button>
+        </div>
+      `;
+
+      box.querySelector('#tsb-dlg-x')?.addEventListener('click', closeTgDialog);
+      box.querySelector('#tsb-dlg-cancel')?.addEventListener('click', closeTgDialog);
+      box.querySelector('#tsb-sfb-clear-reply')?.addEventListener('click', () => {
+        replyToId = 0; replyPreview = ''; renderSfb();
+      });
+      box.querySelector('#tsb-sfb-mode-media')?.addEventListener('click', () => { sendMode = 'media'; renderSfb(); });
+      box.querySelector('#tsb-sfb-mode-doc')?.addEventListener('click', () => { sendMode = 'document'; renderSfb(); });
+      box.querySelectorAll('[data-sfb-rm]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          files.splice(Number(btn.getAttribute('data-sfb-rm')), 1);
+          if (!files.length) closeTgDialog(); else renderSfb();
+        });
+      });
+      box.querySelector('#tsb-sfb-send')?.addEventListener('click', async () => {
+        if (!targetChat) { showTgToast('Select a channel first'); return; }
+        const cap = (box.querySelector('#tsb-sfb-caption')?.value || '').trim();
+        closeTgDialog();
+        if (activeInp) activeInp.value = '';
+        if (isComment) {
+          __tsbCommentThreadInfo.reply_to_id = 0;
+          __tsbCommentThreadInfo.reply_to_label = '';
+          updateInPaneCommentComposeBar();
+        } else {
+          clearMainComposeMode();
+        }
+        let queued = 0;
+        for (const f of files) {
+          const fd = new FormData();
+          fd.append('chat_id', String(targetChat));
+          if (replyToId > 0) fd.append('reply_to_message_id', String(replyToId));
+          fd.append('send_mode', sendMode);
+          fd.append('caption', cap);
+          fd.append('file', f, f.name);
+          try {
+            const r = await _origFetch('/api/channel-browser/upload', { method: 'POST', body: fd });
+            if (r.ok) queued++;
+          } catch (_) {}
+        }
+        showTgToast(queued > 0
+          ? `Uploading ${queued} file(s)${replyToId > 0 ? ' as reply #' + replyToId : ''}`
+          : 'Upload enqueue failed');
+        if (typeof pollUploadQueue === 'function') pollUploadQueue();
+        if (isComment) setTimeout(() => { if (__tsbActiveCommentItem) loadTelegramComments(__tsbActiveCommentItem); }, 1000);
+      });
+    }
+
+    bg.classList.add('open');
+    renderSfb();
+  }
+
+  function ensureUnifiedMainAttachAndDrop() {
+    const inp = document.querySelector('#view-channel-browser textarea[placeholder*="message"], #channel-msg-input, textarea[placeholder*="Write a message"]');
+    if (inp && !document.getElementById('tsb-main-attach-btn')) {
+      const pick = document.createElement('input');
+      pick.type = 'file'; pick.id = 'tsb-main-file-pick'; pick.multiple = true; pick.style.display = 'none';
+      const btn = document.createElement('button');
+      btn.type = 'button'; btn.id = 'tsb-main-attach-btn'; btn.className = 'tsb-attach-btn';
+      btn.title = 'Attach media or files (supports Reply with Media)';
+      btn.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>';
+      inp.parentElement?.insertBefore(pick, inp);
+      inp.parentElement?.insertBefore(btn, inp);
+      btn.addEventListener('click', () => pick.click());
+      pick.addEventListener('change', () => {
+        if (pick.files && pick.files.length) {
+          openSendFilesBox(Array.from(pick.files), { context: 'main', defaultMode: 'document' });
+        }
+        pick.value = '';
+      });
+    }
+
+    // Unified capture-phase drag & drop over the entire Items List feed+composer pane!
+    const view = document.getElementById('channel-items')?.closest('.page, section, [id^="page-"], [id^="view-"]') || document.getElementById('view-channel-browser') || document.getElementById('page-channel');
+    if (view && !view.dataset.tsbUnifiedDrop) {
+      view.dataset.tsbUnifiedDrop = '1';
+      const stage = getScopedFeedStage();
+      let ov = document.getElementById('tsb-main-split-drop');
+      if (!ov && stage) {
+        ov = document.createElement('div');
+        ov.id = 'tsb-main-split-drop';
+        ov.innerHTML = `
+          <div class="tsb-split-zone zone-media" data-drop-mode="media">
+            <div>🎬 Drop here to Send as Media</div>
+            <div class="tsb-split-zone-sub">Opens SendFilesBox (preserves active Reply &amp; Caption)</div>
+          </div>
+          <div class="tsb-split-zone zone-doc" data-drop-mode="document">
+            <div>📄 Drop here to Send as Document</div>
+            <div class="tsb-split-zone-sub">Original uncompressed file · Preserves active Reply &amp; Caption</div>
+          </div>`;
+        stage.appendChild(ov);
+      }
+      const hideOv = () => {
+        const o = document.getElementById('tsb-main-split-drop');
+        if (o) {
+          o.classList.remove('active');
+          o.querySelectorAll('.tsb-split-zone').forEach(z => z.classList.remove('zone-hover'));
+        }
+      };
+      view.addEventListener('dragenter', (e) => {
+        if (__tsbActiveCommentItem) return;
+        if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        document.getElementById('tsb-main-split-drop')?.classList.add('active');
+      }, true);
+      view.addEventListener('dragover', (e) => {
+        if (__tsbActiveCommentItem) return;
+        const o = document.getElementById('tsb-main-split-drop');
+        if (!o || !o.classList.contains('active')) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const rect = o.getBoundingClientRect();
+        const isTop = (e.clientY - rect.top) < (rect.height / 2);
+        o.querySelector('.zone-media')?.classList.toggle('zone-hover', isTop);
+        o.querySelector('.zone-doc')?.classList.toggle('zone-hover', !isTop);
+      }, true);
+      view.addEventListener('drop', (e) => {
+        if (__tsbActiveCommentItem) return;
+        const files = e.dataTransfer ? e.dataTransfer.files : null;
+        if (!files || !files.length) { hideOv(); return; }
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const o = document.getElementById('tsb-main-split-drop');
+        const rect = o ? o.getBoundingClientRect() : view.getBoundingClientRect();
+        const isTop = (e.clientY - rect.top) < (rect.height / 2);
+        hideOv();
+        openSendFilesBox(Array.from(files), { context: 'main', defaultMode: isTop ? 'media' : 'document' });
+      }, true);
+      window.addEventListener('dragend', hideOv);
+      window.addEventListener('blur', hideOv);
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideOv(); });
+    }
+  }
+  setInterval(ensureUnifiedMainAttachAndDrop, 500);
+
 
   // =========================================================================
   // 19. v4.14.0 Strict Allowed Chats Picker + Hot-Reload + Empty-List Spinner Fix

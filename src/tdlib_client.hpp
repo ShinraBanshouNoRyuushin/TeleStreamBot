@@ -1687,7 +1687,7 @@ public:
                             if (ch && ch->value("@type", "") == "chat") sender_name = ch->value("title", "Channel");
                         }
                     }
-                    std::string stream_url = has_media ? ("/api/channel-browser/stream/" + std::to_string(pos_thread_chat) + "/" + std::to_string(mid)) : "";
+                    std::string stream_url = has_media ? ("/api/channel-browser/stream/" + std::to_string(pos_thread_chat) + "/" + std::to_string(mid) + "/" + (file_name.empty() ? "media.bin" : file_name)) : "";
                     std::string download_url = has_media ? (stream_url + "?d=true") : "";
                     std::string thumbnail_url = has_media ? ("/api/channel-browser/thumbnail/" + std::to_string(pos_thread_chat) + "/" + std::to_string(mid)) : "";
                     comments.push_back({
@@ -1699,6 +1699,10 @@ public:
                         {"edit_date", m.value("edit_date", 0)},
                         {"text", text},
                         {"caption", caption},
+                        {"entities", (m.contains("content") && m["content"].contains("text") && m["content"]["text"].contains("entities"))
+                                        ? m["content"]["text"]["entities"]
+                                        : ((m.contains("content") && m["content"].contains("caption") && m["content"]["caption"].contains("entities"))
+                                            ? m["content"]["caption"]["entities"] : json::array())},
                         {"file_name", file_name},
                         {"mime_type", mime_type},
                         {"media_kind", media_kind},
@@ -1997,6 +2001,8 @@ public:
             prefetched_until = from_pos + win;
         };
 
+        hub_.io_trace("STREAM", "stream_start", fi->file_name, (end - start + 1),
+                      {{"chat_id", chat_id}, {"message_id", message_id}, {"file_id", fi->td_file_id}, {"start", start}, {"end", end}});
         // Kick off initial full sliding window immediately
         issue_sliding_prefetch(pos);
 
@@ -2017,7 +2023,7 @@ public:
                     {"offset", pos}
                 }, 4000, &cancelled);
                 if (pfx && pfx->value("@type", "") == "fileDownloadedPrefixSize") {
-                    ready_bytes = pfx->value("count", int64_t{0});
+                    ready_bytes = pfx->contains("size") ? pfx->value("size", int64_t{0}) : pfx->value("count", int64_t{0});
                 }
                 if (ready_bytes >= lim || (ready_bytes > 0 && pos + ready_bytes > end)) {
                     break;
@@ -2468,12 +2474,21 @@ public:
             upload_jobs_.end());
     }
 
+    static std::string norm_path_key(std::string p) {
+        for (char& c : p) {
+            if (c == '\\') c = '/';
+            else c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        return p;
+    }
+
     void handle_upload_file_update(const json& file_obj) {
         if (!file_obj.is_object()) return;
         int fid = file_obj.value("id", 0);
         if (fid <= 0) return;
         std::string lpath = file_obj.contains("local") && file_obj["local"].is_object()
                                 ? file_obj["local"].value("path", "") : "";
+        std::string nlpath = norm_path_key(lpath);
         int64_t uploaded = 0;
         bool completed = false;
         if (file_obj.contains("remote") && file_obj["remote"].is_object()) {
@@ -2484,7 +2499,7 @@ public:
         std::lock_guard<std::mutex> lk(uploads_mu_);
         for (auto& j : upload_jobs_) {
             if (j.status != "uploading") continue;
-            if ((j.td_file_id > 0 && j.td_file_id == fid) || (!lpath.empty() && lpath == j.local_path)) {
+            if ((j.td_file_id > 0 && j.td_file_id == fid) || (!nlpath.empty() && nlpath == norm_path_key(j.local_path))) {
                 j.td_file_id = fid;
                 if (expected > 0) j.total_bytes = expected;
                 j.uploaded_bytes = uploaded;
@@ -2495,6 +2510,25 @@ public:
                     j.uploaded_bytes = j.total_bytes;
                     j.progress_pct = 100.0;
                     j.status = "completed";
+                }
+                break;
+            }
+        }
+    }
+
+    void handle_upload_send_result(int64_t old_msg_id, bool ok, const std::string& err_msg) {
+        if (old_msg_id == 0) return;
+        std::lock_guard<std::mutex> lk(uploads_mu_);
+        for (auto& j : upload_jobs_) {
+            if (j.status == "uploading" && j.td_message_id == old_msg_id) {
+                if (ok) {
+                    j.uploaded_bytes = j.total_bytes;
+                    j.progress_pct = 100.0;
+                    j.status = "completed";
+                    hub_.log("INFO", "Upload #" + std::to_string(j.seq) + " (" + j.file_name + ") completed!");
+                } else {
+                    j.error = err_msg.empty() ? "TDLib send failed" : err_msg;
+                    j.status = "failed_once";
                 }
                 break;
             }
@@ -2667,19 +2701,34 @@ public:
                     continue;
                 }
                 int64_t tmid = res->value("id", int64_t{0});
+                std::string ferr_tmp;
+                auto sent_fi = extract_file_info(*res, ferr_tmp);
+                int sent_fid = sent_fi ? sent_fi->td_file_id : 0;
+                bool already_sent = !res->contains("sending_state");
                 {
                     std::lock_guard<std::mutex> lk(uploads_mu_);
                     for (auto& j : upload_jobs_) {
-                        if (j.id == cur_id) j.td_message_id = tmid;
+                        if (j.id == cur_id) {
+                            j.td_message_id = tmid;
+                            if (sent_fid > 0) j.td_file_id = sent_fid;
+                            if (already_sent) {
+                                j.uploaded_bytes = j.total_bytes;
+                                j.progress_pct = 100.0;
+                                j.status = "completed";
+                            }
+                        }
                     }
                 }
-                // Wait until updateFile marks completed, cancelled, or failed (max 30 min)
+                hub_.io_trace("UPLOAD", "tdlib_send_started", snapshot.file_name, snapshot.total_bytes,
+                              {{"td_msg_id", tmid}, {"td_file_id", sent_fid}, {"reply_to", snapshot.reply_to_message_id}, {"send_mode", snapshot.send_mode}});
+                // Wait until updateFile / updateMessageSendSucceeded / updateMessageSendFailed completes (max 30 min)
                 std::string final_st = "uploading";
+                std::string final_err;
                 for (int ticks = 0; ticks < 9000; ++ticks) {
                     {
                         std::lock_guard<std::mutex> lk(uploads_mu_);
                         for (const auto& j : upload_jobs_) {
-                            if (j.id == cur_id) { final_st = j.status; break; }
+                            if (j.id == cur_id) { final_st = j.status; final_err = j.error; break; }
                         }
                     }
                     if (final_st != "uploading") break;
@@ -2687,6 +2736,12 @@ public:
                 }
                 if (final_st == "completed" || final_st == "cancelled") {
                     std::filesystem::remove(fpath, ec);
+                } else if (final_st == "failed_once") {
+                    {
+                        std::lock_guard<std::mutex> lk(uploads_mu_);
+                        for (auto& j : upload_jobs_) { if (j.id == cur_id) j.status = "uploading"; }
+                    }
+                    schedule_retry_or_fail(final_err.empty() ? "TDLib message send failed" : final_err);
                 } else if (final_st == "uploading") {
                     schedule_retry_or_fail("Upload progress timed out");
                 }
@@ -2828,9 +2883,20 @@ private:
                 std::thread([this, cid, m = std::move(m)]() {
                     handle_incoming_message(cid, m);
                 }).detach();
+            } else if (type == "updateMessageSendSucceeded") {
+                int64_t old_mid = msg.value("old_message_id", int64_t{0});
+                handle_upload_send_result(old_mid, true, "");
+                int64_t ch_id = (msg.contains("message") && msg["message"].is_object()) ? msg["message"].value("chat_id", int64_t{0}) : 0;
+                invalidate_items_cache();
+                hub_.broadcast_event("tg_sync", {{"kind", type}, {"chat_id", ch_id}});
+            } else if (type == "updateMessageSendFailed") {
+                int64_t old_mid = msg.value("old_message_id", int64_t{0});
+                std::string em = (msg.contains("error") && msg["error"].is_object()) ? msg["error"].value("message", "Send failed") : "Send failed";
+                handle_upload_send_result(old_mid, false, em);
+                hub_.log("ERROR", "TDLib updateMessageSendFailed (old_mid=" + std::to_string(old_mid) + "): " + em);
             } else if (type == "updateMessageContent" || type == "updateMessageEdited" ||
                        type == "updateDeleteMessages" || type == "updateMessageInteractionInfo" ||
-                       type == "updateMessageIsPinned" || type == "updateMessageSendSucceeded") {
+                       type == "updateMessageIsPinned") {
                 int64_t ch_id = msg.value("chat_id", int64_t{0});
                 if (ch_id == 0 && msg.contains("message") && msg["message"].is_object()) {
                     ch_id = msg["message"].value("chat_id", int64_t{0});
