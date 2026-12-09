@@ -3741,24 +3741,32 @@ public:
         bool updated = false, was_done = false;
         {
         std::lock_guard<std::mutex> lk(uploads_mu_);
+        // Pass 1: exact td_file_id match (prevents cross-job collision on duplicate file paths)
+        UploadJob* target = nullptr;
         for (auto& j : upload_jobs_) {
-            if (j.status != "uploading") continue;
-            if ((j.td_file_id > 0 && j.td_file_id == fid) || (!nlpath.empty() && nlpath == norm_path_key(j.local_path))) {
-                j.td_file_id = fid;
-                if (expected > 0) j.total_bytes = expected;
-                j.uploaded_bytes = uploaded;
-                if (j.total_bytes > 0) {
-                    j.progress_pct = std::clamp(100.0 * static_cast<double>(uploaded) / static_cast<double>(j.total_bytes), 0.0, 100.0);
-                }
-                if (completed) {
-                    j.uploaded_bytes = j.total_bytes;
-                    j.progress_pct = 100.0;
-                    j.status = "completed";
-                }
-                updated = true;
-                was_done = completed;
-                break;
+            if (j.status == "uploading" && j.td_file_id > 0 && j.td_file_id == fid) { target = &j; break; }
+        }
+        // Pass 2: fallback to local_path ONLY for uploading jobs that do not have td_file_id bound yet
+        if (!target && !nlpath.empty()) {
+            for (auto& j : upload_jobs_) {
+                if (j.status == "uploading" && j.td_file_id == 0 && nlpath == norm_path_key(j.local_path)) { target = &j; break; }
             }
+        }
+        if (target) {
+            target->td_file_id = fid;
+            if (expected > 0) target->total_bytes = expected;
+            target->uploaded_bytes = uploaded;
+            if (target->total_bytes > 0) {
+                double pct = 100.0 * static_cast<double>(uploaded) / static_cast<double>(target->total_bytes);
+                // Keep at <=99% until updateMessageSendSucceeded confirms Telegram server commit!
+                target->progress_pct = std::clamp(pct, 0.0, completed ? 99.0 : 99.0);
+            }
+            if (completed) {
+                target->uploaded_bytes = target->total_bytes;
+                target->progress_pct = 99.0;
+            }
+            updated = true;
+            was_done = completed;
         }
         }
         if (updated) broadcast_upload_sync(was_done);

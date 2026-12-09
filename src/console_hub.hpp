@@ -184,7 +184,8 @@ public:
         json arr = json::array();
         for (const auto& l : lines_) {
             if (!since.empty() && l.timestamp <= since) continue;
-            arr.push_back({{"timestamp", l.timestamp}, {"level", l.level}, {"message", l.message}});
+            const std::string fmt_line = "[" + l.timestamp + "] [" + l.level + "] " + l.message;
+            arr.push_back({{"timestamp", l.timestamp}, {"level", l.level}, {"message", l.message}, {"text", fmt_line}, {"raw", fmt_line}, {"line", fmt_line}});
         }
         return json{{"lines", arr}, {"count", arr.size()}};
     }

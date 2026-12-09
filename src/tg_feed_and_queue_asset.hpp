@@ -1499,13 +1499,13 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
   }
 
   // 1:1 TDLib RichText & PageBlock (pageBlockTable, headings, lists, quotes, details, math) renderer
-  function renderTelegramRichText(rt) {
+  function renderTelegramRichText(rt, inCode) {
     if (!rt) return '';
-    if (typeof rt === 'string') return formatTelegramText(rt, []);
+    if (typeof rt === 'string') return inCode ? escHtml(rt) : formatTelegramText(rt, []);
     const t = rt['@type'] || '';
     switch (t) {
       case 'richTextPlain':
-        return formatTelegramText(rt.text || '', []);
+        return inCode ? escHtml(rt.text || '') : formatTelegramText(rt.text || '', []);
       case 'richTextBold':
         return `<strong>${renderTelegramRichText(rt.text)}</strong>`;
       case 'richTextItalic':
@@ -1523,7 +1523,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       case 'richTextMarked':
         return `<mark class="tg-marked">${renderTelegramRichText(rt.text)}</mark>`;
       case 'richTextFixed':
-        return `<code class="tg-code" data-copy-code="1" title="Click to copy">${renderTelegramRichText(rt.text)}</code>`;
+        return `<code class="tg-code" data-copy-code="1" title="Click to copy">${renderTelegramRichText(rt.text, true)}</code>`;
       case 'richTextUrl': {
         const u = rt.url || '#';
         return `<a class="tg-link" href="${escHtml(u)}" target="_blank" rel="noopener">${renderTelegramRichText(rt.text)}</a>`;
@@ -1552,7 +1552,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       case 'richTextMathematicalExpression':
         return `<code class="tg-code tg-math">${escHtml(rt.expression || '')}</code>`;
       case 'richTexts':
-        return Array.isArray(rt.texts) ? rt.texts.map(renderTelegramRichText).join('') : '';
+        return Array.isArray(rt.texts) ? rt.texts.map(x => renderTelegramRichText(x, inCode)).join('') : '';
       default:
         return rt.text ? renderTelegramRichText(rt.text) : '';
     }
@@ -5708,8 +5708,12 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         total_bytes: loc.file.size || 0,
         uploaded_bytes: loc.stagedBytes || 0,
         progress_pct: loc.status === 'staging' ? (loc.stagePct || 0) : 0,
-        status: loc.status === 'staging' ? 'uploading' : 'queued',
-        error: loc.status === 'staging' ? 'Staging active file to disk...' : 'Queued in memory (0 B disk cache)',
+        status: loc.status === 'staging' ? 'uploading' : (loc.status === 'failed' ? 'failed' : 'queued'),
+        error: loc.status === 'staging' ? 'Staging active file to disk...' : (loc.status === 'failed' ? (loc.error || 'Upload failed') : 'Queued in memory (0 B disk cache)'),
+        group_id: loc.groupId || '',
+        group_index: Number(loc.groupIndex || 0),
+        group_total: Number(loc.groupTotal || 0),
+        group_media: !!loc.groupId,
         thumbnail_url: (loc.meta && loc.meta.thumbUrl) || '',
         width: (loc.meta && loc.meta.width) || 0,
         height: (loc.meta && loc.meta.height) || 0,
