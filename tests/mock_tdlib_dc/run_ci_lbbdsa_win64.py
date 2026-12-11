@@ -220,7 +220,7 @@ def main():
     log_lines = []
 
     def log(msg: str):
-        print(msg, flush=True)
+        print(str(msg).encode('ascii', 'replace').decode('ascii'), flush=True)
         log_lines.append(msg)
 
     wd = Path(tempfile.mkdtemp(prefix="win_ci_pseudo_tg_"))
