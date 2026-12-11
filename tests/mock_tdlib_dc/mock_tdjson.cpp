@@ -65,6 +65,7 @@ struct MockState {
     json forwarded_records = json::array();
     json deleted_message_ids = json::array();
     json album_sends = json::array();
+    json edit_media_calls = json::array();
     int sent_text_count = 0;
 
     std::thread worker;
@@ -190,6 +191,7 @@ struct MockState {
                 {"forwarded_records", forwarded_records},
                 {"deleted_message_ids", deleted_message_ids},
                 {"album_sends", album_sends},
+            {"edit_media_calls", edit_media_calls},
                 {"chat_message_counts", counts}
             };
             std::string tmp = state_path + ".tmp";
@@ -557,7 +559,49 @@ TSB_EXPORT void td_send(int cid, const char* request) {
         reply({{"@type", "messages"}, {"total_count", fwd_msgs.size()}, {"messages", fwd_msgs}});
         return;
     }
+    if (t == "editMessageMedia") {
+        int64_t ch_id = req.value("chat_id", kPrimaryChatId);
+        int64_t msg_id = req.value("message_id", int64_t{0});
+        json imc = req.value("input_message_content", json::object());
+        std::string fpath = extract_input_file_path(imc);
+        std::string cap;
+        if (imc.contains("caption") && imc["caption"].is_object()) {
+            cap = imc["caption"].value("text", "");
+        }
+        std::string fname = std::filesystem::path(fpath).filename().string();
+        st.edit_media_calls.push_back({
+            {"chat_id", ch_id},
+            {"message_id", msg_id},
+            {"file_path", fpath},
+            {"file_name", fname},
+            {"caption", cap}
+        });
+        st.persist_state_locked();
+        json edited = {
+            {"@type", "message"},
+            {"id", msg_id},
+            {"chat_id", ch_id},
+            {"date", static_cast<int64_t>(std::time(nullptr))},
+            {"content", {
+                {"@type", "messageDocument"},
+                {"document", {
+                    {"@type", "document"},
+                    {"file_name", fname.empty() ? "replaced.bin" : fname},
+                    {"mime_type", "application/octet-stream"},
+                    {"document", {{"@type", "file"}, {"id", st.next_fid.fetch_add(1)}, {"size", 1024}}}
+                }},
+                {"caption", {{"@type", "formattedText"}, {"text", cap}, {"entities", json::array()}}}
+            }}
+        };
+        reply(edited);
+        return;
+    }
     if (t == "preliminaryUploadFile") {
+        std::string chk_path = extract_input_file_path(req.value("file", json::object()));
+        if (chk_path.find("MOCK_SERVER_REJECT_400") != std::string::npos) {
+            reply({{"@type", "error"}, {"code", 400}, {"message", "FILE_PARTS_INVALID: Telegram server rejected upload"}});
+            return;
+        }
         std::string fpath = extract_input_file_path(req.value("file", json::object()));
         int prio = req.value("priority", 32);
         std::error_code ec;

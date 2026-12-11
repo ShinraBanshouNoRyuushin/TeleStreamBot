@@ -16,7 +16,7 @@ namespace tsb {
 
 using json = nlohmann::json;
 
-inline constexpr const char* kVersionString = "4.47.0-cpp23-tdlib";
+inline constexpr const char* kVersionString = "4.48.0-cpp23-tdlib";
 inline constexpr const char* kRuntimeSettingsFile = "telestreambot.settings.json";
 
 inline std::string trim_copy(std::string s) {
@@ -164,7 +164,7 @@ struct RuntimeSettings {
     std::vector<std::string> net_iface_priority;
     std::string net_iface_upload = "auto";
     std::string net_iface_download = "auto";
-    std::string net_iface_general = "auto";
+    bool local_server_enabled = false;       // v4.48.0 Security: Optional on-demand loopback media server (OFF by default; zero auth/token exposure)
     bool mtu_auto_fix_enabled = false;       // Smart MTU guard for download adapter (only applies if MTU != target)
     int mtu_target_value = 1500;             // Default 1500 for full gigabit/400Mbps throughput (user-configurable 576-1500)
     int mtu_check_interval_sec = 30;         // Check interval when enabled
@@ -231,7 +231,6 @@ struct RuntimeSettings {
         if (default_send_mode != "media") default_send_mode = "document";
         if (net_iface_upload.empty()) net_iface_upload = "auto";
         if (net_iface_download.empty()) net_iface_download = "auto";
-        if (net_iface_general.empty()) net_iface_general = "auto";
         {
             std::string lv = to_lower_copy(trim_copy(log_level));
             if (lv == "debug") log_level = "DEBUG";
@@ -295,7 +294,7 @@ struct RuntimeSettings {
             {"net_iface_priority", net_iface_priority},
             {"net_iface_upload", net_iface_upload},
             {"net_iface_download", net_iface_download},
-            {"net_iface_general", net_iface_general},
+            {"local_server_enabled", local_server_enabled},
             {"mtu_auto_fix_enabled", mtu_auto_fix_enabled},
             {"mtu_target_value", mtu_target_value},
             {"mtu_check_interval_sec", mtu_check_interval_sec},
@@ -382,8 +381,8 @@ struct RuntimeSettings {
             base.net_iface_upload = j["net_iface_upload"].get<std::string>();
         if (j.contains("net_iface_download") && j["net_iface_download"].is_string())
             base.net_iface_download = j["net_iface_download"].get<std::string>();
-        if (j.contains("net_iface_general") && j["net_iface_general"].is_string())
-            base.net_iface_general = j["net_iface_general"].get<std::string>();
+        if (j.contains("local_server_enabled") && j["local_server_enabled"].is_boolean())
+            base.local_server_enabled = j["local_server_enabled"].get<bool>();
         if (j.contains("mtu_auto_fix_enabled") && j["mtu_auto_fix_enabled"].is_boolean())
             base.mtu_auto_fix_enabled = j["mtu_auto_fix_enabled"].get<bool>();
         if (j.contains("mtu_target_value") && j["mtu_target_value"].is_number())
