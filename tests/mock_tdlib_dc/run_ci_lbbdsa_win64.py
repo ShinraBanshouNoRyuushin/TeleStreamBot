@@ -912,6 +912,7 @@ def main():
             gdi32.DeleteDC(hdc_mem)
             user32.ReleaseDC(hwnd, hdc_win)
 
+            from PIL import Image
             img_gui = Image.frombuffer("RGB", (w_px, h_px), raw_buf, "raw", "BGRX", 0, 1)
             gui_shot_path = root / "ci_shot_07_native_win32_gui_webview2.png"
             img_gui.save(gui_shot_path)
