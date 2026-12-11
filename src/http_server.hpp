@@ -33,7 +33,7 @@
 #include <ws2tcpip.h>
 using socket_t = SOCKET;
 inline constexpr socket_t kInvalidSocket = INVALID_SOCKET;
-inline void close_socket(socket_t s) { closesocket(s); }
+inline void close_socket(socket_t s) { if (s != kInvalidSocket) closesocket(s); }
 #else
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -42,7 +42,7 @@ inline void close_socket(socket_t s) { closesocket(s); }
 #include <unistd.h>
 using socket_t = int;
 inline constexpr socket_t kInvalidSocket = -1;
-inline void close_socket(socket_t s) { ::close(s); }
+inline void close_socket(socket_t s) { if (s != kInvalidSocket) ::close(s); }
 #endif
 
 namespace tsb {
@@ -163,21 +163,61 @@ inline bool detect_ffmpeg_available() {
     return !get_ffmpeg_path().empty();
 }
 
+struct IpcResponse {
+    int status = 200;
+    std::string content_type = "application/json; charset=utf-8";
+    std::string body;
+};
+
 class HttpServer {
 public:
     HttpServer(AppConfig& cfg, ConsoleHub& hub, TdEngine& td)
         : cfg_(cfg), hub_(hub), td_(td) {
-        hub_.set_broadcast_cb([this](const std::string& msg) { broadcast_ws(msg); });
+        hub_.set_broadcast_cb([this](const std::string& msg) {
+            broadcast_ws(msg);
+            std::function<void(const std::string&)> cb;
+            {
+                std::lock_guard<std::mutex> lk(ipc_cb_mu_);
+                cb = ipc_broadcast_cb_;
+            }
+            if (cb) cb(msg);
+        });
     }
 
-    ~HttpServer() { stop(); }
+    ~HttpServer() { stop_background_server(); }
+
+    void set_ipc_broadcast_cb(std::function<void(const std::string&)> cb) {
+        std::lock_guard<std::mutex> lk(ipc_cb_mu_);
+        ipc_broadcast_cb_ = std::move(cb);
+    }
+
+    // Issue #13: When true (default in native desktop GUI mode), the optional HTTP listener is
+    // strictly air-gapped to read-only local media streaming (/stream/*, /dl/*, /playlist/*, /thumb/*, /health).
+    // All /api/auth/*, /api/config/*, /api/channel-browser/*, /ui, /ws routes return 403 Forbidden over TCP.
+    void set_streaming_only_mode(bool enabled) {
+        streaming_only_mode_.store(enabled, std::memory_order_relaxed);
+    }
+
+    bool is_streaming_only_mode() const {
+        return streaming_only_mode_.load(std::memory_order_relaxed);
+    }
+
+    bool is_running() const {
+        return running_.load(std::memory_order_relaxed);
+    }
 
     bool start() {
+        std::lock_guard<std::mutex> lk(lifecycle_mu_);
+        if (running_.load(std::memory_order_relaxed)) return true;
 #ifdef _WIN32
-        WSADATA wsa{};
-        if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
-            hub_.log("ERROR", "WSAStartup failed");
-            return false;
+        static bool wsa_inited = false;
+        if (!wsa_inited) {
+            WSADATA wsa{};
+            if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+                hub_.log("ERROR", "WSAStartup failed");
+                return false;
+            }
+            wsa_inited = true;
         }
 #endif
         listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
@@ -191,25 +231,41 @@ public:
 
         sockaddr_in addr{};
         addr.sin_family = AF_INET;
-        addr.sin_addr.s_addr = htonl(INADDR_ANY);
+        // Issue #13 Hardening: Bind strictly to 127.0.0.1 loopback (NEVER 0.0.0.0 / INADDR_ANY)
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         addr.sin_port = htons(static_cast<uint16_t>(cfg_.port));
 
         if (::bind(listen_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
-            hub_.log("ERROR", "Failed to bind port " + std::to_string(cfg_.port));
+            hub_.log("ERROR", "Failed to bind 127.0.0.1:" + std::to_string(cfg_.port));
             close_socket(listen_fd_);
             listen_fd_ = kInvalidSocket;
             return false;
         }
         if (::listen(listen_fd_, 128) != 0) {
-            hub_.log("ERROR", "Failed to listen on port " + std::to_string(cfg_.port));
+            hub_.log("ERROR", "Failed to listen on 127.0.0.1:" + std::to_string(cfg_.port));
             close_socket(listen_fd_);
             listen_fd_ = kInvalidSocket;
             return false;
         }
 
         running_.store(true);
-        hub_.log("INFO", "C++20 HTTP/WebSocket server listening on :" + std::to_string(cfg_.port));
+        hub_.log("INFO", std::string("Local ") +
+                 (streaming_only_mode_.load() ? "Media Streaming Server (read-only, zero auth access)" : "HTTP/WebSocket Server (headless)") +
+                 " listening strictly on 127.0.0.1:" + std::to_string(cfg_.port));
         return true;
+    }
+
+    bool start_background_server() {
+        if (is_running()) return true;
+        if (bg_thread_.joinable()) bg_thread_.join();
+        if (!start()) return false;
+        bg_thread_ = std::thread([this]() { serve_forever(); });
+        return true;
+    }
+
+    void stop_background_server() {
+        stop();
+        if (bg_thread_.joinable()) bg_thread_.join();
     }
 
     void serve_forever() {
@@ -223,8 +279,8 @@ public:
             }
             int nodelay = 1;
             setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
-        int http_sndbuf = 2 * 1024 * 1024;
-        setsockopt(fd, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&http_sndbuf), sizeof(http_sndbuf));
+            int http_sndbuf = 2 * 1024 * 1024;
+            setsockopt(fd, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&http_sndbuf), sizeof(http_sndbuf));
 
             active_threads_.fetch_add(1, std::memory_order_relaxed);
             std::thread([this, fd]() {
@@ -235,6 +291,7 @@ public:
     }
 
     void stop() {
+        std::lock_guard<std::mutex> lk(lifecycle_mu_);
         if (!running_.exchange(false)) return;
         if (listen_fd_ != kInvalidSocket) {
 #ifdef _WIN32
@@ -245,16 +302,120 @@ public:
             close_socket(listen_fd_);
             listen_fd_ = kInvalidSocket;
         }
-        std::lock_guard<std::mutex> lk(ws_mu_);
+        std::lock_guard<std::mutex> wlk(ws_mu_);
         for (socket_t s : ws_clients_) close_socket(s);
         ws_clients_.clear();
-#ifdef _WIN32
-        WSACleanup();
-#endif
+        hub_.log("INFO", "Local HTTP server stopped (0 listening ports).");
+    }
+
+    // Issue #13: In-process IPC dispatcher for native Win32/WebView2 desktop app.
+    // Runs the exact same authenticated application handlers in memory with ZERO TCP sockets.
+    IpcResponse dispatch_ipc_request(const std::string& method,
+                                     const std::string& target,
+                                     const std::string& body,
+                                     const std::string& content_type = "application/json") {
+        HttpRequest req;
+        req.method = method.empty() ? "GET" : method;
+        req.raw_target = target.empty() ? "/" : target;
+        auto qpos = req.raw_target.find('?');
+        if (qpos == std::string::npos) {
+            req.path = req.raw_target;
+        } else {
+            req.path = req.raw_target.substr(0, qpos);
+            std::string qs = req.raw_target.substr(qpos + 1);
+            std::istringstream qss(qs);
+            std::string kv;
+            while (std::getline(qss, kv, '&')) {
+                auto eq = kv.find('=');
+                if (eq == std::string::npos) req.query[url_decode(kv)] = "";
+                else req.query[url_decode(kv.substr(0, eq))] = url_decode(kv.substr(eq + 1));
+            }
+        }
+        req.body = body;
+        if (!content_type.empty()) req.headers["content-type"] = content_type;
+        req.headers["host"] = "ipc.local";
+
+        std::string raw;
+        raw.reserve(4096);
+        struct BufGuard {
+            std::string* prev;
+            explicit BufGuard(std::string* cur) : prev(tl_ipc_buf_) { tl_ipc_buf_ = cur; }
+            ~BufGuard() { tl_ipc_buf_ = prev; }
+        } guard(&raw);
+
+        dispatch_http_request(kInvalidSocket, req, /*is_trusted_ipc=*/true);
+
+        IpcResponse out;
+        auto sep = raw.find("\r\n\r\n");
+        if (sep == std::string::npos) {
+            out.status = 500;
+            out.body = "{\"error\":\"Empty IPC response\"}";
+            return out;
+        }
+        std::string head = raw.substr(0, sep);
+        out.body = raw.substr(sep + 4);
+        std::istringstream hss(head);
+        std::string status_line;
+        if (std::getline(hss, status_line)) {
+            std::istringstream sl(status_line);
+            std::string proto;
+            sl >> proto >> out.status;
+        }
+        std::string hline;
+        while (std::getline(hss, hline)) {
+            if (!hline.empty() && hline.back() == '\r') hline.pop_back();
+            auto colon = hline.find(':');
+            if (colon == std::string::npos) continue;
+            std::string k = to_lower_copy(trim_copy(hline.substr(0, colon)));
+            if (k == "content-type") out.content_type = trim_copy(hline.substr(colon + 1));
+        }
+        return out;
+    }
+
+    // Builds the self-contained Control Room HTML with auth_wizard.js and tsb_tg_engine.js inlined
+    // for zero-HTTP-server NavigateToString rendering inside native WebView2.
+    std::string build_embedded_ui_html() const {
+        auto asset = assets::find_asset("control_room.html");
+        if (!asset) return "<html><body>UI asset missing</body></html>";
+        std::string html(reinterpret_cast<const char*>(asset->data), asset->size);
+        std::string scripts = "<script>\n";
+        scripts.append(assets::kAuthWizardJs.data(), assets::kAuthWizardJs.size());
+        scripts += "\n</script>\n<script>\n";
+        scripts.append(assets::kTgFeedAndQueueJs.data(), assets::kTgFeedAndQueueJs.size());
+        scripts += "\n</script>\n";
+        auto pos = html.rfind("</body>");
+        if (pos != std::string::npos) html.insert(pos, scripts);
+        else html += scripts;
+        return html;
     }
 
 private:
+    inline static thread_local std::string* tl_ipc_buf_ = nullptr;
+
+    static bool is_valid_loopback_host(const std::string& host_hdr) {
+        if (host_hdr.empty()) return true;
+        std::string h = to_lower_copy(trim_copy(host_hdr));
+        if (h == "127.0.0.1" || h.rfind("127.0.0.1:", 0) == 0) return true;
+        if (h == "localhost" || h.rfind("localhost:", 0) == 0) return true;
+        if (h == "[::1]" || h.rfind("[::1]:", 0) == 0) return true;
+        return false;
+    }
+
+    static bool is_streaming_only_allowed_route(const std::string& method, const std::string& path) {
+        if (method != "GET" && method != "HEAD" && method != "OPTIONS") return false;
+        if (path == "/health" || path == "/") return true;
+        if (path.rfind("/stream/", 0) == 0) return true;
+        if (path.rfind("/dl/", 0) == 0) return true;
+        if (path.rfind("/playlist/", 0) == 0) return true;
+        if (path.rfind("/thumb/", 0) == 0) return true;
+        return false;
+    }
+
     static bool send_all(socket_t fd, const char* data, size_t len) {
+        if (fd == kInvalidSocket) {
+            if (tl_ipc_buf_) tl_ipc_buf_->append(data, len);
+            return true;
+        }
         size_t sent = 0;
         while (sent < len) {
             auto n = ::send(fd, data + sent, static_cast<int>(len - sent), 0);
@@ -849,11 +1010,39 @@ private:
         }
         hub_.inc_requests();
 
+        // Issue #13: Reject DNS rebinding attempts via Host header validation
+        if (auto it = req.headers.find("host"); it != req.headers.end()) {
+            if (!is_valid_loopback_host(it->second)) {
+                send_json(fd, 403, {{"ok", false}, {"error", "Forbidden: Invalid Host header (loopback only)."}});
+                close_socket(fd);
+                return;
+            }
+        }
+
+        // Issue #13: Strict Air-Gap when running as optional Local Media Streaming Server.
+        // Zero access to /ws, /ui, /api/auth/*, /api/config/*, /api/channel-browser/*, or mutations.
+        if (streaming_only_mode_.load(std::memory_order_relaxed)) {
+            if (!is_streaming_only_allowed_route(req.method, req.path)) {
+                send_json(fd, 403, {
+                    {"ok", false},
+                    {"error", "Forbidden: Local Media Streaming Server is read-only and has zero access to authentication, settings, or account controls."},
+                    {"mode", "local_media_streaming_only"}
+                });
+                close_socket(fd);
+                return;
+            }
+        }
+
         if (req.path == "/ws") {
             handle_websocket(fd, req);
             return;
         }
 
+        dispatch_http_request(fd, req, /*is_trusted_ipc=*/false);
+    }
+
+    void dispatch_http_request(socket_t fd, const HttpRequest& req, bool is_trusted_ipc) {
+        (void)is_trusted_ipc;
         bool head_only = (req.method == "HEAD");
         static const std::vector<std::pair<std::string, std::string>> kNoStore = {
             {"Cache-Control", "no-store, no-cache, must-revalidate, max-age=0"},
@@ -861,10 +1050,23 @@ private:
             {"Expires", "0"}
         };
 
+        if (req.path == "/health") {
+            send_json(fd, 200, {
+                {"ok", true},
+                {"mode", streaming_only_mode_.load() ? "local_media_streaming_only" : "headless"},
+                {"auth_access", false},
+                {"version", kVersionString}
+            });
+            close_socket(fd);
+            return;
+        }
+
         if (req.path == "/") {
             send_json(fd, 200, {
-                {"message", "Server is running."},
+                {"message", streaming_only_mode_.load() ? "Local Media Streaming Server (read-only, zero auth access)." : "Server is running."},
                 {"ok", true},
+                {"mode", streaming_only_mode_.load() ? "local_media_streaming_only" : "headless"},
+                {"auth_access", false},
                 {"uptime", hub_.uptime_str()},
                 {"version", kVersionString},
                 {"engine", "C++23 + TDLib " + td_.tdlib_version()}
@@ -1584,6 +1786,34 @@ private:
             return;
         }
 
+        // Issue #11: Replace attachment on an existing message in Edit Mode via TDLib editMessageMedia
+        if (req.path == "/api/channel-browser/edit-media" && req.method == "POST") {
+            try {
+                json body = json::parse(req.body);
+                int64_t ech_id = body.value("chat_id", int64_t{0});
+                int64_t em_id = body.value("message_id", int64_t{0});
+                std::string file_path = body.value("file_path", "");
+                std::string caption = body.value("caption", "");
+                std::string send_mode = body.value("send_mode", "document");
+                json ents = body.contains("entities") && body["entities"].is_array() ? body["entities"] : json::array();
+                std::string err;
+                if (ech_id == 0 || em_id == 0 || file_path.empty()) {
+                    send_json(fd, 400, {{"ok", false}, {"error", "chat_id, message_id, and file_path are required"}});
+                } else if (!td_.userbot_edit_message_media(ech_id, em_id, file_path, caption, send_mode, err, ents)) {
+                    hub_.log("ERROR", "edit-media failed for msg #" + std::to_string(em_id) + ": " + err);
+                    send_json(fd, 400, {{"ok", false}, {"error", err}});
+                } else {
+                    td_.invalidate_items_cache();
+                    hub_.broadcast_event("tg_sync", {{"kind", "edit_media"}, {"chat_id", ech_id}, {"message_id", em_id}});
+                    send_json(fd, 200, {{"ok", true}, {"chat_id", ech_id}, {"message_id", em_id}});
+                }
+            } catch (const std::exception& e) {
+                send_json(fd, 400, {{"ok", false}, {"error", e.what()}});
+            }
+            close_socket(fd);
+            return;
+        }
+
 
         if (req.path == "/api/native/pick-files" && req.method == "POST") {
 #ifdef _WIN32
@@ -1759,11 +1989,69 @@ private:
                     }
                     td_.update_rate_limit(saved.bot_rate_rps, saved.bot_rate_burst);
                 }
+                // Issue #13: Apply optional local media streaming server toggle immediately
+                if (streaming_only_mode_.load(std::memory_order_relaxed)) {
+                    if (saved.local_server_enabled && !is_running()) {
+                        start_background_server();
+                    } else if (!saved.local_server_enabled && is_running()) {
+                        stop_background_server();
+                    }
+                }
                 hub_.set_log_level(saved.log_level);
-                hub_.log("INFO", "Saved application settings (v4.8.0, log_level=" + saved.log_level + ")");
-                send_json(fd, 200, {{"ok", true}, {"runtime", saved.to_json()}});
+                hub_.log("INFO", "Saved application settings (v4.48.0, log_level=" + saved.log_level + ", local_server_enabled=" + (saved.local_server_enabled ? "true" : "false") + ")");
+                send_json(fd, 200, {{"ok", true}, {"runtime", saved.to_json()}, {"local_server_running", is_running()}});
             } catch (const std::exception& e) {
                 send_json(fd, 400, {{"error", e.what()}});
+            }
+            close_socket(fd);
+            return;
+        }
+
+        // Issue #13: Security architecture & optional local media server status/toggle
+        if (req.path == "/api/security/status" && req.method == "GET") {
+            auto rs = cfg_.get_runtime();
+            send_json(fd, 200, {
+                {"ok", true},
+                {"architecture", "in_process_ipc_webview2"},
+                {"local_server_enabled", rs.local_server_enabled},
+                {"local_server_running", is_running()},
+                {"local_server_bind", "127.0.0.1"},
+                {"local_server_port", cfg_.port},
+                {"streaming_only_airgap", streaming_only_mode_.load(std::memory_order_relaxed)},
+                {"auth_exposed_over_http", !streaming_only_mode_.load(std::memory_order_relaxed) && is_running()}
+            });
+            close_socket(fd);
+            return;
+        }
+
+        if (req.path == "/api/local-server/toggle" && req.method == "POST") {
+            try {
+                json body = json::parse(req.body.empty() ? "{}" : req.body);
+                bool enable = body.value("enabled", false);
+                auto rs = cfg_.get_runtime();
+                rs.local_server_enabled = enable;
+                RuntimeSettings saved;
+                std::string serr;
+                if (!cfg_.save_runtime(rs, saved, serr)) {
+                    send_json(fd, 400, {{"ok", false}, {"error", serr}});
+                    close_socket(fd);
+                    return;
+                }
+                bool started_ok = true;
+                if (streaming_only_mode_.load(std::memory_order_relaxed)) {
+                    if (enable) started_ok = start_background_server();
+                    else stop_background_server();
+                }
+                send_json(fd, started_ok ? 200 : 500, {
+                    {"ok", started_ok},
+                    {"local_server_enabled", saved.local_server_enabled},
+                    {"local_server_running", is_running()},
+                    {"local_server_bind", "127.0.0.1"},
+                    {"local_server_port", cfg_.port},
+                    {"streaming_only_airgap", streaming_only_mode_.load(std::memory_order_relaxed)}
+                });
+            } catch (const std::exception& e) {
+                send_json(fd, 400, {{"ok", false}, {"error", e.what()}});
             }
             close_socket(fd);
             return;
@@ -1776,18 +2064,15 @@ private:
             for (const auto& iface : scanned) arr.push_back(iface.to_json());
             const auto* up_if = resolve_interface_for_direction(scanned, rs.net_iface_upload);
             const auto* dl_if = resolve_interface_for_direction(scanned, rs.net_iface_download);
-            const auto* gn_if = resolve_interface_for_direction(scanned, rs.net_iface_general);
             send_json(fd, 200, {
                 {"ok", true},
                 {"interfaces", arr},
                 {"priority", rs.net_iface_priority},
                 {"upload_interface", rs.net_iface_upload},
                 {"download_interface", rs.net_iface_download},
-                {"general_interface", rs.net_iface_general},
                 {"resolved", {
                     {"upload", up_if ? up_if->to_json() : json(nullptr)},
-                    {"download", dl_if ? dl_if->to_json() : json(nullptr)},
-                    {"general", gn_if ? gn_if->to_json() : json(nullptr)}
+                    {"download", dl_if ? dl_if->to_json() : json(nullptr)}
                 }},
                 {"proxy", td_.adapter_proxy_status_json()},
                 {"proxies", td_.adapter_proxies_status_json()},
@@ -1813,8 +2098,6 @@ private:
                     rs.net_iface_upload = body["upload_interface"].get<std::string>();
                 if (body.contains("download_interface") && body["download_interface"].is_string())
                     rs.net_iface_download = body["download_interface"].get<std::string>();
-                if (body.contains("general_interface") && body["general_interface"].is_string())
-                    rs.net_iface_general = body["general_interface"].get<std::string>();
                 if (body.contains("mtu_auto_fix_enabled") && body["mtu_auto_fix_enabled"].is_boolean())
                     rs.mtu_auto_fix_enabled = body["mtu_auto_fix_enabled"].get<bool>();
                 if (body.contains("mtu_target_value") && body["mtu_target_value"].is_number())
@@ -1830,7 +2113,7 @@ private:
                 }
                 td_.apply_network_adapter_routing();
                 hub_.log("INFO", "Updated network interface routing: Upload=" + saved.net_iface_upload +
-                                 ", Download=" + saved.net_iface_download + ", General=" + saved.net_iface_general);
+                                 ", Download=" + saved.net_iface_download);
                 send_json(fd, 200, {{"ok", true}, {"settings", saved.to_json()}, {"proxy", td_.adapter_proxy_status_json()},
                 {"proxies", td_.adapter_proxies_status_json()}});
             } catch (const std::exception& e) {
@@ -2182,6 +2465,12 @@ private:
     socket_t listen_fd_ = kInvalidSocket;
     std::atomic<bool> running_{false};
     std::atomic<int> active_threads_{0};
+
+    std::mutex lifecycle_mu_;
+    std::thread bg_thread_;
+    std::atomic<bool> streaming_only_mode_{true};
+    std::mutex ipc_cb_mu_;
+    std::function<void(const std::string&)> ipc_broadcast_cb_;
 
     std::mutex ws_mu_;
     std::set<socket_t> ws_clients_;

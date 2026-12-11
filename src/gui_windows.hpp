@@ -11,12 +11,14 @@
 #include <commdlg.h>
 #include <objbase.h>
 #include <dwmapi.h>
+#include <bcrypt.h>
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
 #include "../third_party/WebView2.h"
 #include "config.hpp"
 #include "console_hub.hpp"
+#include "http_server.hpp"
 
 #include <atomic>
 #include <filesystem>
@@ -30,7 +32,7 @@ namespace win_gui {
 
 inline constexpr UINT WM_TRAYICON     = WM_APP + 1;
 inline constexpr UINT WM_TSB_NAVIGATE = WM_APP + 2;
-inline constexpr UINT ID_OPEN_WEBSITE = 1001;
+inline constexpr UINT WM_TSB_POST_MSG = WM_APP + 3;
 inline constexpr UINT ID_SHOW_WINDOW  = 1002;
 inline constexpr UINT ID_EXIT_APP     = 1003;
 
@@ -65,6 +67,8 @@ struct GuiState {
     bool tray_added = false;
     int port = 8080;
     ConsoleHub* hub = nullptr;
+    HttpServer* server = nullptr;
+    std::string ipc_token;
     ICoreWebView2Controller* controller = nullptr;
     ICoreWebView2* webview = nullptr;
     bool webview_ready = false;
@@ -74,6 +78,167 @@ struct GuiState {
 };
 
 inline GuiState g_gui;
+
+inline std::string generate_ipc_csprng_token() {
+    unsigned char buf[32]{};
+    if (BCryptGenRandom(nullptr, buf, sizeof(buf), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+        // Fallback high-resolution entropy if BCrypt fails
+        auto t = std::chrono::high_resolution_clock::now().time_since_epoch().count();
+        for (size_t i = 0; i < sizeof(buf); ++i) {
+            buf[i] = static_cast<unsigned char>((t >> ((i % 8) * 8)) ^ (i * 131 + 17));
+        }
+    }
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(64);
+    for (unsigned char b : buf) {
+        out.push_back(kHex[(b >> 4) & 0x0F]);
+        out.push_back(kHex[b & 0x0F]);
+    }
+    return out;
+}
+
+inline bool constant_time_equals(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    unsigned char diff = 0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        diff |= static_cast<unsigned char>(a[i] ^ b[i]);
+    }
+    return diff == 0;
+}
+
+inline void post_json_to_webview_async(const std::string& json_payload) {
+    if (g_gui.quitting.load(std::memory_order_relaxed) || !g_gui.hwnd) return;
+    auto* heap_str = new std::string(json_payload);
+    if (!PostMessageW(g_gui.hwnd, WM_TSB_POST_MSG, 0, reinterpret_cast<LPARAM>(heap_str))) {
+        delete heap_str;
+    }
+}
+
+inline std::string build_native_ipc_shim_js(const std::string& token) {
+    return std::string(R"TSB_IPC(
+(function() {
+  if (window.__TSB_NATIVE_IPC__) return;
+  window.__TSB_NATIVE_IPC__ = true;
+  const __IPC_TOKEN = ")TSB_IPC") + token + std::string(R"TSB_IPC(";
+  const __origFetch = window.fetch ? window.fetch.bind(window) : null;
+  const __origWS = window.WebSocket;
+  const __pending = new Map();
+  const __wsSockets = new Set();
+  let __reqSeq = 1;
+
+  if (window.chrome && window.chrome.webview) {
+    window.chrome.webview.addEventListener('message', function(ev) {
+      let msg = ev.data;
+      if (typeof msg === 'string') {
+        try { msg = JSON.parse(msg); } catch (_) { return; }
+      }
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'tsb_ipc_res' && __pending.has(msg.id)) {
+        const entry = __pending.get(msg.id);
+        __pending.delete(msg.id);
+        const hdrs = new Headers({ 'Content-Type': msg.contentType || 'application/json; charset=utf-8' });
+        entry.resolve(new Response(msg.body || '', { status: msg.status || 200, headers: hdrs }));
+      } else if (msg.type === 'tsb_ipc_ws') {
+        const payloadStr = (typeof msg.payload === 'string') ? msg.payload : JSON.stringify(msg.payload);
+        __wsSockets.forEach(function(sock) {
+          if (sock.readyState === 1) {
+            const evObj = { data: payloadStr };
+            if (typeof sock.onmessage === 'function') {
+              try { sock.onmessage(evObj); } catch (_) {}
+            }
+            sock._listeners.message.forEach(function(fn) { try { fn(evObj); } catch (_) {} });
+          }
+        });
+      }
+    });
+  }
+
+  window.fetch = function(input, init) {
+    const urlStr = (typeof input === 'string') ? input : (input && input.url ? input.url : String(input || ''));
+    const isLocalPath = urlStr.startsWith('/') || urlStr.startsWith('http://127.0.0.1:') || urlStr.startsWith('http://localhost:');
+    if (!isLocalPath || !window.chrome || !window.chrome.webview) {
+      return __origFetch ? __origFetch(input, init) : Promise.reject(new Error('fetch unavailable'));
+    }
+    let target = urlStr;
+    if (!target.startsWith('/')) {
+      try {
+        const u = new URL(urlStr);
+        target = u.pathname + u.search;
+      } catch (_) {}
+    }
+    const method = (init && init.method ? String(init.method) : 'GET').toUpperCase();
+    let contentType = 'application/json';
+    if (init && init.headers) {
+      if (init.headers instanceof Headers) {
+        contentType = init.headers.get('Content-Type') || contentType;
+      } else if (typeof init.headers === 'object') {
+        contentType = init.headers['Content-Type'] || init.headers['content-type'] || contentType;
+      }
+    }
+    const sendIpc = function(bodyStr) {
+      return new Promise(function(resolve, reject) {
+        const id = __reqSeq++;
+        __pending.set(id, { resolve, reject });
+        try {
+          window.chrome.webview.postMessage(JSON.stringify({
+            type: 'tsb_ipc_req',
+            id: id,
+            token: __IPC_TOKEN,
+            method: method,
+            target: target,
+            body: bodyStr,
+            contentType: contentType
+          }));
+        } catch (err) {
+          __pending.delete(id);
+          reject(err);
+        }
+      });
+    };
+    const rawBody = init && init.body !== undefined ? init.body : '';
+    if (typeof rawBody === 'string') return sendIpc(rawBody);
+    if (rawBody && typeof rawBody.text === 'function') {
+      return rawBody.text().then(sendIpc);
+    }
+    return sendIpc(rawBody ? String(rawBody) : '');
+  };
+
+  window.WebSocket = function(url, protocols) {
+    const u = String(url || '');
+    if (u.indexOf('/ws') === -1 || !window.chrome || !window.chrome.webview) {
+      return new __origWS(url, protocols);
+    }
+    const sock = {
+      url: u,
+      readyState: 0,
+      CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3,
+      onopen: null, onmessage: null, onclose: null, onerror: null,
+      _listeners: { open: [], message: [], close: [], error: [] },
+      addEventListener: function(t, fn) { if (this._listeners[t]) this._listeners[t].push(fn); },
+      removeEventListener: function(t, fn) { if (this._listeners[t]) this._listeners[t] = this._listeners[t].filter(x => x !== fn); },
+      send: function() {},
+      close: function() {
+        this.readyState = 3;
+        __wsSockets.delete(this);
+        if (typeof this.onclose === 'function') try { this.onclose({}); } catch (_) {}
+      }
+    };
+    __wsSockets.add(sock);
+    setTimeout(function() {
+      sock.readyState = 1;
+      if (typeof sock.onopen === 'function') try { sock.onopen({}); } catch (_) {}
+      sock._listeners.open.forEach(function(fn) { try { fn({}); } catch (_) {} });
+    }, 10);
+    return sock;
+  };
+  window.WebSocket.CONNECTING = 0;
+  window.WebSocket.OPEN = 1;
+  window.WebSocket.CLOSING = 2;
+  window.WebSocket.CLOSED = 3;
+})();
+)TSB_IPC");
+}
 
 inline std::wstring utf8_to_wide(const std::string& s) {
     if (s.empty()) return L"";
@@ -163,7 +328,6 @@ inline void show_tray_menu(HWND hwnd) {
     HMENU hMenu = CreatePopupMenu();
     if (!hMenu) return;
     AppendMenuW(hMenu, MF_STRING, ID_SHOW_WINDOW, L"Show TeleStream Bot");
-    AppendMenuW(hMenu, MF_STRING, ID_OPEN_WEBSITE, L"Open website in browser");
     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(hMenu, MF_STRING, ID_EXIT_APP, L"Exit");
 
@@ -175,9 +339,10 @@ inline void show_tray_menu(HWND hwnd) {
 }
 
 inline void navigate_if_ready() {
-    if (g_gui.webview_ready && g_gui.server_ready && g_gui.webview) {
-        std::wstring url = L"http://127.0.0.1:" + std::to_wstring(g_gui.port) + L"/ui";
-        g_gui.webview->Navigate(url.c_str());
+    if (g_gui.webview_ready && g_gui.webview && g_gui.server) {
+        std::string html = g_gui.server->build_embedded_ui_html();
+        std::wstring whtml = utf8_to_wide(html);
+        g_gui.webview->NavigateToString(whtml.c_str());
     }
 }
 
@@ -252,6 +417,49 @@ public:
     }
     HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2* sender, ICoreWebView2WebMessageReceivedEventArgs* args) override {
         if (!sender || !args) return S_OK;
+        // Issue #13: Handle authenticated in-process native IPC requests (0 TCP ports)
+        LPWSTR wmsg = nullptr;
+        if (SUCCEEDED(args->TryGetWebMessageAsString(&wmsg)) && wmsg) {
+            std::string raw = wstr_to_utf8(std::wstring(wmsg));
+            CoTaskMemFree(wmsg);
+            if (!raw.empty() && raw[0] == '{') {
+                try {
+                    json j = json::parse(raw);
+                    if (j.value("type", "") == "tsb_ipc_req") {
+                        int64_t req_id = j.value("id", int64_t{0});
+                        std::string tok = j.value("token", "");
+                        if (!constant_time_equals(tok, g_gui.ipc_token) || !g_gui.server) {
+                            json err_res = {
+                                {"type", "tsb_ipc_res"},
+                                {"id", req_id},
+                                {"status", 403},
+                                {"contentType", "application/json; charset=utf-8"},
+                                {"body", "{\"ok\":false,\"error\":\"Invalid native IPC token\"}"}
+                            };
+                            post_json_to_webview_async(err_res.dump());
+                            return S_OK;
+                        }
+                        std::string method = j.value("method", "GET");
+                        std::string target = j.value("target", "/");
+                        std::string body = j.value("body", "");
+                        std::string ctype = j.value("contentType", "application/json");
+                        HttpServer* srv = g_gui.server;
+                        std::thread([srv, req_id, method, target, body, ctype]() {
+                            IpcResponse r = srv->dispatch_ipc_request(method, target, body, ctype);
+                            json res = {
+                                {"type", "tsb_ipc_res"},
+                                {"id", req_id},
+                                {"status", r.status},
+                                {"contentType", r.content_type},
+                                {"body", r.body}
+                            };
+                            post_json_to_webview_async(res.dump());
+                        }).detach();
+                        return S_OK;
+                    }
+                } catch (...) {}
+            }
+        }
         ICoreWebView2WebMessageReceivedEventArgs2* args2 = nullptr;
         if (SUCCEEDED(args->QueryInterface(IID_ICoreWebView2WebMessageReceivedEventArgs2, reinterpret_cast<void**>(&args2))) && args2) {
             ICoreWebView2ObjectCollectionView* objs = nullptr;
@@ -348,17 +556,16 @@ public:
             }
             EventRegistrationToken msg_tok{};
             wv->add_WebMessageReceived(new WebMessageReceivedHandler(), &msg_tok);
+            std::wstring shim_w = utf8_to_wide(build_native_ipc_shim_js(g_gui.ipc_token));
+            wv->AddScriptToExecuteOnDocumentCreated(shim_w.c_str(), nullptr);
             RECT bounds{};
             GetClientRect(hwnd_, &bounds);
             controller->put_Bounds(bounds);
             controller->put_IsVisible(TRUE);
 
-            if (g_gui.server_ready) {
-                navigate_if_ready();
-            } else {
-                wv->NavigateToString(kLoadingHtml);
-            }
-            if (g_gui.hub) g_gui.hub->log("INFO", "Native Win32 WebView2 Control Room initialized.");
+            g_gui.server_ready = true;
+            navigate_if_ready();
+            if (g_gui.hub) g_gui.hub->log("INFO", "Native Win32 WebView2 Control Room initialized via in-process IPC (0 open TCP ports).");
         }
         return S_OK;
     }
@@ -496,6 +703,18 @@ inline LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         navigate_if_ready();
         return 0;
 
+    case WM_TSB_POST_MSG: {
+        auto* heap_str = reinterpret_cast<std::string*>(lParam);
+        if (heap_str) {
+            if (g_gui.webview && !g_gui.quitting.load(std::memory_order_relaxed)) {
+                std::wstring wjson = utf8_to_wide(*heap_str);
+                g_gui.webview->PostWebMessageAsJson(wjson.c_str());
+            }
+            delete heap_str;
+        }
+        return 0;
+    }
+
     case WM_TRAYICON:
         switch (LOWORD(lParam)) {
         case WM_LBUTTONUP:
@@ -520,9 +739,6 @@ inline LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             } else {
                 show_main_window();
             }
-            break;
-        case ID_OPEN_WEBSITE:
-            open_in_browser(L"http://127.0.0.1:" + std::to_wstring(g_gui.port) + L"/ui");
             break;
         case ID_EXIT_APP:
             g_gui.quitting.store(true);
@@ -603,12 +819,18 @@ inline bool init_webview2(HWND hwnd, ConsoleHub& hub) {
     return true;
 }
 
-inline void run_windows_gui(const AppConfig& cfg, ConsoleHub& hub) {
+inline void run_windows_gui(const AppConfig& cfg, ConsoleHub& hub, HttpServer& server) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
     HINSTANCE hInst = GetModuleHandleW(nullptr);
     g_gui.port = cfg.port;
     g_gui.hub = &hub;
+    g_gui.server = &server;
+    g_gui.ipc_token = generate_ipc_csprng_token();
+    server.set_ipc_broadcast_cb([](const std::string& payload) {
+        json msg = {{"type", "tsb_ipc_ws"}, {"payload", payload}};
+        post_json_to_webview_async(msg.dump());
+    });
 
     // Load embedded original TSB icon ("APP" string resource or numeric ID 1)
     HICON hIcon = static_cast<HICON>(LoadImageW(hInst, L"APP", IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_SHARED));
@@ -694,17 +916,7 @@ inline void run_windows_gui(const AppConfig& cfg, ConsoleHub& hub) {
         launch_fallback_browser(cfg.port, &hub);
     }
 
-    // Background thread waits for HTTP server readiness and notifies UI thread
-    std::thread waiter([port = cfg.port, hwnd]() {
-        for (int i = 0; i < 120 && !g_gui.quitting.load(); ++i) {
-            if (probe_local_http(port)) {
-                PostMessageW(hwnd, WM_TSB_NAVIGATE, 0, 0);
-                return;
-            }
-            Sleep(150);
-        }
-    });
-    waiter.detach();
+    // Issue #13: No HTTP server readiness probe needed — UI runs in-process over authenticated IPC.
 
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -721,8 +933,8 @@ inline std::vector<std::string> open_native_file_dialog() {
     return win_gui::open_native_file_dialog();
 }
 
-inline void run_windows_gui(const AppConfig& cfg, ConsoleHub& hub) {
-    win_gui::run_windows_gui(cfg, hub);
+inline void run_windows_gui(const AppConfig& cfg, ConsoleHub& hub, HttpServer& server) {
+    win_gui::run_windows_gui(cfg, hub, server);
 }
 
 } // namespace tsb

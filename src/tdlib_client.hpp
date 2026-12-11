@@ -262,6 +262,7 @@ struct UploadJob {
     double progress_pct = 0.0;
     std::string status = "queued"; // queued | uploading | completed | cancelled | failed
     std::string error;
+    bool permanent_fail = false;
     int td_file_id = 0;
     int64_t td_message_id = 0;
     int64_t reply_to_message_id = 0;
@@ -306,6 +307,7 @@ struct UploadJob {
             {"status", (status == "queued" && pre_pipelined && td_file_id > 0) ? std::string("uploading") : status},
             {"td_file_id", td_file_id},
             {"error", error},
+            {"permanent_fail", permanent_fail},
             {"created_at", created_at},
             {"retry_count", retry_count},
             {"next_retry_at", next_retry_at},
@@ -994,7 +996,7 @@ public:
         userbot_auth_state_ = "connecting";
         userbot_auth_error_.clear();
         lib_.send(userbot_client_id_, json{{"@type", "getOption"}, {"name", "version"}}.dump());
-        uint16_t init_ub_port = general_proxy_.is_running() ? general_proxy_.port() : (download_proxy_.is_running() ? download_proxy_.port() : 0);
+        uint16_t init_ub_port = download_proxy_.is_running() ? download_proxy_.port() : 0;
         if (init_ub_port > 0) {
             lib_.send(userbot_client_id_, json{
                 {"@type", "addProxy"},
@@ -2200,6 +2202,66 @@ public:
         return true;
     }
 
+    // v4.48.0 Issue #11: Replace attachment on an existing message via TDLib editMessageMedia
+    bool userbot_edit_message_media(int64_t chat_id, int64_t msg_id, const std::string& local_path,
+                                    const std::string& file_name, const std::string& caption,
+                                    const json& entities, const std::string& send_mode, std::string& err) {
+        if (!cfg_.userbot_mutate) { err = "mutations disabled (set USERBOT_ENABLE_MUTATIONS=true)"; return false; }
+        int cid = browser_client_id();
+        if (cid < 0) { err = "TDLib client not connected"; return false; }
+        std::error_code ec;
+        std::filesystem::path fp = utf8_to_fs_path(local_path);
+        if (!fp.is_absolute()) fp = std::filesystem::absolute(fp, ec);
+        if (!std::filesystem::is_regular_file(fp, ec)) {
+            err = "Replacement file not found on disk: " + local_path;
+            return false;
+        }
+        int64_t fsz = static_cast<int64_t>(std::filesystem::file_size(fp, ec));
+        if (fsz <= 0) { err = "Replacement file is empty (0 bytes)"; return false; }
+        std::string sz_err = check_upload_file_size_error(fsz);
+        if (!sz_err.empty()) { err = sz_err; return false; }
+
+        int64_t td_chat_id = resolve_td_chat_id(chat_id);
+        int64_t td_msg_id = msg_id << 20;
+        UploadJob tmp;
+        tmp.id = "edit_" + std::to_string(msg_id);
+        tmp.file_name = file_name.empty() ? fs_path_to_utf8(fp.filename()) : file_name;
+        tmp.local_path = fs_path_to_utf8(fp);
+        tmp.caption = caption;
+        tmp.caption_entities = entities.is_array() ? entities : json::array();
+        tmp.send_mode = (send_mode == "media" || send_mode == "video") ? "media" : "document";
+        tmp.total_bytes = fsz;
+
+        auto make_req = [&](bool legacy_unwrapped) {
+            return json{
+                {"@type", "editMessageMedia"},
+                {"chat_id", td_chat_id},
+                {"message_id", td_msg_id},
+                {"input_message_content", build_tdlib_upload_content(tmp, tmp.local_path, legacy_unwrapped)}
+            };
+        };
+        auto res = send_sync(cid, make_req(false), 60000);
+        if (res && res->value("@type", "") == "error") {
+            std::string em = res->value("message", "");
+            if (em.find("InputFile is not specified") != std::string::npos ||
+                em.find("Unexpected type") != std::string::npos ||
+                em.find("Failed to parse") != std::string::npos) {
+                res = send_sync(cid, make_req(true), 60000);
+            }
+        }
+        if (!res || res->value("@type", "") == "error") {
+            int ecode = res ? res->value("code", 0) : 0;
+            std::string em = res ? res->value("message", "editMessageMedia failed") : "editMessageMedia timed out";
+            err = (ecode > 0 ? ("[Telegram " + std::to_string(ecode) + "] ") : "") + em;
+            hub_.log("ERROR", "editMessageMedia failed (msg_id=" + std::to_string(msg_id) + "): " + err);
+            return false;
+        }
+        invalidate_items_cache();
+        hub_.log("INFO", "Replaced attachment on message #" + std::to_string(msg_id) + " with " + tmp.file_name);
+        hub_.broadcast_event("tg_sync", {{"kind", "updateMessageContent"}, {"chat_id", to_positive_chat_id(td_chat_id)}, {"td_chat_id", td_chat_id}});
+        return true;
+    }
+
 
     bool userbot_get_comments(int64_t chat_id, int64_t message_id, json& out_res, std::string& err) {
         int cid = browser_client_id();
@@ -3263,14 +3325,12 @@ public:
     json adapter_proxies_status_json() const {
         return json{
             {"upload", single_proxy_json(upload_proxy_, "upload")},
-            {"download", single_proxy_json(download_proxy_, "download")},
-            {"general", single_proxy_json(general_proxy_, "general")}
+            {"download", single_proxy_json(download_proxy_, "download")}
         };
     }
 
     json adapter_proxy_status_json() const {
         if (download_proxy_.is_running()) return single_proxy_json(download_proxy_, "download");
-        if (general_proxy_.is_running()) return single_proxy_json(general_proxy_, "general");
         if (upload_proxy_.is_running()) return single_proxy_json(upload_proxy_, "upload");
         return single_proxy_json(download_proxy_, "download");
     }
@@ -3285,11 +3345,6 @@ public:
             if (cit != client_role_proxy_ids_.end()) {
                 if (auto rit = cit->second.find(role); rit != cit->second.end() && rit->second > 0) {
                     target_pid = rit->second;
-                } else if (role != "general") {
-                    if (auto git = cit->second.find("general"); git != cit->second.end() && git->second > 0) {
-                        target_pid = git->second;
-                        resolved_role = "general";
-                    }
                 } else if (auto dit = cit->second.find("download"); dit != cit->second.end() && dit->second > 0) {
                     target_pid = dit->second;
                     resolved_role = "download";
@@ -3316,7 +3371,7 @@ public:
         auto scanned = apply_priority_order(scan_network_interfaces(), rs.net_iface_priority);
         hub_.io_trace("NET", "net_iface_scan", "apply_network_adapter_routing", static_cast<int64_t>(scanned.size()),
                       {{"iface_count", scanned.size()}, {"pref_upload", rs.net_iface_upload},
-                       {"pref_download", rs.net_iface_download}, {"pref_general", rs.net_iface_general}});
+                       {"pref_download", rs.net_iface_download}});
 
         auto find_iface = [&](const std::string& pref, const std::string& fallback_pref) -> const NetworkInterfaceInfo* {
             std::string p = pref;
@@ -3328,9 +3383,8 @@ public:
             return nullptr;
         };
 
-        const NetworkInterfaceInfo* up_chosen = find_iface(rs.net_iface_upload, rs.net_iface_general);
-        const NetworkInterfaceInfo* dl_chosen = find_iface(rs.net_iface_download, rs.net_iface_general);
-        const NetworkInterfaceInfo* gn_chosen = find_iface(rs.net_iface_general, rs.net_iface_download);
+        const NetworkInterfaceInfo* up_chosen = find_iface(rs.net_iface_upload, "auto");
+        const NetworkInterfaceInfo* dl_chosen = find_iface(rs.net_iface_download, "auto");
 
         auto log_fn = [this](const std::string& lv, const std::string& m) { hub_.log(lv, m); };
 
@@ -3358,7 +3412,6 @@ public:
 
         start_or_stop(upload_proxy_, up_chosen, "upload");
         start_or_stop(download_proxy_, dl_chosen, "download");
-        start_or_stop(general_proxy_, gn_chosen, "general");
 
         // Collect all active TDLib client IDs (userbot + all bot workers)
         int ub_cid = -1;
@@ -3379,7 +3432,7 @@ public:
             }
         }
 
-        const bool any_active = upload_proxy_.is_running() || download_proxy_.is_running() || general_proxy_.is_running();
+        const bool any_active = upload_proxy_.is_running() || download_proxy_.is_running();
         if (!any_active) {
             for (int cid : cids) {
                 if (lib_.is_loaded()) lib_.send(cid, json{{"@type", "disableProxy"}}.dump());
@@ -3491,23 +3544,52 @@ public:
                 if (pid > 0 && !bi.ipv4.empty()) ipv4_to_pid[bi.ipv4] = pid;
                 return pid;
             };
-            const bool en_dl = (!is_userbot && download_proxy_.is_running()) || (is_userbot && !general_proxy_.is_running() && download_proxy_.is_running());
-            const bool en_gn = (is_userbot && general_proxy_.is_running()) || (!is_userbot && !download_proxy_.is_running() && general_proxy_.is_running());
-            const bool en_up = (!en_dl && !en_gn && upload_proxy_.is_running());
-            if (en_gn) {
-                register_or_reuse(general_proxy_, "general", true);
-                register_or_reuse(upload_proxy_, "upload", false);
-                register_or_reuse(download_proxy_, "download", false);
-            } else if (en_dl) {
+            const bool en_dl = download_proxy_.is_running();
+            const bool en_up = (!en_dl && upload_proxy_.is_running());
+            if (en_dl) {
                 register_or_reuse(download_proxy_, "download", true);
-                register_or_reuse(general_proxy_, "general", false);
                 register_or_reuse(upload_proxy_, "upload", false);
             } else {
                 register_or_reuse(upload_proxy_, "upload", en_up);
                 register_or_reuse(download_proxy_, "download", false);
-                register_or_reuse(general_proxy_, "general", false);
             }
         }
+    }
+
+    static constexpr int64_t kTelegramStandardMaxBytes = 2000LL * 1024LL * 1024LL; // 2000 MiB
+    static constexpr int64_t kTelegramPremiumMaxBytes  = 4000LL * 1024LL * 1024LL; // 4000 MiB
+
+    int64_t telegram_max_upload_bytes() const {
+        return userbot_is_premium_.load(std::memory_order_relaxed) ? kTelegramPremiumMaxBytes : kTelegramStandardMaxBytes;
+    }
+
+    static std::string format_gib(int64_t bytes) {
+        char buf[64];
+        double gib = static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0);
+        std::snprintf(buf, sizeof(buf), "%.2f GiB", gib);
+        return std::string(buf);
+    }
+
+    std::string check_upload_file_size_error(int64_t bytes) const {
+        const int64_t limit = telegram_max_upload_bytes();
+        if (bytes > limit) {
+            const bool prem = userbot_is_premium_.load(std::memory_order_relaxed);
+            return "File too large (" + format_gib(bytes) + ") — exceeds Telegram's " +
+                   (prem ? "4.00 GiB Premium" : "2.00 GiB standard") +
+                   " upload limit (Telegram: 400 FILE_TOO_BIG). Split or compress the file below the limit.";
+        }
+        return "";
+    }
+
+    static bool is_permanent_tdlib_error(int code, const std::string& msg) {
+        if (code == 400 || code == 403 || code == 413) return true;
+        if (msg.find("FILE_TOO_BIG") != std::string::npos ||
+            msg.find("File too large") != std::string::npos ||
+            msg.find("exceeds Telegram") != std::string::npos ||
+            msg.find("FILE_PARTS_INVALID") != std::string::npos ||
+            msg.find("CHAT_WRITE_FORBIDDEN") != std::string::npos ||
+            msg.find("File not found") != std::string::npos) return true;
+        return false;
     }
 
     bool enqueue_upload(int64_t chat_id, const std::string& file_name, const std::string& local_path,
@@ -3590,6 +3672,8 @@ public:
             json entities;
             int64_t total_bytes = 0;
             int width = 0, height = 0, duration = 0;
+            std::string pre_error;
+            bool permanent_fail = false;
         };
         std::vector<PendingItem> valid;
         for (const auto& it : items_arr) {
@@ -3602,10 +3686,6 @@ public:
                 hub_.log("WARN", "Skipping dropped directory in album upload: " + fp);
                 continue;
             }
-            if (!std::filesystem::is_regular_file(p, ec)) {
-                err = "File not found on disk: " + fp;
-                return false;
-            }
             PendingItem pi;
             pi.file_path = fp;
             pi.file_name = it.value("file_name", "");
@@ -3614,10 +3694,29 @@ public:
             pi.entities = (it.contains("entities") && it["entities"].is_array()) ? it["entities"] : json::array();
             std::string sm = it.value("send_mode", "document");
             pi.send_mode = (sm == "media" || sm == "video") ? "media" : "document";
-            pi.total_bytes = static_cast<int64_t>(std::filesystem::file_size(p, ec));
             pi.width = it.value("width", 0);
             pi.height = it.value("height", 0);
             pi.duration = it.value("duration", 0);
+            if (!std::filesystem::is_regular_file(p, ec)) {
+                pi.pre_error = "File not found on disk: " + pi.file_name;
+                pi.permanent_fail = true;
+            } else {
+                pi.total_bytes = static_cast<int64_t>(std::filesystem::file_size(p, ec));
+                if (pi.total_bytes <= 0) {
+                    pi.pre_error = "File is empty (0 bytes): " + pi.file_name;
+                    pi.permanent_fail = true;
+                } else {
+                    std::string sz_err = check_upload_file_size_error(pi.total_bytes);
+                    if (!sz_err.empty()) {
+                        pi.pre_error = sz_err;
+                        pi.permanent_fail = true;
+                    }
+                }
+            }
+            if (!pi.pre_error.empty()) {
+                hub_.log("WARN", "Isolated invalid file in batch (" + pi.file_name + "): " + pi.pre_error);
+                hub_.broadcast_event("upload_error", {{"file_name", pi.file_name}, {"error", pi.pre_error}, {"permanent", true}});
+            }
             valid.push_back(std::move(pi));
         }
         if (valid.empty()) { err = "No valid files in group"; return false; }
@@ -3663,7 +3762,13 @@ public:
                     job.group_index = gid.empty() ? 0 : static_cast<int>(i - start);
                     job.group_total = gid.empty() ? 0 : static_cast<int>(chunk_len);
                     job.group_media = !gid.empty();
-                    job.status = "queued";
+                    if (!valid[i].pre_error.empty()) {
+                        job.status = "failed";
+                        job.error = valid[i].pre_error;
+                        job.permanent_fail = valid[i].permanent_fail;
+                    } else {
+                        job.status = "queued";
+                    }
                     job.created_at = now_ts;
                     upload_jobs_.push_back(job);
                     out_jobs.push_back(job.to_json());
@@ -3698,7 +3803,7 @@ public:
         }
         const int total_done = completed_count + static_cast<int>(pruned_completed_uploads_.load(std::memory_order_relaxed));
         // v4.39.0 Live Wire TX Telemetry (catches TDLib ForceUploadActor silent re-uploads when remote_.is_full_alive suppresses updateFile!)
-        const uint64_t cur_wire_tx = upload_proxy_.bytes_tx() + general_proxy_.bytes_tx() + ((!upload_proxy_.is_running() && !general_proxy_.is_running()) ? download_proxy_.bytes_tx() : 0);
+        const uint64_t cur_wire_tx = upload_proxy_.bytes_tx() + ((!upload_proxy_.is_running()) ? download_proxy_.bytes_tx() : 0);
         double wire_tx_bps = 0.0;
         uint64_t wire_batch_tx = 0;
         {
@@ -3833,11 +3938,32 @@ public:
             for (auto& j : upload_jobs_) {
                 bool match = (job_id == "all" || j.id == job_id || (!target_gid.empty() && j.group_id == target_gid));
                 if (match && (j.status == "retrying" || j.status == "failed")) {
+                    std::error_code ec;
+                    std::filesystem::path fp = utf8_to_fs_path(j.local_path);
+                    std::string re_err;
+                    if (!std::filesystem::is_regular_file(fp, ec)) {
+                        re_err = "File not found on disk: " + j.file_name;
+                    } else {
+                        int64_t fsz = static_cast<int64_t>(std::filesystem::file_size(fp, ec));
+                        if (fsz <= 0) re_err = "File is empty (0 bytes): " + j.file_name;
+                        else re_err = check_upload_file_size_error(fsz);
+                    }
+                    if (!re_err.empty()) {
+                        j.status = "failed";
+                        j.permanent_fail = true;
+                        j.error = re_err;
+                        j.next_retry_at = 0;
+                        hub_.broadcast_event("upload_error", {{"job_id", j.id}, {"file_name", j.file_name}, {"error", re_err}, {"permanent", true}});
+                        continue;
+                    }
                     j.status = "queued";
+                    j.permanent_fail = false;
                     j.next_retry_at = 0;
                     j.error.clear();
                     j.uploaded_bytes = 0;
                     j.progress_pct = 0.0;
+                    j.td_file_id = 0;
+                    j.pre_pipelined = false;
                     found = true;
                 }
             }
@@ -4063,7 +4189,6 @@ public:
                 };
                 check_px(download_proxy_);
                 check_px(upload_proxy_);
-                check_px(general_proxy_);
                 if (need_rebind) {
                     apply_network_adapter_routing();
                 }
@@ -4640,27 +4765,58 @@ public:
             schedule_group_retry_or_fail(all_ids, "TDLib userbot not connected");
             return;
         }
+        std::vector<UploadJob> valid_snaps;
         std::vector<std::string> orig_abs_paths;
         std::vector<std::string> abs_paths;
         for (auto& s : group_snaps) {
             std::error_code ec;
             std::filesystem::path fp = utf8_to_fs_path(s.local_path);
             if (!fp.is_absolute()) fp = std::filesystem::absolute(fp, ec);
-            if (!std::filesystem::exists(fp, ec) || std::filesystem::file_size(fp, ec) == 0) {
-                for (size_t k = 0; k < abs_paths.size(); ++k) cleanup_upload_hardlink(abs_paths[k], orig_abs_paths[k]);
-                schedule_group_retry_or_fail(all_ids, "Local file missing or empty: " + fs_path_to_utf8(fp));
-                return;
+            std::string item_err;
+            if (!std::filesystem::exists(fp, ec)) {
+                item_err = "Local file missing: " + s.file_name;
+            } else {
+                int64_t fsz = static_cast<int64_t>(std::filesystem::file_size(fp, ec));
+                if (fsz <= 0) item_err = "Local file is empty (0 bytes): " + s.file_name;
+                else item_err = check_upload_file_size_error(fsz);
+            }
+            if (!item_err.empty()) {
+                {
+                    std::lock_guard<std::mutex> lk(uploads_mu_);
+                    for (auto& j : upload_jobs_) {
+                        if (j.id == s.id) {
+                            j.status = "failed";
+                            j.permanent_fail = true;
+                            j.error = item_err;
+                            j.next_retry_at = 0;
+                            break;
+                        }
+                    }
+                }
+                hub_.log("WARN", "Isolated failed batch item (" + s.file_name + "): " + item_err);
+                hub_.broadcast_event("upload_error", {{"job_id", s.id}, {"file_name", s.file_name}, {"error", item_err}, {"permanent", true}});
+                broadcast_upload_sync(true);
+                continue;
             }
             std::string orig_u8 = fs_path_to_utf8(fp);
             std::string eff_u8;
-            // v4.47.0 Cross-Group Pipeline: Reuse already-created hardlink if this item was pre-pipelined during Group K!
             if (s.pre_pipelined && !s.effective_upload_path.empty() && std::filesystem::exists(utf8_to_fs_path(s.effective_upload_path), ec)) {
                 eff_u8 = s.effective_upload_path;
             } else {
                 eff_u8 = create_fresh_upload_hardlink(fp, s.id);
             }
+            valid_snaps.push_back(s);
             orig_abs_paths.push_back(orig_u8);
             abs_paths.push_back(eff_u8);
+        }
+        if (valid_snaps.empty()) return;
+        group_snaps = std::move(valid_snaps);
+        all_ids.clear();
+        for (const auto& s : group_snaps) all_ids.push_back(s.id);
+        if (group_snaps.size() == 1) {
+            cleanup_upload_hardlink(abs_paths[0], orig_abs_paths[0]);
+            run_single_upload_slot(group_snaps[0]);
+            return;
         }
         {
             std::lock_guard<std::mutex> lk(uploads_mu_);
@@ -4737,7 +4893,30 @@ public:
                                    {"active_window", static_cast<int>(batch_active.size()) + (already_up ? 0 : 1)},
                                    {"td_type", pre_res ? pre_res->value("@type", "") : "timeout"},
                                    {"td_error", (pre_res && pre_res->value("@type", "") == "error") ? pre_res->value("message", "") : ""}});
-                    if (!pre_res || pre_res->value("@type", "") != "file" || pfid <= 0) return false;
+                    if (!pre_res || pre_res->value("@type", "") != "file" || pfid <= 0) {
+                        int ecode = (pre_res && pre_res->value("@type", "") == "error") ? pre_res->value("code", 0) : 0;
+                        std::string em = (pre_res && pre_res->value("@type", "") == "error")
+                            ? pre_res->value("message", "preliminaryUploadFile failed")
+                            : "preliminaryUploadFile timed out";
+                        std::string full_err = (ecode > 0 ? ("[Telegram " + std::to_string(ecode) + "] ") : "") + em;
+                        const bool perm = is_permanent_tdlib_error(ecode, em);
+                        {
+                            std::lock_guard<std::mutex> lk(uploads_mu_);
+                            for (auto& j : upload_jobs_) {
+                                if (j.id == item.id) {
+                                    j.status = "failed";
+                                    j.permanent_fail = perm;
+                                    j.error = full_err;
+                                    j.next_retry_at = 0;
+                                    break;
+                                }
+                            }
+                        }
+                        hub_.log("ERROR", "Isolated failed upload item (" + item.file_name + "): " + full_err);
+                        hub_.broadcast_event("upload_error", {{"job_id", item.id}, {"file_name", item.file_name}, {"error", full_err}, {"permanent", perm}});
+                        broadcast_upload_sync(true);
+                        return true;
+                    }
                     {
                         std::lock_guard<std::mutex> lk(uploads_mu_);
                         for (auto& j : upload_jobs_) {
@@ -5228,7 +5407,7 @@ public:
                     // otherwise keep TDLib's warm DC4 upload TCP pool alive so the next upload starts in <100ms!
                     {
                         auto r_now = cfg_.get_runtime();
-                        if (r_now.net_iface_upload != r_now.net_iface_general && !r_now.net_iface_general.empty() && r_now.net_iface_general != "auto") {
+                        if (r_now.net_iface_upload != r_now.net_iface_download && !r_now.net_iface_download.empty() && r_now.net_iface_download != "auto") {
                             activate_role_proxy_on_client(browser_client_id(), "general");
                         }
                     }
@@ -5393,8 +5572,10 @@ private:
                 int ecode = (msg.contains("error") && msg["error"].is_object()) ? msg["error"].value("code", 0) : 0;
                 hub_.io_trace("ERR", "tdlib_event", type, 0,
                               {{"client_id", cid}, {"old_mid", old_mid}, {"code", ecode}, {"message", em}});
-                handle_upload_send_result(old_mid, false, em);
-                hub_.log("ERROR", "TDLib updateMessageSendFailed (old_mid=" + std::to_string(old_mid) + "): " + em);
+                std::string full_em = (ecode > 0 ? ("[Telegram " + std::to_string(ecode) + "] ") : "") + em;
+                handle_upload_send_result(old_mid, false, full_em);
+                hub_.broadcast_event("upload_error", {{"old_mid", old_mid}, {"code", ecode}, {"error", full_em}, {"permanent", is_permanent_tdlib_error(ecode, em)}});
+                hub_.log("ERROR", "TDLib updateMessageSendFailed (old_mid=" + std::to_string(old_mid) + "): " + full_em);
             } else if (type == "updateChatDraftMessage") {
                 int64_t ch_id = msg.value("chat_id", int64_t{0});
                 json dm = msg.contains("draft_message") ? msg["draft_message"] : json(nullptr);
@@ -5730,7 +5911,7 @@ private:
     std::atomic<int> active_upload_slots_{0};
     LocalAdapterSocks5Proxy upload_proxy_;
     LocalAdapterSocks5Proxy download_proxy_;
-    LocalAdapterSocks5Proxy general_proxy_;
+    std::atomic<bool> userbot_is_premium_{true};
     struct RoleProxyStatus {
         std::string td_result;
         std::string td_error;

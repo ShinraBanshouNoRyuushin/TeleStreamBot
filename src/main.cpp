@@ -56,6 +56,7 @@ int main(int argc, char** argv) {
     cfg.load_from_env_and_file("telestreambot.env");
 
     bool force_headless = false;
+    bool force_streaming_only = false;
     (void)force_headless;
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
@@ -67,6 +68,9 @@ int main(int argc, char** argv) {
             cfg.ui_preview = true;
             force_headless = true;
         } else if (arg == "--headless" || arg == "--no-gui" || arg == "--mode=server") {
+            force_headless = true;
+        } else if (arg == "--streaming-only") {
+            force_streaming_only = true;
             force_headless = true;
         } else if (arg.rfind("--port=", 0) == 0) {
             cfg.port = std::stoi(arg.substr(7));
@@ -84,10 +88,28 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, handle_signal);
     std::signal(SIGTERM, handle_signal);
 
-    // Start HTTP server FIRST so the Control Room UI is reachable immediately without waiting for Telegram auth.
-    if (!server.start()) {
-        hub.log("ERROR", "Failed to start HTTP server on port " + std::to_string(cfg.port));
-        return 1;
+    // Issue #13: In native desktop GUI mode, run 100% in-process over authenticated IPC (0 TCP ports by default).
+    // Only bind the loopback-only, read-only Local Media Streaming Server if explicitly enabled in Settings.
+#ifdef _WIN32
+    const bool use_native_gui = (cfg.gui == 1 && !force_headless);
+#else
+    const bool use_native_gui = false;
+#endif
+    if (use_native_gui) {
+        server.set_streaming_only_mode(true);
+        if (cfg.get_runtime().local_server_enabled) {
+            if (!server.start_background_server()) {
+                hub.log("WARN", "Optional Local Media Streaming Server failed to bind 127.0.0.1:" + std::to_string(cfg.port) + " — continuing in zero-port IPC mode.");
+            }
+        } else {
+            hub.log("INFO", "Security Mode: Native Desktop In-Process IPC active (Local Media Streaming Server OFF — 0 open TCP ports).");
+        }
+    } else {
+        server.set_streaming_only_mode(force_streaming_only);
+        if (!server.start()) {
+            hub.log("ERROR", "Failed to start loopback HTTP server on 127.0.0.1:" + std::to_string(cfg.port));
+            return 1;
+        }
     }
 
     // Sweep any orphaned temporary staged upload files from previous crashed sessions
@@ -130,26 +152,25 @@ int main(int argc, char** argv) {
         }
     });
 
-    hub.log("INFO", "Control Room UI ready at http://127.0.0.1:" + std::to_string(cfg.port) + "/ui");
+    if (use_native_gui) {
+        hub.log("INFO", "Control Room UI ready inside Native Desktop App (in-process IPC).");
+    } else {
+        hub.log("INFO", "Control Room UI ready at http://127.0.0.1:" + std::to_string(cfg.port) + "/ui");
+    }
     hub.log("INFO", "Disk log file: " + hub.log_file_path());
     hub.log("INFO", "Trace log file: " + hub.trace_file_path());
 
 #ifdef _WIN32
-    if (cfg.gui == 1 && !force_headless) {
-        std::thread http_thread([&server]() {
-            server.serve_forever();
-        });
-
+    if (use_native_gui) {
         // Runs native Win32 WebView2 window + System Tray until user clicks Exit in tray
-        tsb::run_windows_gui(cfg, hub);
+        tsb::run_windows_gui(cfg, hub, server);
 
         hub.log("INFO", "Shutting down TeleStream Bot...");
         mtu_stop.store(true);
         if (mtu_thread.joinable()) mtu_thread.join();
-    if (cache_evict_thread.joinable()) cache_evict_thread.join();
-        server.stop();
+        if (cache_evict_thread.joinable()) cache_evict_thread.join();
+        server.stop_background_server();
         td.shutdown();
-        if (http_thread.joinable()) http_thread.join();
         hub.shutdown();
         return 0;
     }
