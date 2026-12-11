@@ -625,8 +625,8 @@ def main():
         # --- ISSUE #11: Edit Mode attachment replacement via /api/channel-browser/edit-media ---
         replace_file = wd / "replacement_media_v448.mkv"
         replace_file.write_bytes(b"TSB_REPLACEMENT_MEDIA_PAYLOAD" * 128)
-        edit_res = http_json("http://127.0.0.1:18099/api/channel-browser/edit-media", {
-            "chat_id": -1001234567890,
+        edit_res = http_json("http://127.0.0.1:18099/api/channel-browser/edit-media", "POST", {
+            "chat_id": -1001792163365,
             "message_id": 1001,
             "file_path": str(replace_file),
             "caption": "Replaced attachment in Edit Mode (v4.48.0)",
@@ -654,8 +654,8 @@ def main():
             {"file_path": str(valid_files[1]), "file_name": valid_files[1].name, "caption": "", "send_mode": "document"},
             {"file_path": str(valid_files[2]), "file_name": valid_files[2].name, "caption": "", "send_mode": "document"},
         ]
-        mix_res = http_json("http://127.0.0.1:18099/api/channel-browser/upload-album", {
-            "chat_id": -1001234567890,
+        mix_res = http_json("http://127.0.0.1:18099/api/channel-browser/upload-album", "POST", {
+            "chat_id": -1001792163365,
             "items": batch_items
         })
         log(f"[ISSUE #14 CHECK] Mixed batch enqueue response: ok={mix_res.get('ok')} count={mix_res.get('count')}")
