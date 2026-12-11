@@ -65,6 +65,7 @@ struct MockState {
     json forwarded_records = json::array();
     json deleted_message_ids = json::array();
     json album_sends = json::array();
+    json edit_media_calls = json::array();
     int sent_text_count = 0;
 
     std::thread worker;

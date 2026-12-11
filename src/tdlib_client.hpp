@@ -3512,7 +3512,6 @@ public:
                 client_role_proxy_ids_[cid].clear();
                 active_proxy_id_per_client_.erase(cid);
             }
-            const bool is_userbot = (cid == ub_cid);
             // v4.31.0 Point 6 Fix: Deduplicate TDLib proxy_id by bound IPv4 so roles sharing the same adapter
             // (e.g. upload & general both on Wi-Fi) share ONE warm proxy_id and NEVER tear down MTProto DC sockets!
             std::unordered_map<std::string, int> ipv4_to_pid;

@@ -271,7 +271,7 @@ def main():
     env["TSB_MOCK_RTT_MS"] = "40"
     env["TSB_MOCK_STATE_PATH"] = str(state_file)
 
-    log("=== TeleStream Bot v4.47.0 — Native Windows 10x500MB Pseudo-Telegram Interactive LBBDSA ===")
+    log("=== TeleStream Bot v4.48.0 — Native Windows 10x500MB Pseudo-Telegram Interactive LBBDSA ===")
     log("Zero real Telegram credentials, zero external traffic, 1:1 Pseudo-Telegram server tallying.")
 
     p = subprocess.Popen(
@@ -606,7 +606,7 @@ def main():
         v448_frames = []
 
         # --- ISSUE #10: Copy caption strips leading/trailing newlines ---
-        copy_check = cdp.eval_js("""(() => {
+        copy_check = cdp.eval_js(r"""(() => {
           const sample = "\n\nEpisode 12 — Clean Caption\nLine 2\n\n";
           const trimmed = sample.replace(/^(?:\r?\n)+|(?:\r?\n)+$/g, '');
           const htmlSample = "<br>\n<b>Bold Caption</b><br>Line 2<br>\n";
