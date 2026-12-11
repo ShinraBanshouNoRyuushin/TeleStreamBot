@@ -794,8 +794,7 @@ def main():
             "GUI=1\n",
             encoding="utf-8",
         )
-        gui_env = dict(os.environ)
-        gui_env["TSB_TDLIB_PATH"] = str(mock_dll)
+        gui_env = dict(env)
         gui_proc = subprocess.Popen(
             [str((root / "tsb-cpp-.exe").resolve())],
             cwd=str(gui_wd),
