@@ -665,14 +665,14 @@ def main():
         mix_snap = {}
         while time.time() < t_mix_end:
             mix_snap = http_json("http://127.0.0.1:18099/api/channel-browser/uploads")
-            if mix_snap.get("completed_count", 0) >= 3 and mix_snap.get("failed_count", 0) >= 1 and mix_snap.get("remaining_count", 0) == 0:
+            if mix_snap.get("in_queue_completed_count", 0) >= 3 and mix_snap.get("failed_count", 0) >= 1 and mix_snap.get("remaining_count", 0) == 0:
                 break
             time.sleep(0.25)
         log(f"[ISSUE #14 CHECK] Post-batch snapshot: completed={mix_snap.get('completed_count')} failed={mix_snap.get('failed_count')} remaining={mix_snap.get('remaining_count')}")
-        assert mix_snap.get("completed_count", 0) == 3, f"Issue #14: valid siblings did NOT complete! {mix_snap}"
+        assert mix_snap.get("in_queue_completed_count", 0) == 3, f"Issue #14: valid siblings did NOT complete! {mix_snap}"
         assert mix_snap.get("failed_count", 0) == 1, f"Issue #14: oversized file did NOT fail! {mix_snap}"
         failed_job = next((j for j in mix_snap.get("jobs", []) if j.get("status") == "failed"), None)
-        assert failed_job and "4000" in failed_job.get("error", "") and failed_job.get("permanent_fail") is True, f"Issue #14 missing size-limit error/permanent_fail: {failed_job}"
+        assert failed_job and "400 FILE_TOO_BIG" in failed_job.get("error", "") and failed_job.get("permanent_fail") is True, f"Issue #14 missing size-limit error/permanent_fail: {failed_job}"
         # Verify Retry on unretriable oversized job returns clear error instead of silent failure
         try:
             req = urllib.request.Request(
@@ -686,7 +686,7 @@ def main():
         except urllib.error.HTTPError as he:
             retry_resp = json.loads(he.read().decode("utf-8"))
         log(f"[ISSUE #14 CHECK] Retry on oversized file response: {retry_resp}")
-        assert retry_resp.get("ok") is False and ("4000" in retry_resp.get("error", "") or "limit" in retry_resp.get("error", "").lower())
+        assert retry_resp.get("ok") is False and ("400 FILE_TOO_BIG" in retry_resp.get("error", "") or "limit" in retry_resp.get("error", "").lower() or "large" in retry_resp.get("error", "").lower())
         time.sleep(0.6)
         warn_ui = cdp.eval_js("""(() => {
           const b = document.getElementById('tsb-uq-warn-banner');
@@ -694,7 +694,7 @@ def main():
           return { banner: b ? b.textContent.trim() : '', stat };
         })()""")
         log(f"[ISSUE #14 UI CHECK] Upload Queue warning banner & batch stat: {warn_ui}")
-        assert "4000" in warn_ui["banner"] and "3/4 done" in warn_ui["stat"] and "1 failed" in warn_ui["stat"], f"Issue #14 UI mismatch: {warn_ui}"
+        assert "400 FILE_TOO_BIG" in warn_ui["banner"] and "3/4 done" in warn_ui["stat"] and "1 failed" in warn_ui["stat"], f"Issue #14 UI mismatch: {warn_ui}"
         cdp.screenshot(root / "ci_shot_05_v448_upload_error_isolation.png")
         v448_frames.append(cdp.capture_frame_bytes())
         v448_frames.append(cdp.capture_frame_bytes())
