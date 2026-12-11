@@ -1041,7 +1041,7 @@ private:
         dispatch_http_request(fd, req, /*is_trusted_ipc=*/false);
     }
 
-    void dispatch_http_request(socket_t fd, const HttpRequest& req, bool is_trusted_ipc) {
+    void dispatch_http_request(socket_t fd, HttpRequest& req, bool is_trusted_ipc) {
         (void)is_trusted_ipc;
         bool head_only = (req.method == "HEAD");
         static const std::vector<std::pair<std::string, std::string>> kNoStore = {
@@ -1793,13 +1793,14 @@ private:
                 int64_t ech_id = body.value("chat_id", int64_t{0});
                 int64_t em_id = body.value("message_id", int64_t{0});
                 std::string file_path = body.value("file_path", "");
+                std::string file_name = body.value("file_name", "");
                 std::string caption = body.value("caption", "");
                 std::string send_mode = body.value("send_mode", "document");
                 json ents = body.contains("entities") && body["entities"].is_array() ? body["entities"] : json::array();
                 std::string err;
                 if (ech_id == 0 || em_id == 0 || file_path.empty()) {
                     send_json(fd, 400, {{"ok", false}, {"error", "chat_id, message_id, and file_path are required"}});
-                } else if (!td_.userbot_edit_message_media(ech_id, em_id, file_path, caption, send_mode, err, ents)) {
+                } else if (!td_.userbot_edit_message_media(ech_id, em_id, file_path, file_name, caption, ents, send_mode, err)) {
                     hub_.log("ERROR", "edit-media failed for msg #" + std::to_string(em_id) + ": " + err);
                     send_json(fd, 400, {{"ok", false}, {"error", err}});
                 } else {
