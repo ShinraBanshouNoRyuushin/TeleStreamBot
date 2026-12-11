@@ -44,6 +44,10 @@ void ensure_working_directory_near_exe() {
 int main(int argc, char** argv) {
 #ifdef _WIN32
     ensure_working_directory_near_exe();
+    // Issue #16: Initialize Winsock2 once at process startup so TDLib adapter SOCKS5 relays
+    // succeed immediately even when the optional Local Media Streaming Server is OFF (0 TCP ports).
+    WSADATA wsa_startup_data{};
+    WSAStartup(MAKEWORD(2, 2), &wsa_startup_data);
 #endif
 
     // Initialize ConsoleHub FIRST so disk logs (logs/telestreambot_log_*.log & tsb_trace_*.log)

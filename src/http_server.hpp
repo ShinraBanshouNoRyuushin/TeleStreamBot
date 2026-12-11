@@ -166,6 +166,9 @@ inline bool detect_ffmpeg_available() {
 struct IpcResponse {
     int status = 200;
     std::string content_type = "application/json; charset=utf-8";
+    std::string content_range;
+    std::string accept_ranges;
+    std::string cache_control;
     std::string body;
 };
 
@@ -313,7 +316,8 @@ public:
     IpcResponse dispatch_ipc_request(const std::string& method,
                                      const std::string& target,
                                      const std::string& body,
-                                     const std::string& content_type = "application/json") {
+                                     const std::string& content_type = "application/json",
+                                     const std::string& range_header = "") {
         HttpRequest req;
         req.method = method.empty() ? "GET" : method;
         req.raw_target = target.empty() ? "/" : target;
@@ -333,7 +337,8 @@ public:
         }
         req.body = body;
         if (!content_type.empty()) req.headers["content-type"] = content_type;
-        req.headers["host"] = "ipc.local";
+        if (!range_header.empty()) req.headers["range"] = range_header;
+        req.headers["host"] = "tsb.app.internal";
 
         std::string raw;
         raw.reserve(4096);
@@ -367,7 +372,11 @@ public:
             auto colon = hline.find(':');
             if (colon == std::string::npos) continue;
             std::string k = to_lower_copy(trim_copy(hline.substr(0, colon)));
-            if (k == "content-type") out.content_type = trim_copy(hline.substr(colon + 1));
+            std::string v = trim_copy(hline.substr(colon + 1));
+            if (k == "content-type") out.content_type = v;
+            else if (k == "content-range") out.content_range = v;
+            else if (k == "accept-ranges") out.accept_ranges = v;
+            else if (k == "cache-control") out.cache_control = v;
         }
         return out;
     }
