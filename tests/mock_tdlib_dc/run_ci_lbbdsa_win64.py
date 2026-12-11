@@ -783,7 +783,131 @@ def main():
         finally:
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(airgap_proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-        log("[WINDOWS PSEUDO-TELEGRAM v4.48.0 LBBDSA PASS] ALL 5 ISSUES (#10-#14) + 10x500MB + SECURITY AIR-GAP + SCREENSHOTS + GIFS VERIFIED!")
+
+        # --- ISSUE #18 NATIVE SHIPPING-MODE GATE: Launch REAL tsb-cpp-.exe in GUI=1 Win32 WebView2 Mode (0 TCP ports) ---
+        gui_wd = Path(tempfile.mkdtemp(prefix="tsb_win64_gui_"))
+        (gui_wd / "telestreambot.env").write_text(
+            "API_ID=123456\n"
+            "API_HASH=0123456789abcdef0123456789abcdef\n"
+            "BOT_TOKEN=123456:MOCK_PSEUDO_TG_TOKEN\n"
+            "PORT=18110\n"
+            "GUI=1\n",
+            encoding="utf-8",
+        )
+        gui_env = dict(os.environ)
+        gui_env["TSB_TDLIB_PATH"] = str(mock_dll)
+        gui_proc = subprocess.Popen(
+            [str((root / "tsb-cpp-.exe").resolve())],
+            cwd=str(gui_wd),
+            env=gui_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            user32 = ctypes.windll.user32
+            gdi32 = ctypes.windll.gdi32
+            PW_RENDERFULLCONTENT = 0x00000002
+
+            # Wait up to 25s for native WebView2 Control Room initialization & HWND
+            wv_ready = False
+            hwnd = 0
+            log_text = ""
+            for _ in range(100):
+                if gui_proc.poll() is not None:
+                    raise AssertionError(f"Native GUI=1 tsb-cpp-.exe exited early with code {gui_proc.returncode}")
+                hwnd = user32.FindWindowW("TeleStreamBotWindowClass", None)
+                log_files = sorted((gui_wd / "logs").glob("telestreambot_log_*.log")) if (gui_wd / "logs").exists() else []
+                if log_files:
+                    log_text = log_files[-1].read_text(encoding="utf-8", errors="replace")
+                    if "Native Win32 WebView2 Control Room initialized via in-process IPC (0 open TCP ports)" in log_text:
+                        wv_ready = True
+                        break
+                time.sleep(0.25)
+
+            assert wv_ready, f"Native WebView2 Control Room did not initialize in GUI=1 mode! Log:\n{log_text[-1200:]}"
+            assert hwnd != 0, "TeleStreamBotWindowClass Win32 HWND not found!"
+            # Allow WebView2 virtual origin https://tsb.app.internal/ui + CSS + JS + IPC auth status to finish painting
+            time.sleep(3.5)
+
+            # Re-read log after render settle and assert ZERO [ERROR] lines
+            log_files = sorted((gui_wd / "logs").glob("telestreambot_log_*.log"))
+            log_text = log_files[-1].read_text(encoding="utf-8", errors="replace")
+            err_lines = [ln for ln in log_text.splitlines() if "[ERROR]" in ln]
+            assert len(err_lines) == 0, f"Native GUI=1 startup logged {len(err_lines)} [ERROR] line(s): {err_lines}"
+
+            # Assert ZERO listening TCP ports owned by tsb-cpp-.exe in default GUI=1 mode
+            ps_ports = subprocess.check_output(
+                ["pwsh", "-NoProfile", "-Command",
+                 f"@(Get-NetTCPConnection -OwningProcess {gui_proc.pid} -State Listen -ErrorAction SilentlyContinue).Count"],
+                text=True,
+            ).strip()
+            assert ps_ports == "0", f"SECURITY FAILURE: Native GUI=1 mode opened {ps_ports} TCP listening port(s)!"
+
+            # Capture real native Win32 HWND screenshot via PrintWindow(PW_RENDERFULLCONTENT)
+            class RECT(ctypes.Structure):
+                _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+            class BITMAPINFOHEADER(ctypes.Structure):
+                _fields_ = [
+                    ("biSize", wintypes.DWORD), ("biWidth", ctypes.c_long), ("biHeight", ctypes.c_long),
+                    ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+                    ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", ctypes.c_long), ("biYPelsPerMeter", ctypes.c_long),
+                    ("biClrUsed", wintypes.DWORD), ("biClrImportant", wintypes.DWORD),
+                ]
+
+            rc = RECT()
+            user32.GetWindowRect(hwnd, ctypes.byref(rc))
+            w_px = max(1, rc.right - rc.left)
+            h_px = max(1, rc.bottom - rc.top)
+            assert w_px >= 760 and h_px >= 540, f"Unexpected native GUI window size: {w_px}x{h_px}"
+
+            hdc_win = user32.GetWindowDC(hwnd)
+            hdc_mem = gdi32.CreateCompatibleDC(hdc_win)
+            hbmp = gdi32.CreateCompatibleBitmap(hdc_win, w_px, h_px)
+            old_bmp = gdi32.SelectObject(hdc_mem, hbmp)
+            ok_pw = user32.PrintWindow(hwnd, hdc_mem, PW_RENDERFULLCONTENT)
+            if not ok_pw:
+                gdi32.BitBlt(hdc_mem, 0, 0, w_px, h_px, hdc_win, 0, 0, 0x00CC0020)
+
+            bmi = BITMAPINFOHEADER()
+            bmi.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+            bmi.biWidth = w_px
+            bmi.biHeight = -h_px
+            bmi.biPlanes = 1
+            bmi.biBitCount = 32
+            bmi.biCompression = 0  # BI_RGB
+            raw_buf = ctypes.create_string_buffer(w_px * h_px * 4)
+            gdi32.GetDIBits(hdc_mem, hbmp, 0, h_px, raw_buf, ctypes.byref(bmi), 0)
+
+            gdi32.SelectObject(hdc_mem, old_bmp)
+            gdi32.DeleteObject(hbmp)
+            gdi32.DeleteDC(hdc_mem)
+            user32.ReleaseDC(hwnd, hdc_win)
+
+            img_gui = Image.frombuffer("RGB", (w_px, h_px), raw_buf, "raw", "BGRX", 0, 1)
+            gui_shot_path = root / "ci_shot_07_native_win32_gui_webview2.png"
+            img_gui.save(gui_shot_path)
+
+            # Programmatic styled-render check: reject blank/monochrome/black-box failures
+            small = img_gui.resize((160, 90))
+            pxs = list(small.getdata())
+            unique_quant = len({(r // 16, g // 16, b // 16) for (r, g, b) in pxs})
+            non_black_ratio = sum(1 for (r, g, b) in pxs if (r + g + b) > 45) / len(pxs)
+            assert unique_quant >= 8 and non_black_ratio >= 0.15, (
+                f"NATIVE GUI VISUAL FAILURE: Window appears blank/unstyled (unique_quant={unique_quant}, non_black_ratio={non_black_ratio:.3f})"
+            )
+            log(f"[ISSUE #18 NATIVE GUI=1 PASS] Real Win32 WebView2 HWND ({w_px}x{h_px}) verified: 0 open TCP ports, 0 [ERROR] log lines, styled render (unique_quant={unique_quant}, non_black_ratio={non_black_ratio:.2f}) -> {gui_shot_path.name}")
+        finally:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(gui_proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                gui_proc.wait(timeout=5)
+            except Exception:
+                pass
+            shutil.rmtree(gui_wd, ignore_errors=True)
+
+        log("[WINDOWS PSEUDO-TELEGRAM v4.48.1 LBBDSA PASS] NATIVE GUI=1 WEBVIEW2 + 0 TCP PORTS + 0 [ERROR] LOGS + PRINTWINDOW SCREENSHOT + ALL FEATURES VERIFIED!")
     finally:
         if cdp:
             cdp.close()
