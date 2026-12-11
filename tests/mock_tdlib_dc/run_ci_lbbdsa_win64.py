@@ -742,7 +742,7 @@ def main():
 
         # --- ISSUE #13 LIVE AIR-GAP TEST: Spawn tsb.exe --streaming-only --port=18105 and verify 403 Forbidden on ALL auth/admin routes ---
         airgap_proc = subprocess.Popen(
-            [str(exe), "--streaming-only", "--port=18105", f"--settings={wd / 'airgap_settings.json'}"],
+            [str((root / "tsb-cpp-.exe").resolve()), "--streaming-only", "--port=18105", f"--settings={wd / 'airgap_settings.json'}"],
             cwd=str(wd),
             env=env,
             stdout=subprocess.PIPE,
