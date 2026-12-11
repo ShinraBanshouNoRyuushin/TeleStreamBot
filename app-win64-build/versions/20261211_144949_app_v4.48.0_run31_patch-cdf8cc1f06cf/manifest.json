@@ -1,0 +1,16 @@
+{
+  "category": "app-win64-build",
+  "split_parts": [
+    "tsb_app_win64_v4.48.0_run31.zip"
+  ],
+  "commit_sha": "43f446979964b41a63669c100e748befc516defa2c570b20cc8da3363b3338bb",
+  "run_number": 31,
+  "version_id": "20261211_144949_app_v4.48.0_run31_patch-cdf8cc1f06cf",
+  "created_utc": "2026-12-11T14:49:58.1793425Z",
+  "version": "4.48.0-cpp23-tdlib",
+  "archive_name": "tsb_app_win64_v4.48.0_run31.zip",
+  "patch_hash": "cdf8cc1f06cf",
+  "archive_size_bytes": 17523373,
+  "archive_sha256": "3b7bedf14f154791694255ec26c86db1a85f9bfbf8ef50e560614e85d29aedfb",
+  "tag": "v4.48.0"
+}
