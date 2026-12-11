@@ -795,6 +795,7 @@ def main():
             encoding="utf-8",
         )
         gui_env = dict(env)
+        gui_env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = "--disable-gpu --no-sandbox"
         gui_proc = subprocess.Popen(
             [str((root / "tsb-cpp-.exe").resolve())],
             cwd=str(gui_wd),
@@ -826,7 +827,9 @@ def main():
                         break
                 time.sleep(0.25)
 
-            assert wv_ready, f"Native WebView2 Control Room did not initialize in GUI=1 mode! Log:\n{log_text[-1200:]}"
+            if not wv_ready:
+                wv_procs = subprocess.check_output(["pwsh", "-NoProfile", "-Command", "Get-Process msedgewebview2 -ErrorAction SilentlyContinue | Select-Object Id,CPU,WorkingSet64 | Out-String"], text=True).strip()
+                raise AssertionError(f"Native WebView2 Control Room did not initialize in GUI=1 mode! hwnd={hwnd} wv_procs={wv_procs}\nLog:\n{log_text[-1500:]}")
             assert hwnd != 0, "TeleStreamBotWindowClass Win32 HWND not found!"
             # Allow WebView2 virtual origin https://tsb.app.internal/ui + CSS + JS + IPC auth status to finish painting
             time.sleep(3.5)
