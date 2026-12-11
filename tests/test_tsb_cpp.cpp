@@ -4,6 +4,9 @@
 #include "../src/embedded_assets.hpp"
 #include "../src/http_server.hpp"
 #include "../src/tdlib_client.hpp"
+#ifdef _WIN32
+#include "../src/gui_windows.hpp"
+#endif
 
 #include <cassert>
 #include <filesystem>
