@@ -3414,12 +3414,10 @@ public:
         start_or_stop(download_proxy_, dl_chosen, "download");
 
         // Collect all active TDLib client IDs (userbot + all bot workers)
-        int ub_cid = -1;
         std::vector<int> cids;
         {
             std::lock_guard<std::mutex> lk(userbot_mu_);
             if (userbot_client_id_ >= 0) {
-                ub_cid = userbot_client_id_;
                 cids.push_back(userbot_client_id_);
             }
         }

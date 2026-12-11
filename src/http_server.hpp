@@ -2149,7 +2149,18 @@ private:
                 json body = json::parse(req.body);
                 std::string jid = body.value("id", "all");
                 bool ok = td_.retry_upload(jid);
-                send_json(fd, 200, {{"ok", ok}, {"queue", td_.uploads_snapshot_json()}});
+                json snap = td_.uploads_snapshot_json();
+                std::string err_msg;
+                if (!ok && snap.contains("jobs") && snap["jobs"].is_array()) {
+                    for (const auto& jb : snap["jobs"]) {
+                        if ((jid == "all" || jb.value("id", "") == jid) && !jb.value("error", "").empty()) {
+                            err_msg = jb.value("error", "");
+                            break;
+                        }
+                    }
+                    if (err_msg.empty()) err_msg = "Upload cannot be retried (permanent Telegram restriction or missing file).";
+                }
+                send_json(fd, 200, {{"ok", ok}, {"error", err_msg}, {"queue", snap}});
             } catch (const std::exception& e) {
                 send_json(fd, 400, {{"error", e.what()}});
             }
