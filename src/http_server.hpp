@@ -166,6 +166,9 @@ inline bool detect_ffmpeg_available() {
 struct IpcResponse {
     int status = 200;
     std::string content_type = "application/json; charset=utf-8";
+    std::string content_range;
+    std::string accept_ranges;
+    std::string cache_control;
     std::string body;
 };
 
@@ -313,7 +316,8 @@ public:
     IpcResponse dispatch_ipc_request(const std::string& method,
                                      const std::string& target,
                                      const std::string& body,
-                                     const std::string& content_type = "application/json") {
+                                     const std::string& content_type = "application/json",
+                                     const std::string& range_header = "") {
         HttpRequest req;
         req.method = method.empty() ? "GET" : method;
         req.raw_target = target.empty() ? "/" : target;
@@ -333,7 +337,8 @@ public:
         }
         req.body = body;
         if (!content_type.empty()) req.headers["content-type"] = content_type;
-        req.headers["host"] = "ipc.local";
+        if (!range_header.empty()) req.headers["range"] = range_header;
+        req.headers["host"] = "tsb.app.internal";
 
         std::string raw;
         raw.reserve(4096);
@@ -367,7 +372,11 @@ public:
             auto colon = hline.find(':');
             if (colon == std::string::npos) continue;
             std::string k = to_lower_copy(trim_copy(hline.substr(0, colon)));
-            if (k == "content-type") out.content_type = trim_copy(hline.substr(colon + 1));
+            std::string v = trim_copy(hline.substr(colon + 1));
+            if (k == "content-type") out.content_type = v;
+            else if (k == "content-range") out.content_range = v;
+            else if (k == "accept-ranges") out.accept_ranges = v;
+            else if (k == "cache-control") out.cache_control = v;
         }
         return out;
     }
@@ -1800,13 +1809,28 @@ private:
                 std::string err;
                 if (ech_id == 0 || em_id == 0 || file_path.empty()) {
                     send_json(fd, 400, {{"ok", false}, {"error", "chat_id, message_id, and file_path are required"}});
-                } else if (!td_.userbot_edit_message_media(ech_id, em_id, file_path, file_name, caption, ents, send_mode, err)) {
-                    hub_.log("ERROR", "edit-media failed for msg #" + std::to_string(em_id) + ": " + err);
-                    send_json(fd, 400, {{"ok", false}, {"error", err}});
                 } else {
-                    td_.invalidate_items_cache();
-                    hub_.broadcast_event("tg_sync", {{"kind", "edit_media"}, {"chat_id", ech_id}, {"message_id", em_id}});
-                    send_json(fd, 200, {{"ok", true}, {"chat_id", ech_id}, {"message_id", em_id}});
+                    std::error_code ec;
+                    std::filesystem::path fp = utf8_to_fs_path(file_path);
+                    if (!fp.is_absolute()) fp = std::filesystem::absolute(fp, ec);
+                    if (!std::filesystem::is_regular_file(fp, ec)) {
+                        send_json(fd, 400, {{"ok", false}, {"error", "Replacement file not found on disk: " + file_path}});
+                    } else {
+                        int64_t fsz = static_cast<int64_t>(std::filesystem::file_size(fp, ec));
+                        std::string fname = file_name.empty() ? fs_path_to_utf8(fp.filename()) : file_name;
+                        json out_job;
+                        if (fsz <= 0) {
+                            send_json(fd, 400, {{"ok", false}, {"error", "Replacement file is empty (0 bytes)"}});
+                        } else if (!td_.enqueue_upload(ech_id, fname, fs_path_to_utf8(fp), caption, send_mode, fsz,
+                                                       out_job, err, 0, 0, 0, 0, /*is_staged_temp=*/false, ents,
+                                                       "", 0, 1, false, "Replacing Message #" + std::to_string(em_id),
+                                                       /*edit_message_id=*/em_id)) {
+                            hub_.log("ERROR", "edit-media enqueue failed for msg #" + std::to_string(em_id) + ": " + err);
+                            send_json(fd, 400, {{"ok", false}, {"error", err}});
+                        } else {
+                            send_json(fd, 200, {{"ok", true}, {"queued", true}, {"chat_id", ech_id}, {"message_id", em_id}, {"job", out_job}});
+                        }
+                    }
                 }
             } catch (const std::exception& e) {
                 send_json(fd, 400, {{"ok", false}, {"error", e.what()}});

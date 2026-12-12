@@ -531,7 +531,9 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     .tsb-srch-row-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
     .tsb-srch-row-title { font-size: 12.8px; font-weight: 700; color: #f1f5f9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .tsb-srch-row-date { font-size: 11px; color: #7c93b8; flex-shrink: 0; }
-    .tsb-srch-row-snip { font-size: 12px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+    .tsb-srch-row-snip-wrap { display: flex; align-items: center; gap: 7px; margin-top: 3px; min-width: 0; }
+    .tsb-srch-row-thumb { width: 28px; height: 28px; border-radius: 5px; object-fit: cover; flex-shrink: 0; border: 1px solid rgba(255,255,255,0.14); background: rgba(15,23,42,0.7); }
+    .tsb-srch-row-snip { font-size: 12px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
     .tsb-srch-hl { color: #38bdf8; font-weight: 700; }
 
     .tsb-uq-meta { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: #93aed4; }
@@ -5762,6 +5764,9 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           try {
             const msg = JSON.parse(ev.data);
             if (msg && msg.type === 'tg_sync') {
+              if (msg.kind === 'edit_media' && msg.message_id) {
+                if (typeof showTgToast === 'function') showTgToast(`✓ Replaced attachment on Message #${msg.message_id}`, 4000);
+              }
               const d = msg.data || {};
               const cur = getActiveChatId();
               const evtChat = Number(d.chat_id || 0);
@@ -8573,8 +8578,13 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         });
         const d = await r.json().catch(() => ({}));
         if (r.ok && d.ok) {
-          showTgToast(`✓ Replaced attachment on Message #${editMsgId}`);
-          if (typeof triggerSilentFeedRefresh === 'function') triggerSilentFeedRefresh();
+          if (d.queued) {
+            showTgToast(`⏳ Uploading replacement for Message #${editMsgId} — track progress in Upload Queue`, 4500);
+            if (typeof pollUploadQueue === 'function') pollUploadQueue();
+          } else {
+            showTgToast(`✓ Replaced attachment on Message #${editMsgId}`);
+            if (typeof triggerSilentFeedRefresh === 'function') triggerSilentFeedRefresh();
+          }
         } else {
           showTgToast('⚠ Replace attachment failed: ' + (d.error || 'Unknown error'), 7000);
         }
@@ -9654,6 +9664,10 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         row.className = 'tsb-srch-row';
         row.dataset.chatId = String(mCid);
         row.dataset.messageId = String(m.message_id);
+        const hasThumb = !!(m.has_thumbnail || (Number(m.thumbnail_width || 0) > 0 && Number(m.thumbnail_height || 0) > 0));
+        const miniThumbHtml = hasThumb
+          ? `<img class="tsb-srch-row-thumb" src="/api/channel-browser/thumbnail/${mCid}/${m.message_id}" loading="lazy" alt="" onerror="this.remove();">`
+          : '';
         row.innerHTML = `
           <div class="tsb-srch-row-av" style="background:#3b82f6;">${escHtml((cTitle.match(/\b\w/g)||["C"]).slice(0,2).join("").toUpperCase())}<img src="/api/channel-browser/chat-photo/${mCid}" style="position:absolute;inset:0;" onerror="this.remove();" alt=""></div>
           <div class="tsb-srch-row-body">
@@ -9661,7 +9675,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
               <div class="tsb-srch-row-title">${escHtml(cTitle)}</div>
               <div class="tsb-srch-row-date">${escHtml(fmtDialogDate(m.date_unix || 0))}</div>
             </div>
-            <div class="tsb-srch-row-snip">${snipHtml}</div>
+            <div class="tsb-srch-row-snip-wrap">${miniThumbHtml}<div class="tsb-srch-row-snip">${snipHtml}</div></div>
           </div>`;
         row.addEventListener('click', () => {
           srchList.querySelectorAll('.tsb-srch-row.active').forEach(x => x.classList.remove('active'));

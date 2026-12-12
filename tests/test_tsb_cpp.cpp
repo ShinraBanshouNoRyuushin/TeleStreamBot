@@ -4,6 +4,9 @@
 #include "../src/embedded_assets.hpp"
 #include "../src/http_server.hpp"
 #include "../src/tdlib_client.hpp"
+#ifdef _WIN32
+#include "../src/gui_windows.hpp"
+#endif
 
 #include <cassert>
 #include <filesystem>
@@ -159,17 +162,38 @@ int main() {
     }
     std::cout << "[PASS] 11. Strict batch-of-8 partitioning (16 -> [0..7], [8..15])\n";
 
-    // 12. v4.48.0 Security & Settings Hardening (Issues #12 & #13)
+    // 12. v4.48.1 Security & Settings Hardening (Issues #12, #13, #16)
     {
         tsb::RuntimeSettings rs;
         assert(rs.local_server_enabled == false);
         auto j = rs.to_json();
         assert(j.value("local_server_enabled", true) == false);
         assert(!j.contains("net_iface_general"));
-        assert(std::string(tsb::kVersionString) == "4.48.0-cpp23-tdlib");
+        assert(std::string(tsb::kVersionString) == "4.48.2-cpp23-tdlib");
     }
-    std::cout << "[PASS] 12. v4.48.0 RuntimeSettings (local_server_enabled=false default, no general_interface, version 4.48.0)\n";
+    std::cout << "[PASS] 12. v4.48.1 RuntimeSettings (local_server_enabled=false default, no general_interface, version 4.48.1)\n";
 
-    std::cout << "ALL 12 C++23 + TDLIB TESTS PASSED\n";
+    // 13. Issue #16: In-process Virtual Origin IPC asset serving (/ui, /static/styles.css, /static/app.js, /api/security/status)
+    {
+        tsb::ConsoleHub ipc_hub;
+        tsb::AppConfig ipc_cfg;
+        tsb::TdEngine ipc_td(ipc_cfg, ipc_hub);
+        tsb::HttpServer ipc_srv(ipc_cfg, ipc_hub, ipc_td);
+        ipc_srv.set_streaming_only_mode(true);
+        auto r_ui = ipc_srv.dispatch_ipc_request("GET", "/ui", "");
+        assert(r_ui.status == 200 && r_ui.content_type.find("text/html") != std::string::npos);
+        assert(r_ui.body.find("/static/styles.css") != std::string::npos);
+        assert(r_ui.body.find("/static/app.js") != std::string::npos);
+        auto r_css = ipc_srv.dispatch_ipc_request("GET", "/static/styles.css", "");
+        assert(r_css.status == 200 && r_css.content_type.find("text/css") != std::string::npos && r_css.body.size() > 1000);
+        auto r_js = ipc_srv.dispatch_ipc_request("GET", "/static/app.js", "");
+        assert(r_js.status == 200 && r_js.content_type.find("javascript") != std::string::npos && r_js.body.size() > 1000);
+        auto r_sec = ipc_srv.dispatch_ipc_request("GET", "/api/security/status", "");
+        assert(r_sec.status == 200 && r_sec.body.find("\"ipc_mode\":true") != std::string::npos);
+        ipc_hub.shutdown();
+    }
+    std::cout << "[PASS] 13. Issue #16 In-process virtual origin IPC asset serving (/ui, styles.css, app.js, security/status)\n";
+
+    std::cout << "ALL 13 C++23 + TDLIB TESTS PASSED\n";
     return 0;
 }

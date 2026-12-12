@@ -21,6 +21,7 @@
 #include "http_server.hpp"
 
 #include <atomic>
+#include <cstring>
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -33,6 +34,9 @@ namespace win_gui {
 inline constexpr UINT WM_TRAYICON     = WM_APP + 1;
 inline constexpr UINT WM_TSB_NAVIGATE = WM_APP + 2;
 inline constexpr UINT WM_TSB_POST_MSG = WM_APP + 3;
+inline constexpr UINT WM_TSB_WEBRES_DONE = WM_APP + 4;
+inline constexpr const wchar_t* kVirtualOriginW = L"https://tsb.app.internal";
+inline constexpr const char* kVirtualOriginA = "https://tsb.app.internal";
 inline constexpr UINT ID_SHOW_WINDOW  = 1002;
 inline constexpr UINT ID_EXIT_APP     = 1003;
 
@@ -69,6 +73,7 @@ struct GuiState {
     ConsoleHub* hub = nullptr;
     HttpServer* server = nullptr;
     std::string ipc_token;
+    ICoreWebView2Environment* env = nullptr;
     ICoreWebView2Controller* controller = nullptr;
     ICoreWebView2* webview = nullptr;
     bool webview_ready = false;
@@ -156,7 +161,7 @@ inline std::string build_native_ipc_shim_js(const std::string& token) {
 
   window.fetch = function(input, init) {
     const urlStr = (typeof input === 'string') ? input : (input && input.url ? input.url : String(input || ''));
-    const isLocalPath = urlStr.startsWith('/') || urlStr.startsWith('http://127.0.0.1:') || urlStr.startsWith('http://localhost:');
+    const isLocalPath = urlStr.startsWith('/') || urlStr.startsWith('https://tsb.app.internal') || urlStr.startsWith('http://127.0.0.1:') || urlStr.startsWith('http://localhost:');
     if (!isLocalPath || !window.chrome || !window.chrome.webview) {
       return __origFetch ? __origFetch(input, init) : Promise.reject(new Error('fetch unavailable'));
     }
@@ -340,9 +345,9 @@ inline void show_tray_menu(HWND hwnd) {
 
 inline void navigate_if_ready() {
     if (g_gui.webview_ready && g_gui.webview && g_gui.server) {
-        std::string html = g_gui.server->build_embedded_ui_html();
-        std::wstring whtml = utf8_to_wide(html);
-        g_gui.webview->NavigateToString(whtml.c_str());
+        // Issue #16: Navigate to virtual in-process Secure Context origin (0 TCP ports, 0 DNS lookups)
+        // so /static/styles.css, /static/app.js, localStorage, and media routes resolve cleanly.
+        g_gui.webview->Navigate(L"https://tsb.app.internal/ui");
     }
 }
 
@@ -509,6 +514,156 @@ private:
     std::atomic<ULONG> ref_{1};
 };
 
+inline const wchar_t* http_status_reason_w(int status) {
+    switch (status) {
+        case 200: return L"OK";
+        case 201: return L"Created";
+        case 204: return L"No Content";
+        case 206: return L"Partial Content";
+        case 304: return L"Not Modified";
+        case 400: return L"Bad Request";
+        case 403: return L"Forbidden";
+        case 404: return L"Not Found";
+        case 416: return L"Range Not Satisfiable";
+        default: return (status >= 200 && status < 300) ? L"OK" : L"Error";
+    }
+}
+
+inline IStream* create_memory_istream(const std::string& data) {
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, data.empty() ? 1 : data.size());
+    if (!hMem) return nullptr;
+    if (!data.empty()) {
+        void* ptr = GlobalLock(hMem);
+        if (ptr) {
+            std::memcpy(ptr, data.data(), data.size());
+            GlobalUnlock(hMem);
+        }
+    }
+    IStream* stm = nullptr;
+    if (FAILED(CreateStreamOnHGlobal(hMem, TRUE, &stm))) {
+        GlobalFree(hMem);
+        return nullptr;
+    }
+    if (data.empty()) {
+        ULARGE_INTEGER zero{};
+        stm->SetSize(zero);
+    }
+    return stm;
+}
+
+inline void complete_web_resource_response(ICoreWebView2WebResourceRequestedEventArgs* args,
+                                           const IpcResponse& r) {
+    if (!args || !g_gui.env) return;
+    std::string hdrs = "Content-Type: " + (r.content_type.empty() ? std::string("application/octet-stream") : r.content_type);
+    if (!r.content_range.empty()) hdrs += "\r\nContent-Range: " + r.content_range;
+    if (!r.accept_ranges.empty()) hdrs += "\r\nAccept-Ranges: " + r.accept_ranges;
+    if (!r.cache_control.empty()) hdrs += "\r\nCache-Control: " + r.cache_control;
+    else hdrs += "\r\nCache-Control: no-store";
+
+    IStream* stm = create_memory_istream(r.body);
+    std::wstring whdrs = utf8_to_wide(hdrs);
+    ICoreWebView2WebResourceResponse* resp = nullptr;
+    if (SUCCEEDED(g_gui.env->CreateWebResourceResponse(stm, r.status, http_status_reason_w(r.status), whdrs.c_str(), &resp)) && resp) {
+        args->put_Response(resp);
+        resp->Release();
+    }
+    if (stm) stm->Release();
+}
+
+struct WebResAsyncPayload {
+    ICoreWebView2WebResourceRequestedEventArgs* args = nullptr;
+    ICoreWebView2Deferral* deferral = nullptr;
+    IpcResponse response;
+};
+
+// Issue #16: In-process virtual origin handler for https://tsb.app.internal/* (0 TCP ports, 0 DNS lookups)
+class WebResourceRequestedHandler final : public ICoreWebView2WebResourceRequestedEventHandler {
+public:
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++ref_; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG r = --ref_;
+        if (r == 0) delete this;
+        return r;
+    }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ICoreWebView2WebResourceRequestedEventHandler)) {
+            *ppv = static_cast<ICoreWebView2WebResourceRequestedEventHandler*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* args) override {
+        if (!args || !g_gui.server || !g_gui.env) return S_OK;
+        ICoreWebView2WebResourceRequest* req = nullptr;
+        if (FAILED(args->get_Request(&req)) || !req) return S_OK;
+
+        LPWSTR wuri = nullptr;
+        LPWSTR wmethod = nullptr;
+        std::string uri_s, method_s = "GET", range_s;
+        if (SUCCEEDED(req->get_Uri(&wuri)) && wuri) {
+            uri_s = wstr_to_utf8(std::wstring(wuri));
+            CoTaskMemFree(wuri);
+        }
+        if (SUCCEEDED(req->get_Method(&wmethod)) && wmethod) {
+            method_s = wstr_to_utf8(std::wstring(wmethod));
+            CoTaskMemFree(wmethod);
+        }
+        ICoreWebView2HttpRequestHeaders* req_hdrs = nullptr;
+        if (SUCCEEDED(req->get_Headers(&req_hdrs)) && req_hdrs) {
+            LPWSTR wrange = nullptr;
+            if (SUCCEEDED(req_hdrs->GetHeader(L"Range", &wrange)) && wrange) {
+                range_s = wstr_to_utf8(std::wstring(wrange));
+                CoTaskMemFree(wrange);
+            }
+            req_hdrs->Release();
+        }
+        req->Release();
+
+        const std::string prefix(kVirtualOriginA);
+        if (uri_s.rfind(prefix, 0) != 0) return S_OK;
+        std::string target = uri_s.substr(prefix.size());
+        if (target.empty()) target = "/ui";
+
+        // Fast-path purely in-memory static UI assets directly on UI thread (<0.5ms)
+        const bool is_fast_static = (target == "/ui" || target == "/" || target == "/favicon.ico" ||
+                                     target.rfind("/static/", 0) == 0);
+        if (is_fast_static) {
+            IpcResponse r = g_gui.server->dispatch_ipc_request(method_s, target, "", "", range_s);
+            complete_web_resource_response(args, r);
+            return S_OK;
+        }
+
+        // Offload dynamic/media/thumbnail requests via WebView2 Deferral so UI thread never blocks
+        ICoreWebView2Deferral* deferral = nullptr;
+        if (FAILED(args->GetDeferral(&deferral)) || !deferral) {
+            IpcResponse r = g_gui.server->dispatch_ipc_request(method_s, target, "", "", range_s);
+            complete_web_resource_response(args, r);
+            return S_OK;
+        }
+        args->AddRef();
+        HttpServer* srv = g_gui.server;
+        HWND hwnd = g_gui.hwnd;
+        std::thread([srv, hwnd, args, deferral, method_s, target, range_s]() {
+            auto* payload = new WebResAsyncPayload();
+            payload->args = args;
+            payload->deferral = deferral;
+            payload->response = srv->dispatch_ipc_request(method_s, target, "", "", range_s);
+            if (!hwnd || !PostMessageW(hwnd, WM_TSB_WEBRES_DONE, 0, reinterpret_cast<LPARAM>(payload))) {
+                payload->deferral->Complete();
+                payload->deferral->Release();
+                payload->args->Release();
+                delete payload;
+            }
+        }).detach();
+        return S_OK;
+    }
+private:
+    std::atomic<ULONG> ref_{1};
+};
+
 class ControllerCompletedHandler final : public ICoreWebView2CreateCoreWebView2ControllerCompletedHandler {
 public:
     explicit ControllerCompletedHandler(HWND hwnd) : hwnd_(hwnd) {}
@@ -554,6 +709,9 @@ public:
                 settings->put_IsStatusBarEnabled(FALSE);
                 settings->Release();
             }
+            EventRegistrationToken res_tok{};
+            wv->AddWebResourceRequestedFilter(L"https://tsb.app.internal/*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+            wv->add_WebResourceRequested(new WebResourceRequestedHandler(), &res_tok);
             EventRegistrationToken msg_tok{};
             wv->add_WebMessageReceived(new WebMessageReceivedHandler(), &msg_tok);
             std::wstring shim_w = utf8_to_wide(build_native_ipc_shim_js(g_gui.ipc_token));
@@ -604,6 +762,9 @@ public:
             launch_fallback_browser(g_gui.port, g_gui.hub);
             return S_OK;
         }
+        if (g_gui.env) g_gui.env->Release();
+        g_gui.env = env;
+        g_gui.env->AddRef();
         auto* handler = new ControllerCompletedHandler(hwnd_);
         env->CreateCoreWebView2Controller(hwnd_, handler);
         handler->Release();
@@ -715,6 +876,22 @@ inline LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         return 0;
     }
 
+    case WM_TSB_WEBRES_DONE: {
+        auto* payload = reinterpret_cast<WebResAsyncPayload*>(lParam);
+        if (payload) {
+            if (!g_gui.quitting.load(std::memory_order_relaxed)) {
+                complete_web_resource_response(payload->args, payload->response);
+            }
+            if (payload->deferral) {
+                payload->deferral->Complete();
+                payload->deferral->Release();
+            }
+            if (payload->args) payload->args->Release();
+            delete payload;
+        }
+        return 0;
+    }
+
     case WM_TRAYICON:
         switch (LOWORD(lParam)) {
         case WM_LBUTTONUP:
@@ -760,6 +937,10 @@ inline LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             g_gui.controller->Close();
             g_gui.controller->Release();
             g_gui.controller = nullptr;
+        }
+        if (g_gui.env) {
+            g_gui.env->Release();
+            g_gui.env = nullptr;
         }
         PostQuitMessage(0);
         return 0;
