@@ -169,7 +169,7 @@ int main() {
         auto j = rs.to_json();
         assert(j.value("local_server_enabled", true) == false);
         assert(!j.contains("net_iface_general"));
-        assert(std::string(tsb::kVersionString) == "4.48.2-cpp23-tdlib");
+        assert(std::string(tsb::kVersionString) == "4.48.3-cpp23-tdlib");
     }
     std::cout << "[PASS] 12. v4.48.1 RuntimeSettings (local_server_enabled=false default, no general_interface, version 4.48.1)\n";
 
@@ -189,11 +189,89 @@ int main() {
         auto r_js = ipc_srv.dispatch_ipc_request("GET", "/static/app.js", "");
         assert(r_js.status == 200 && r_js.content_type.find("javascript") != std::string::npos && r_js.body.size() > 1000);
         auto r_sec = ipc_srv.dispatch_ipc_request("GET", "/api/security/status", "");
-        assert(r_sec.status == 200 && r_sec.body.find("\"ipc_mode\":true") != std::string::npos);
+        assert(r_sec.status == 200 && r_sec.body.find("in_process_ipc_webview2") != std::string::npos);
         ipc_hub.shutdown();
     }
     std::cout << "[PASS] 13. Issue #16 In-process virtual origin IPC asset serving (/ui, styles.css, app.js, security/status)\n";
 
-    std::cout << "ALL 13 C++23 + TDLIB TESTS PASSED\n";
+    // 14. Issue #29: Playlist caption sanitization (strip t.me links, collapse newlines, fallback to filename) & URL encoding
+    {
+        std::string s1 = tsb::HttpServer::sanitize_playlist_display_name(
+            "A Returner's Magic Should be Special Season 2 - Episode 21.\nJoin https://t.me/AnimeAbodeChannel #F2026AL_02",
+            "A_Returners_Magic_S02E21.mp4");
+        assert(s1.find("t.me") == std::string::npos);
+        assert(s1.find('\n') == std::string::npos);
+        assert(s1.find("Episode 21") != std::string::npos);
+        assert(s1.find("#F2026AL_02") != std::string::npos);
+
+        // When caption contains ONLY a t.me link, fall back to sanitized filename
+        std::string s2 = tsb::HttpServer::sanitize_playlist_display_name(
+            "https://t.me/mychannel/12345",
+            "Episode_22_1080p.mp4");
+        assert(s2 == "Episode_22_1080p.mp4");
+
+        // RFC-3986 stream URL filename percent-encoding
+        std::string u1 = tsb::HttpServer::sanitize_playlist_stream_url(
+            "http://127.0.0.1:8080/api/channel-browser/stream/1508212635/13164/[Sub] Ep #21 (1080p).mp4");
+        assert(u1.find("%20") != std::string::npos);
+        assert(u1.find("%23") != std::string::npos);
+        assert(u1.find(' ') == std::string::npos);
+    }
+    std::cout << "[PASS] 14. Issue #29 Playlist caption sanitization (t.me strip + M3U8 + RFC-3986 URL encoding)\n";
+
+    // 15. Issue #24: Pure C++ MP4 metadata probe (mvhd duration + tkhd width/height) & inputMessageVideo supports_streaming
+    {
+        std::filesystem::path mp4p = std::filesystem::temp_directory_path() / "tsb_test_probe_v4483.mp4";
+        auto put_be32 = [](std::vector<unsigned char>& v, uint32_t x) {
+            v.push_back((x >> 24) & 0xFF); v.push_back((x >> 16) & 0xFF);
+            v.push_back((x >> 8) & 0xFF);  v.push_back(x & 0xFF);
+        };
+        auto put_tag = [](std::vector<unsigned char>& v, const char* t) {
+            for (int i = 0; i < 4; ++i) v.push_back(static_cast<unsigned char>(t[i]));
+        };
+        // Build minimal mvhd (v0: timescale=1000, duration=1440000 -> 1440s = 24m)
+        std::vector<unsigned char> mvhd;
+        put_be32(mvhd, 32); put_tag(mvhd, "mvhd");
+        mvhd.resize(8 + 12, 0);
+        put_be32(mvhd, 1000);
+        put_be32(mvhd, 1440000);
+        mvhd.resize(32, 0);
+        // Build minimal tkhd (v0: width=1920<<16, height=1080<<16 at payload offset 76)
+        std::vector<unsigned char> tkhd;
+        put_be32(tkhd, 92); put_tag(tkhd, "tkhd");
+        tkhd.resize(8 + 76, 0);
+        put_be32(tkhd, 1920u << 16);
+        put_be32(tkhd, 1080u << 16);
+        // Wrap tkhd in trak
+        std::vector<unsigned char> trak;
+        put_be32(trak, static_cast<uint32_t>(8 + tkhd.size())); put_tag(trak, "trak");
+        trak.insert(trak.end(), tkhd.begin(), tkhd.end());
+        // Wrap mvhd + trak in moov
+        std::vector<unsigned char> moov;
+        put_be32(moov, static_cast<uint32_t>(8 + mvhd.size() + trak.size())); put_tag(moov, "moov");
+        moov.insert(moov.end(), mvhd.begin(), mvhd.end());
+        moov.insert(moov.end(), trak.begin(), trak.end());
+        {
+            std::ofstream ofs(mp4p, std::ios::binary | std::ios::trunc);
+            ofs.write(reinterpret_cast<const char*>(moov.data()), static_cast<std::streamsize>(moov.size()));
+        }
+        int w = 0, h = 0, dur = 0;
+        bool ok = tsb::TdEngine::probe_mp4_metadata(mp4p.string(), w, h, dur);
+        std::error_code ec; std::filesystem::remove(mp4p, ec);
+        assert(ok && w == 1920 && h == 1080 && dur == 1440);
+
+        tsb::UploadJob vj;
+        vj.file_name = "Episode_21.mp4";
+        vj.send_mode = "media";
+        vj.width = w; vj.height = h; vj.duration = dur;
+        vj.caption = "Episode 21";
+        auto content = tsb::TdEngine::build_tdlib_upload_content(vj, "/tmp/Episode_21.mp4", false);
+        assert(content.value("@type", "") == "inputMessageVideo");
+        assert(content.value("supports_streaming", false) == true);
+        assert(content.value("width", 0) == 1920 && content.value("height", 0) == 1080 && content.value("duration", 0) == 1440);
+    }
+    std::cout << "[PASS] 15. Issue #24 MP4 metadata probe (1920x1080, 1440s) & inputMessageVideo supports_streaming=true\n";
+
+    std::cout << "ALL 15 C++23 + TDLIB TESTS PASSED\n";
     return 0;
 }
