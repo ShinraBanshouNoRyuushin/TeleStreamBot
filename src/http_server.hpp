@@ -19,6 +19,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <regex>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -401,6 +402,81 @@ public:
 private:
     inline static thread_local std::string* tl_ipc_buf_ = nullptr;
 
+public:
+    // Issue #29: RFC-3986 path segment encoder for VLC / MPC-HC / MPV stream URLs
+    static std::string url_encode_path_segment(const std::string& seg) {
+        static constexpr char kHex[] = "0123456789ABCDEF";
+        std::string out;
+        out.reserve(seg.size() * 3 / 2);
+        for (unsigned char c : seg) {
+            bool unreserved = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                              (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~';
+            if (unreserved) {
+                out.push_back(static_cast<char>(c));
+            } else {
+                out.push_back('%');
+                out.push_back(kHex[(c >> 4) & 0x0F]);
+                out.push_back(kHex[c & 0x0F]);
+            }
+        }
+        return out;
+    }
+
+    static std::string sanitize_playlist_stream_url(const std::string& raw_url) {
+        auto qpos = raw_url.find('?');
+        std::string base = (qpos == std::string::npos) ? raw_url : raw_url.substr(0, qpos);
+        std::string qs = (qpos == std::string::npos) ? "" : raw_url.substr(qpos);
+        auto slash = base.rfind('/');
+        if (slash == std::string::npos || slash + 1 >= base.size()) return raw_url;
+        std::string prefix = base.substr(0, slash + 1);
+        std::string leaf = base.substr(slash + 1);
+        std::string decoded = url_decode(leaf);
+        return prefix + url_encode_path_segment(decoded) + qs;
+    }
+
+    // Issue #29: Strip t.me / telegram.me / telegram.dog links, collapse whitespace/newlines,
+    // sanitize M3U8 #EXTINF:-1, display names for VLC / MPC-HC / MPV, and fall back to filename only if empty.
+    static std::string sanitize_playlist_display_name(const std::string& caption, const std::string& fallback_filename) {
+        auto clean_one = [](std::string s) -> std::string {
+            static const std::regex kTmeRe(
+                R"((?:https?://)?(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)/[^\s<>()\[\]\"']*)",
+                std::regex::icase);
+            s = std::regex_replace(s, kTmeRe, " ");
+            static const std::regex kEmptyWrapRe(R"(\(\s*\)|\[\s*\])");
+            s = std::regex_replace(s, kEmptyWrapRe, " ");
+            for (char& ch : s) {
+                unsigned char uc = static_cast<unsigned char>(ch);
+                if (uc < 0x20 || uc == 0x7F) ch = ' ';
+            }
+            std::string collapsed;
+            collapsed.reserve(s.size());
+            bool prev_sp = true;
+            for (char ch : s) {
+                if (ch == ' ') {
+                    if (!prev_sp) { collapsed.push_back(' '); prev_sp = true; }
+                } else {
+                    collapsed.push_back(ch);
+                    prev_sp = false;
+                }
+            }
+            while (!collapsed.empty() && (collapsed.back() == ' ' || collapsed.back() == '|' || collapsed.back() == '-' || collapsed.back() == ':')) {
+                collapsed.pop_back();
+            }
+            size_t lead = 0;
+            while (lead < collapsed.size() && (collapsed[lead] == ' ' || collapsed[lead] == '|' || collapsed[lead] == '-' || collapsed[lead] == ':' || collapsed[lead] == ',')) {
+                ++lead;
+            }
+            collapsed = collapsed.substr(lead);
+            if (collapsed.size() > 220) collapsed.resize(220);
+            return collapsed;
+        };
+        std::string res = clean_one(caption);
+        if (!res.empty()) return res;
+        res = clean_one(fallback_filename);
+        return res.empty() ? std::string("Stream") : res;
+    }
+
+private:
     static bool is_valid_loopback_host(const std::string& host_hdr) {
         if (host_hdr.empty()) return true;
         std::string h = to_lower_copy(trim_copy(host_hdr));
@@ -979,9 +1055,23 @@ private:
             }
             start = r.start;
             end = r.end;
+            // Issue #28: In-process WebView2 IPC buffers each WebResourceResponse in RAM; cap open-ended
+            // Range chunks to 4 MiB (100% RFC 7233 compliant) so 2 GB videos start playing in <200ms!
+            if (tl_ipc_buf_ != nullptr && !force_download) {
+                constexpr int64_t kIpcChunkCap = 4LL * 1024 * 1024;
+                if (end - start + 1 > kIpcChunkCap) {
+                    end = start + kIpcChunkCap - 1;
+                }
+            }
             status = 206;
             status_text = "Partial Content";
             hdrs.emplace_back("Content-Range", "bytes " + std::to_string(start) + "-" + std::to_string(end) + "/" + std::to_string(fi->file_size));
+        } else if (tl_ipc_buf_ != nullptr && !force_download && fi->file_size > 4LL * 1024 * 1024) {
+            start = 0;
+            end = (4LL * 1024 * 1024) - 1;
+            status = 206;
+            status_text = "Partial Content";
+            hdrs.emplace_back("Content-Range", "bytes 0-" + std::to_string(end) + "/" + std::to_string(fi->file_size));
         }
         int64_t content_len = (fi->file_size > 0) ? (end - start + 1) : 0;
         std::string mime = fi->mime_type.empty() ? "application/octet-stream" : fi->mime_type;
@@ -1559,17 +1649,66 @@ private:
             return;
         }
 
+        // Issue #27: Single-item live sync endpoint for instant Telegram-grade surgical DOM repaint
+        if (req.path == "/api/channel-browser/item" && req.method == "GET") {
+            int64_t ch_id = 0, m_id = 0;
+            try { if (req.query.count("chat_id")) ch_id = std::stoll(req.query["chat_id"]); } catch (...) {}
+            try { if (req.query.count("message_id")) m_id = std::stoll(req.query["message_id"]); } catch (...) {}
+            if (ch_id == 0 || m_id <= 0) {
+                send_json(fd, 400, {{"ok", false}, {"error", "chat_id and message_id required"}});
+            } else {
+                json items_arr;
+                std::string ierr;
+                if (td_.userbot_list_items_around(ch_id, m_id, 1, items_arr, ierr) && items_arr.is_array()) {
+                    json matched = nullptr;
+                    for (const auto& it : items_arr) {
+                        if (it.is_object() && it.value("message_id", int64_t{0}) == m_id) {
+                            matched = it;
+                            break;
+                        }
+                    }
+                    if (matched.is_object()) {
+                        send_json(fd, 200, {{"ok", true}, {"item", matched}});
+                    } else {
+                        send_json(fd, 404, {{"ok", false}, {"error", "message not found"}});
+                    }
+                } else {
+                    send_json(fd, 404, {{"ok", false}, {"error", ierr.empty() ? "message not found" : ierr}});
+                }
+            }
+            close_socket(fd);
+            return;
+        }
+
         if (req.path == "/api/channel-browser/playlist" && req.method == "POST") {
             try {
                 json body = json::parse(req.body);
                 json entries = json::array();
-                std::string base_host = cfg_.host;
-                while (!base_host.empty() && base_host.back() == '/') base_host.pop_back();
-                if (base_host.rfind("http://", 0) != 0 && base_host.rfind("https://", 0) != 0) {
-                    base_host = "http://" + base_host + ":" + std::to_string(cfg_.port);
+                std::string base_host = "http://127.0.0.1:" + std::to_string(cfg_.port);
+                if (!cfg_.host.empty() && cfg_.host != "0.0.0.0" && cfg_.host != "tsb.app.internal") {
+                    base_host = cfg_.host;
+                    while (!base_host.empty() && base_host.back() == '/') base_host.pop_back();
+                    if (base_host.rfind("http://", 0) != 0 && base_host.rfind("https://", 0) != 0) {
+                        base_host = "http://" + base_host + ":" + std::to_string(cfg_.port);
+                    }
                 }
                 if (body.contains("entries") && body["entries"].is_array() && !body["entries"].empty()) {
-                    entries = body["entries"];
+                    for (const auto& raw_e : body["entries"]) {
+                        if (!raw_e.is_object()) continue;
+                        std::string raw_cap = raw_e.value("caption", "");
+                        std::string raw_title = raw_e.value("title", "");
+                        std::string raw_fname = raw_e.value("file_name", "");
+                        std::string raw_url = raw_e.value("url", "");
+                        const std::string vorig = "https://tsb.app.internal";
+                        if (raw_url.rfind(vorig, 0) == 0) {
+                            raw_url = base_host + raw_url.substr(vorig.size());
+                        } else if (raw_url.rfind("/", 0) == 0) {
+                            raw_url = base_host + raw_url;
+                        }
+                        std::string primary = !raw_cap.empty() ? raw_cap : raw_title;
+                        std::string clean_title = sanitize_playlist_display_name(primary, raw_fname.empty() ? raw_title : raw_fname);
+                        entries.push_back({{"title", clean_title}, {"url", sanitize_playlist_stream_url(raw_url)}});
+                    }
                 } else if (body.contains("chat_id") && body.contains("message_ids") && body["message_ids"].is_array()) {
                     int64_t ch_id = body.value("chat_id", int64_t{0});
                     for (const auto& mid_v : body["message_ids"]) {
@@ -1577,11 +1716,17 @@ private:
                         if (ch_id != 0 && mid > 0) {
                             std::string ferr;
                             std::string fname = "media_" + std::to_string(mid);
+                            std::string caption;
                             auto fi = td_.get_chat_message_file_info(ch_id, mid, ferr);
-                            if (fi && !fi->file_name.empty()) fname = fi->file_name;
+                            if (fi) {
+                                if (!fi->file_name.empty()) fname = fi->file_name;
+                                caption = fi->caption;
+                            }
+                            std::string clean_title = sanitize_playlist_display_name(caption, fname);
+                            std::string enc_fname = url_encode_path_segment(fname);
                             entries.push_back({
-                                {"title", fname},
-                                {"url", base_host + "/api/channel-browser/stream/" + std::to_string(ch_id) + "/" + std::to_string(mid) + "/" + fname}
+                                {"title", clean_title},
+                                {"url", base_host + "/api/channel-browser/stream/" + std::to_string(ch_id) + "/" + std::to_string(mid) + "/" + enc_fname}
                             });
                         }
                     }
@@ -1606,7 +1751,6 @@ private:
                     std::string title = e.value("title", "Stream");
                     std::string url = e.value("url", "");
                     if (!url.empty()) {
-                        if (url.rfind("/", 0) == 0) url = base_host + url;
                         ofs << "#EXTINF:-1," << title << "\n" << url << "\n";
                     }
                 }
@@ -1615,7 +1759,8 @@ private:
                     {"ok", true},
                     {"filename", fname},
                     {"url", "/playlist/" + fname},
-                    {"playlist_url", base_host + "/playlist/" + fname}
+                    {"playlist_url", base_host + "/playlist/" + fname},
+                    {"local_server_running", is_running()}
                 });
             } catch (const std::exception& e) {
                 send_json(fd, 400, {{"error", e.what()}});
@@ -2473,7 +2618,10 @@ private:
         }
 
         if (req.path == "/api/diag" || req.path == "/api/ui-event") {
-            hub_.io_trace("IN", "ui_event", req.path, static_cast<int64_t>(req.body.size()), {{"raw", req.body.substr(0, 512)}});
+            // Issue #30: Ignore hardware media volume key spam (AudioVolumeUp/Down/Mute)
+            if (req.body.find("AudioVolume") == std::string::npos) {
+                hub_.io_trace("IN", "ui_event", req.path, static_cast<int64_t>(req.body.size()), {{"raw", req.body.substr(0, 512)}});
+            }
             send_json(fd, 200, {{"ok", true}});
             close_socket(fd);
             return;

@@ -2187,26 +2187,212 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     `;
   }
 
+  // Issue #29: Sanitize message caption for media player playlist display names (strip t.me links + control chars)
+  function sanitizePlaylistTitleJs(caption, fallbackName) {
+    const cleanOne = (raw) => {
+      let s = String(raw || '');
+      s = s.replace(/(?:https?:\/\/)?(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)\/[^\s<>()\[\]"']*/gi, ' ');
+      s = s.replace(/\(\s*\)|\[\s*\]/g, ' ');
+      s = s.replace(/[\x00-\x1F\x7F]+/g, ' ').replace(/\s+/g, ' ').trim();
+      s = s.replace(/^[\s|,:-]+|[\s|:-]+$/g, '').trim();
+      return s.slice(0, 220);
+    };
+    const c = cleanOne(caption);
+    if (c) return c;
+    const f = cleanOne(fallbackName);
+    return f || 'Stream';
+  }
+  window.__tsbSanitizePlaylistTitle = sanitizePlaylistTitleJs;
+
+  // Issue #28: In-App WebView2 HTML5 Video/Audio Player Modal (0 open TCP ports, fixes ERR_NAME_NOT_RESOLVED on tsb.app.internal)
+  function ensureInAppPlayerModal() {
+    let bg = document.getElementById('tsb-player-modal-bg');
+    if (bg) return bg;
+    if (!document.getElementById('tsb-player-modal-css')) {
+      const st = document.createElement('style');
+      st.id = 'tsb-player-modal-css';
+      st.textContent = `
+        #tsb-player-modal-bg {
+          position: fixed; inset: 0; z-index: 99990;
+          background: rgba(7, 11, 22, 0.86); backdrop-filter: blur(8px);
+          display: none; align-items: center; justify-content: center; padding: 20px;
+        }
+        #tsb-player-modal-bg.open { display: flex; }
+        .tsb-player-card {
+          width: min(960px, 94vw); max-height: 92vh;
+          background: linear-gradient(160deg, #10192d 0%, #0b1222 100%);
+          border: 1px solid rgba(225, 29, 72, 0.42); border-radius: 16px;
+          box-shadow: 0 24px 64px rgba(0,0,0,0.65);
+          display: flex; flex-direction: column; overflow: hidden; color: #e2e8f0;
+        }
+        .tsb-player-hdr {
+          display: flex; align-items: center; justify-content: space-between; gap: 12px;
+          padding: 12px 16px; border-bottom: 1px solid rgba(148,163,184,0.16);
+          background: rgba(15, 23, 42, 0.8);
+        }
+        .tsb-player-title-wrap { min-width: 0; flex: 1; }
+        .tsb-player-title { font-size: 14px; font-weight: 700; color: #f8fafc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .tsb-player-sub { font-size: 11.5px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+        .tsb-player-stage {
+          background: #020617; display: flex; align-items: center; justify-content: center;
+          min-height: 280px; max-height: 68vh; position: relative;
+        }
+        .tsb-player-stage video { width: 100%; max-height: 68vh; background: #000; outline: none; }
+        .tsb-player-stage audio { width: 88%; margin: 48px 0; }
+        .tsb-player-ftr {
+          display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+          padding: 10px 16px; border-top: 1px solid rgba(148,163,184,0.16);
+          background: rgba(15, 23, 42, 0.85); font-size: 12px;
+        }
+        .tsb-player-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        .tsb-player-btn {
+          background: #1e293b; color: #e2e8f0; border: 1px solid rgba(148,163,184,0.28);
+          border-radius: 8px; padding: 6px 12px; font-size: 12px; font-weight: 600; cursor: pointer;
+        }
+        .tsb-player-btn:hover { background: #334155; color: #fff; }
+        .tsb-player-btn.accent { background: #e11d48; border-color: #f43f5e; color: #fff; }
+        .tsb-player-btn.accent:hover { background: #be123c; }
+      `;
+      document.head.appendChild(st);
+    }
+    bg = document.createElement('div');
+    bg.id = 'tsb-player-modal-bg';
+    bg.setAttribute('role', 'dialog');
+    bg.setAttribute('aria-modal', 'true');
+    bg.innerHTML = `
+      <div class="tsb-player-card">
+        <div class="tsb-player-hdr">
+          <div class="tsb-player-title-wrap">
+            <div class="tsb-player-title" id="tsb-player-title">Media Player</div>
+            <div class="tsb-player-sub" id="tsb-player-sub"></div>
+          </div>
+          <button type="button" class="tsb-player-btn" id="tsb-player-close" title="Close (Esc)">✕</button>
+        </div>
+        <div class="tsb-player-stage" id="tsb-player-stage"></div>
+        <div class="tsb-player-ftr">
+          <span id="tsb-player-status" style="color:#93c5fd;">Streaming in-app via Zero-Port Secure IPC</span>
+          <div class="tsb-player-actions">
+            <button type="button" class="tsb-player-btn" id="tsb-player-copy-url">Copy External Stream URL</button>
+            <button type="button" class="tsb-player-btn accent" id="tsb-player-dl">Download</button>
+          </div>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(bg);
+    const closePlayer = () => {
+      bg.classList.remove('open');
+      const stg = document.getElementById('tsb-player-stage');
+      if (stg) {
+        const m = stg.querySelector('video, audio');
+        if (m) { try { m.pause(); m.removeAttribute('src'); m.load(); } catch (_) {} }
+        stg.innerHTML = '';
+      }
+    };
+    bg.closePlayer = closePlayer;
+    bg.addEventListener('click', (e) => { if (e.target === bg) closePlayer(); });
+    bg.querySelector('#tsb-player-close').addEventListener('click', closePlayer);
+    return bg;
+  }
+
+  async function openInAppMediaPlayer(it) {
+    if (!it || !it.stream_url) return;
+    const bg = ensureInAppPlayerModal();
+    const titleEl = bg.querySelector('#tsb-player-title');
+    const subEl = bg.querySelector('#tsb-player-sub');
+    const stage = bg.querySelector('#tsb-player-stage');
+    const stEl = bg.querySelector('#tsb-player-status');
+    const copyBtn = bg.querySelector('#tsb-player-copy-url');
+    const dlBtn = bg.querySelector('#tsb-player-dl');
+
+    const cleanTitle = sanitizePlaylistTitleJs(it.text || it.caption || '', it.file_name || ('Message #' + it.message_id));
+    if (titleEl) titleEl.textContent = cleanTitle;
+    if (subEl) subEl.textContent = [it.file_name || '', it.file_size ? fmtBytesHuman(it.file_size) : ''].filter(Boolean).join(' · ');
+
+    const isAudio = /\.(mp3|flac|ogg|wav|m4a|aac|opus)$/i.test(it.file_name || '') || (it.media_type === 'audio');
+    stage.innerHTML = '';
+    const mediaEl = document.createElement(isAudio ? 'audio' : 'video');
+    mediaEl.id = 'tsb-player-media';
+    mediaEl.controls = true;
+    mediaEl.autoplay = true;
+    mediaEl.preload = 'metadata';
+    if (!isAudio) mediaEl.playsInline = true;
+    mediaEl.src = it.stream_url;
+    mediaEl.addEventListener('error', () => {
+      if (stEl) stEl.textContent = '⚠ Codec unsupported in built-in player — enable Local Streaming Server to play in VLC / MPV.';
+    });
+    mediaEl.addEventListener('loadedmetadata', () => {
+      if (stEl) stEl.textContent = '▶ Playing in-app via Zero-Port Secure IPC (HTTP 206 Range Seek enabled)';
+    });
+    stage.appendChild(mediaEl);
+
+    if (dlBtn) {
+      dlBtn.onclick = () => {
+        if (!it.download_url) return;
+        const a = document.createElement('a');
+        a.href = it.download_url;
+        a.download = it.file_name || ('file_' + it.message_id);
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      };
+    }
+    if (copyBtn) {
+      copyBtn.onclick = async () => {
+        try {
+          const sr = await _origFetch('/api/local-server/status');
+          const sd = sr.ok ? await sr.json() : {};
+          const port = sd.local_server_port || 8080;
+          const relPath = it.stream_url.startsWith('http') ? new URL(it.stream_url).pathname : it.stream_url;
+          const extUrl = `http://127.0.0.1:${port}${relPath}`;
+          await navigator.clipboard.writeText(extUrl).catch(() => {});
+          if (sd.local_server_running) {
+            showTgToast('✓ Copied external player URL (open in VLC / MPV / MPC-HC)');
+          } else {
+            showTgToast('✓ Copied URL — turn ON Local Streaming Server in Settings to play in external VLC/MPV', 5500);
+          }
+        } catch (_) {
+          showTgToast('Could not copy external stream URL');
+        }
+      };
+    }
+    bg.classList.add('open');
+  }
+  window.__tsbOpenInAppMediaPlayer = openInAppMediaPlayer;
+
   async function buildOrderedPlaylistAndOpen(action) {
-    const entries = selState.orderedIds
+    const items = selState.orderedIds
       .map(id => tgItemCache.get(id))
-      .filter(it => it && it.stream_url)
-      .map(it => ({
-        title: (it.text && it.text.trim()) ? it.text.trim() : (it.file_name || ''),
-        url: new URL(it.stream_url, window.location.origin).toString()
-      }));
-    if (!entries.length) return;
-    if (action === 'play' && entries.length === 1) {
-      window.open(entries[0].url, '_blank');
+      .filter(it => it && it.stream_url);
+    if (!items.length) return;
+    if (action === 'play' && items.length === 1) {
+      openInAppMediaPlayer(items[0]);
       return;
     }
+    const entries = items.map(it => ({
+      title: sanitizePlaylistTitleJs(it.text || it.caption || '', it.file_name || ''),
+      caption: (it.text || it.caption || '').trim(),
+      file_name: it.file_name || '',
+      url: new URL(it.stream_url, window.location.origin).toString()
+    }));
     const r = await _origFetch('/api/channel-browser/playlist', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ entries })
     });
     if (r.ok) {
       const data = await r.json();
-      if (data.url) window.open(data.url, '_blank');
+      const plUrl = data.playlist_url || data.url || '';
+      if (plUrl) {
+        ensureLivestreamModal();
+        const inp = document.getElementById('tsb-live-url-input');
+        const st = document.getElementById('tsb-live-status');
+        if (inp) inp.value = plUrl;
+        if (st) {
+          st.textContent = data.local_server_running
+            ? `✓ ${entries.length} item(s) ready — paste into VLC, MPC-HC, or MPV.`
+            : `✓ ${entries.length} item(s) saved (${data.filename}). Enable Local Streaming Server in Settings to stream in VLC/MPC-HC/MPV.`;
+        }
+        document.getElementById('tsb-live-modal-bg')?.classList.add('open');
+      }
     }
   }
 
@@ -2259,8 +2445,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
   async function handleCardAction(act, it) {
     if (act === 'open' || act === 'play') {
       if (it.stream_url) {
-        window.open(it.stream_url, '_blank');
-        showTgToast('Opening media stream...');
+        openInAppMediaPlayer(it);
       }
       return;
     }
@@ -4577,10 +4762,11 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       try {
         const entries = ids.map(mid => {
           const it = tgItemCache.get(Number(mid)) || {};
-          const title = it.file_name || it.caption || it.text || ('Message #' + mid);
+          const rawCap = (it.text || it.caption || '').trim();
+          const title = sanitizePlaylistTitleJs(rawCap, it.file_name || ('Message #' + mid));
           const rawUrl = it.stream_url || `/api/channel-browser/stream/${chatId}/${mid}/${encodeURIComponent(it.file_name || ('media_' + mid))}`;
           const absUrl = rawUrl.startsWith('http') ? rawUrl : (window.location.origin + rawUrl);
-          return { title, url: absUrl };
+          return { title, caption: rawCap, file_name: it.file_name || '', url: absUrl };
         });
         const resp = await fetch('/api/channel-browser/playlist', {
           method: 'POST',
@@ -4588,16 +4774,17 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           body: JSON.stringify({ chat_id: chatId, message_ids: ids, entries })
         });
         const d = await resp.json();
-        const rel = (d.url && d.url.startsWith('/')) ? (window.location.origin + d.url) : (d.playlist_url || d.url || '');
+        const fullUrl = d.playlist_url || ((d.url && d.url.startsWith('/')) ? (window.location.origin + d.url) : (d.url || ''));
         const inp = document.getElementById('tsb-live-url-input');
         const st = document.getElementById('tsb-live-status');
-        if (!resp.ok || !rel) {
+        if (!resp.ok || !fullUrl) {
           if (inp) inp.value = '';
           if (st) st.textContent = 'Error: ' + (d.error || 'Failed to generate playlist URL');
         } else {
-          const fullUrl = rel.startsWith('http') ? rel : (window.location.origin + rel);
           if (inp) inp.value = fullUrl;
-          if (st) st.textContent = `${ids.length} item(s) added to playlist in selected order.`;
+          st.textContent = d.local_server_running
+            ? `${ids.length} item(s) added to playlist in selected order.`
+            : `${ids.length} item(s) saved (${d.filename}). Turn ON Local Streaming Server in Settings to open in VLC/MPC-HC/MPV.`;
         }
         document.getElementById('tsb-live-modal-bg').classList.add('open');
       } catch (err) {
@@ -5110,9 +5297,22 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
 
   function clearMainComposeMode(skipDraftSync) {
     const wasReply = __tsbMainComposeMode.mode === 'reply';
+    const wasEdit = __tsbMainComposeMode.mode === 'edit';
     __tsbMainComposeMode = { mode: 'none', item: null };
     const bar = document.getElementById('tsb-main-compose-bar');
     if (bar) bar.classList.remove('open', 'mode-edit');
+    // Issue #26: Clear residual edited caption from #channel-compose-input whenever exiting Edit Mode
+    if (wasEdit) {
+      const inp = document.getElementById('channel-compose-input');
+      if (inp) {
+        if ('value' in inp) inp.value = '';
+        if (inp.isContentEditable) {
+          inp.innerHTML = '';
+          inp.textContent = '';
+        }
+        try { inp.dispatchEvent(new Event('input', { bubbles: true })); } catch (_) {}
+      }
+    }
     if (wasReply && !skipDraftSync && typeof window.__tsbScheduleDraftSync === 'function') {
       window.__tsbScheduleDraftSync(true);
     }
@@ -5427,7 +5627,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
             <div class="tsb-tgc-b-time">${escHtml(tStr)}</div>
           </div>
         `;
-        const openMedia = () => { if (c.stream_url) window.open(c.stream_url, '_blank'); };
+        const openMedia = () => { if (c.stream_url) openInAppMediaPlayer(c); };
         const thumbEl = card.querySelector('.tsb-tgc-thumb');
         if (thumbEl) thumbEl.addEventListener('click', openMedia);
         const openBtn = card.querySelector('[data-act="open"]');
@@ -5722,7 +5922,44 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     openTelegramContextMenu(e, it);
   }, true);
 
-  // Real-Time Hot-Reload via /ws WebSocket (reflects changes from Telegram AND in-app instantly)
+  // Issue #27: Telegram Desktop-grade surgical single-message live update (updates feed + search list in-place!)
+  async function syncSingleMessageInPlace(chatId, messageId) {
+    if (!chatId || !messageId) return;
+    try {
+      const r = await _origFetch(`/api/channel-browser/item?chat_id=${encodeURIComponent(chatId)}&message_id=${encodeURIComponent(messageId)}`);
+      if (!r.ok) {
+        if (!__tsbInHistoryWindow) triggerSilentFeedRefresh();
+        return;
+      }
+      const d = await r.json();
+      const fresh = d && d.item ? d.item : null;
+      if (!fresh || !fresh.message_id) return;
+      const mid = Number(fresh.message_id);
+      tgItemCache.set(mid, fresh);
+      const idx = (tgMasterItems || []).findIndex(x => Number(x.message_id) === mid);
+      if (idx >= 0) {
+        tgMasterItems[idx] = fresh;
+      } else if (!__tsbInHistoryWindow) {
+        tgMasterItems.unshift(fresh);
+      }
+      const feed = document.getElementById('channel-items');
+      const prevScroll = feed ? feed.scrollTop : 0;
+      if (typeof applyLiveFilterSortAndRender === 'function') {
+        applyLiveFilterSortAndRender(true);
+        if (feed) feed.scrollTop = prevScroll;
+      }
+      // Also surgically refresh matching search result row thumbnail & snippet if visible
+      document.querySelectorAll(`.tsb-srch-row[data-mid="${mid}"], [data-search-mid="${mid}"]`).forEach(row => {
+        const sn = row.querySelector('.tsb-srch-snip, .tsb-srch-text');
+        if (sn) sn.textContent = (fresh.text || fresh.caption || fresh.file_name || '').slice(0, 120);
+        const th = row.querySelector('img.tsb-srch-thumb');
+        if (th && fresh.thumbnail_url) th.src = fresh.thumbnail_url + (fresh.thumbnail_url.includes('?') ? '&' : '?') + 'v=' + Date.now();
+      });
+    } catch (_) {}
+  }
+  window.__tsbSyncSingleMessageInPlace = syncSingleMessageInPlace;
+
+  // Real-Time Hot-Reload via /ws WebSocket & Native WebView2 IPC (reflects changes from Telegram AND in-app instantly)
   let __tsbSyncDebounce = null;
   function triggerSilentFeedRefresh() {
     if (__tsbSyncDebounce) clearTimeout(__tsbSyncDebounce);
@@ -5764,21 +6001,35 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           try {
             const msg = JSON.parse(ev.data);
             if (msg && msg.type === 'tg_sync') {
-              if (msg.kind === 'edit_media' && msg.message_id) {
-                if (typeof showTgToast === 'function') showTgToast(`✓ Replaced attachment on Message #${msg.message_id}`, 4000);
-              }
-              const d = msg.data || {};
+              const d = (msg.data && typeof msg.data === 'object') ? msg.data : msg;
+              const kind = d.kind || msg.kind || '';
               const cur = getActiveChatId();
-              const evtChat = Number(d.chat_id || 0);
+              const evtChat = Number(d.chat_id || msg.chat_id || 0);
+              const evtMid = Number(d.message_id || msg.message_id || 0);
               const matchesCur = (evtChat === 0 || evtChat === cur);
-              if (d.kind === 'draft_updated' && d.draft) {
+              if (kind === 'edit_media' && evtMid > 0) {
+                if (typeof showTgToast === 'function') showTgToast(`✓ Replaced attachment on Message #${evtMid}`, 4000);
+              }
+              if (kind === 'draft_updated' && d.draft) {
                 if (matchesCur && typeof window.__tsbApplySyncedDraft === 'function') {
                   window.__tsbApplySyncedDraft(d.draft, true);
                 }
-              } else if (d.kind === 'updateMessageIsPinned') {
+              } else if (kind === 'updateMessageIsPinned') {
                 if (matchesCur && cur) refreshPinnedMessageBar(cur);
-              } else if (d.kind !== 'updateMessageInteractionInfo' && matchesCur && !__tsbInHistoryWindow) {
-                triggerSilentFeedRefresh();
+              } else if (kind === 'updateDeleteMessages' && matchesCur && Array.isArray(d.message_ids) && d.message_ids.length) {
+                const delSet = new Set(d.message_ids.map(Number));
+                delSet.forEach(id => tgItemCache.delete(id));
+                tgMasterItems = (tgMasterItems || []).filter(x => !delSet.has(Number(x.message_id)));
+                if (typeof applyLiveFilterSortAndRender === 'function') applyLiveFilterSortAndRender(true);
+              } else if (matchesCur && evtMid > 0 &&
+                         (kind === 'updateMessageContent' || kind === 'updateMessageEdited' ||
+                          kind === 'edit' || kind === 'edit_media')) {
+                // Issue #27: Mirror Telegram Desktop Session::updateEditedMessage -> Changes::messageUpdated -> in-place repaint
+                // Works live EVEN when __tsbInHistoryWindow === true or search filter is active!
+                syncSingleMessageInPlace(cur || evtChat, evtMid);
+              } else if (kind !== 'updateMessageInteractionInfo' && matchesCur) {
+                if (!__tsbInHistoryWindow) triggerSilentFeedRefresh();
+                else if (evtMid > 0) syncSingleMessageInPlace(cur || evtChat, evtMid);
               }
             } else if (msg && msg.type === 'upload_sync' && msg.data) {
               if (typeof handleBackendUploadSync === 'function') handleBackendUploadSync(msg.data);
@@ -8276,7 +8527,8 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       const it = __tsbMainComposeMode.item;
       const emid = Number(it.message_id || 0);
       const lbl = `Replace attachment on Message #${emid}: ${(it.file_name || it.text || it.caption || 'Message').slice(0, 64)}`;
-      __tsbSfbReplyCtx = { chatId: cid, replyToId: 0, replyLabel: '', editMessageId: emid, editLabel: lbl };
+      const curCap = String(it.text || it.caption || '').trim();
+      __tsbSfbReplyCtx = { chatId: cid, replyToId: 0, replyLabel: '', editMessageId: emid, editLabel: lbl, editCaption: curCap };
     } else if (__tsbMainComposeMode && __tsbMainComposeMode.mode === 'reply' && __tsbMainComposeMode.item) {
       const it = __tsbMainComposeMode.item;
       const rmid = Number(it.message_id || 0);
@@ -8318,6 +8570,10 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           <input type="checkbox" id="tsb-sfb-group" checked>
           <span>Group items</span>
         </label>
+        <label class="tsb-sfb-group-row" style="margin-top:2px;">
+          <input type="checkbox" id="tsb-sfb-playable" checked>
+          <span>Send videos &amp; photos as playable media (streamable)</span>
+        </label>
         <div class="tsb-sfb-cap-wrap">
           <div class="tsb-sfb-cap-lbl">Caption</div>
           <div class="tsb-sfb-cap-row">
@@ -8357,17 +8613,92 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       showTgToast(nextMode === 'media' ? 'Mode: Send as Media' : 'Mode: Send as Files (Original)');
       renderSendFilesBox();
     });
+    bg.querySelector('#tsb-sfb-playable')?.addEventListener('change', (ev) => {
+      const asMedia = !!ev.target.checked;
+      __tsbSfbItems.forEach(x => {
+        x.mode = (asMedia && isPlayableMediaFilename(x.name)) ? 'media' : 'document';
+      });
+      renderSendFilesBox();
+    });
     bg.querySelector('#tsb-sfb-send').addEventListener('click', commitSendFilesBox);
+    // Issue #25: Global Enter key commits & closes SendFilesBox (or closes if no items), Escape cancels cleanly
+    if (!window.__tsbGlobalModalEnterBound) {
+      window.__tsbGlobalModalEnterBound = true;
+      document.addEventListener('keydown', (e) => {
+        if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+        const sfbBg = document.getElementById('tsb-sfb-backdrop');
+        if (sfbBg && sfbBg.classList.contains('open')) {
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            closeSendFilesBox();
+            return;
+          }
+          if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (__tsbSfbItems.length > 0) commitSendFilesBox();
+            else closeSendFilesBox();
+            return;
+          }
+        }
+        const playerBg = document.getElementById('tsb-player-modal-bg');
+        if (playerBg && playerBg.classList.contains('open')) {
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            if (typeof playerBg.closePlayer === 'function') playerBg.closePlayer();
+            return;
+          }
+          if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            if (typeof playerBg.closePlayer === 'function') playerBg.closePlayer();
+            return;
+          }
+        }
+        const dlgBg = document.getElementById('tsb-tg-dialog-bg');
+        if (dlgBg && dlgBg.classList.contains('open') && e.key === 'Enter' && !e.shiftKey) {
+          const activeTag = (document.activeElement && document.activeElement.tagName || '').toUpperCase();
+          if (activeTag !== 'TEXTAREA') {
+            e.preventDefault();
+            const confirmBtn = dlgBg.querySelector('.tsb-tg-dlg-btn.primary, .tsb-tg-dlg-btn.danger, button.btn-primary, button[data-confirm="1"]');
+            if (confirmBtn && !confirmBtn.disabled) confirmBtn.click();
+            else closeTgDialog();
+            return;
+          }
+        }
+        const liveBg = document.getElementById('tsb-live-modal-bg');
+        if (liveBg && liveBg.classList.contains('open')) {
+          if (e.key === 'Escape' || (e.key === 'Enter' && !e.shiftKey)) {
+            e.preventDefault();
+            if (e.key === 'Enter') {
+              document.getElementById('tsb-live-copy-btn')?.click();
+            }
+            liveBg.classList.remove('open');
+            return;
+          }
+        }
+      }, true);
+    }
     return bg;
   }
 
+  function isPlayableMediaFilename(name) {
+    return /\.(mp4|m4v|mov|webm|mkv|avi|jpg|jpeg|png|webp|gif|mp3|m4a|ogg|flac|wav|aac|opus)$/i.test(String(name || ''));
+  }
+
   function closeSendFilesBox() {
+    const wasEditSfb = (__tsbSfbReplyCtx && __tsbSfbReplyCtx.editMessageId > 0);
     __tsbSfbItems = [];
-    __tsbSfbReplyCtx = { chatId: 0, replyToId: 0, replyLabel: '' };
+    __tsbSfbReplyCtx = { chatId: 0, replyToId: 0, replyLabel: '', editMessageId: 0, editLabel: '', editCaption: '' };
     const bg = document.getElementById('tsb-sfb-backdrop');
     if (bg) bg.classList.remove('open');
     const m = document.getElementById('tsb-sfb-modal');
     if (m) m.classList.remove('sfb-drag-over');
+    const capEl = document.getElementById('tsb-sfb-caption');
+    if (capEl) capEl.value = '';
+    // Issue #26: Exiting Replace Media pop-up ALWAYS clears Edit Mode & residual caption in #channel-compose-input
+    if (wasEditSfb || (__tsbMainComposeMode && __tsbMainComposeMode.mode === 'edit')) {
+      clearMainComposeMode(true);
+    }
   }
 
   function renderSendFilesBox() {
@@ -8385,6 +8716,10 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     if (__tsbSfbReplyCtx.editMessageId > 0) {
       title.textContent = `Replace Attachment (#${__tsbSfbReplyCtx.editMessageId})`;
       if (sendBtn) sendBtn.textContent = 'Replace Media';
+      const capEl = bg.querySelector('#tsb-sfb-caption');
+      if (capEl && !capEl.value && __tsbSfbReplyCtx.editCaption) {
+        capEl.value = __tsbSfbReplyCtx.editCaption;
+      }
     } else {
       title.textContent = n === 1 ? '1 file selected' : `${n} files selected`;
       if (sendBtn) sendBtn.textContent = 'Send';
@@ -8410,9 +8745,9 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         </div>
         <div class="tsb-sfb-meta">
           <div class="tsb-sfb-name" title="${escHtml(item.name)}">${escHtml(item.name)}</div>
-          <div class="tsb-sfb-size">${escHtml(fmtBytesHuman(item.size))}${item.nativePath ? ' • Zero-copy instant' : ''}</div>
+          <div class="tsb-sfb-size">${escHtml(fmtBytesHuman(item.size))}${item.nativePath ? ' • Zero-copy instant' : ''} • <span style="color:${item.mode === 'media' ? '#34d399' : '#94a3b8'};font-weight:600;">${item.mode === 'media' ? '▶ Playable Media' : '📄 Document'}</span></div>
         </div>
-        <button type="button" class="tsb-sfb-icon-btn tsb-sfb-row-menu" title="Move / Toggle mode">⋮</button>
+        <button type="button" class="tsb-sfb-icon-btn tsb-sfb-row-menu" title="Toggle Playable Media / Document">⋮</button>
         <button type="button" class="tsb-sfb-icon-btn tsb-sfb-row-del" title="Remove">✕</button>
       `;
       row.querySelector('.tsb-sfb-row-del').addEventListener('click', () => {
@@ -8446,7 +8781,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         size,
         file: isNative ? null : raw,
         nativePath: isNative ? String(raw.path) : '',
-        mode: 'document',
+        mode: isPlayableMediaFilename(name) ? 'media' : 'document',
         thumbUrl: ''
       };
       // ALWAYS push to bottom of queue!

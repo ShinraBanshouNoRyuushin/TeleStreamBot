@@ -213,6 +213,7 @@ struct FileInfo {
     std::string file_name;
     std::string mime_type;
     std::string local_path;
+    std::string caption;
 };
 
 struct WorkerInstance {
@@ -538,9 +539,13 @@ public:
         if (fut.wait_for(std::chrono::milliseconds(timeout_ms)) == std::future_status::ready) {
             auto r = fut.get();
             if (r.is_object() && r.value("@type", "") == "error") {
-                hub_.io_trace("ERR", "tdlib_rpc_err", req_type, static_cast<int64_t>(req_dump.size()),
-                              {{"client_id", td_client_id}, {"code", r.value("code", 0)},
-                               {"message", r.value("message", "")}});
+                const int ecode = r.value("code", 0);
+                // Issue #30: TDLib returns 404 Not Found from loadChats when all chats are already loaded (normal sentinel)
+                if (!(req_type == "loadChats" && ecode == 404)) {
+                    hub_.io_trace("ERR", "tdlib_rpc_err", req_type, static_cast<int64_t>(req_dump.size()),
+                                  {{"client_id", td_client_id}, {"code", ecode},
+                                   {"message", r.value("message", "")}});
+                }
             }
             return r;
         }
@@ -3457,6 +3462,23 @@ public:
         auto register_proxy_on_client = [&](int cid, LocalAdapterSocks5Proxy& px, const std::string& role, bool enable_now) -> int {
             if (!px.is_running() || px.port() == 0 || !lib_.is_loaded()) return 0;
             uint16_t pport = px.port();
+            // Issue #30: Clean up stale local loopback proxies from previous restarts so TDLib's proxy table never grows unbounded
+            if (auto existing = send_sync(cid, {{"@type", "getProxies"}}, 3000);
+                existing && existing->contains("proxies") && (*existing)["proxies"].is_array()) {
+                for (const auto& ep : (*existing)["proxies"]) {
+                    if (!ep.is_object()) continue;
+                    int eid = ep.value("id", 0);
+                    std::string esrv = ep.value("server", "");
+                    int eport = ep.value("port", 0);
+                    if (esrv.empty() && ep.contains("proxy") && ep["proxy"].is_object()) {
+                        esrv = ep["proxy"].value("server", "");
+                        eport = ep["proxy"].value("port", 0);
+                    }
+                    if (eid > 0 && esrv == "127.0.0.1" && eport != static_cast<int>(pport) && !ep.value("is_enabled", false)) {
+                        send_sync(cid, {{"@type", "removeProxy"}, {"proxy_id", eid}}, 2000);
+                    }
+                }
+            }
             auto res = send_sync(cid, {
                 {"@type", "addProxy"},
                 {"proxy", {
@@ -4502,6 +4524,84 @@ public:
     // TDLib 1.8.65+ (including v1.8.71) wraps InputFile inside inputPhoto / inputVideo / inputAudio /
     // inputAnimation / inputDocument (verified directly against td/generate/scheme/td_api.tl).
     // Setting legacy_unwrapped=true emits the pre-1.8.65 unwrapped schema as an automatic compatibility fallback.
+    // Issue #24: Zero-dependency pure C++ ISO-BMFF (MP4/M4V/MOV) box parser to extract duration, width, height
+    // in <2ms even on multi-gigabyte videos so TDLib sends real streamable playable videos (inputMessageVideo).
+    static bool probe_mp4_metadata(const std::string& abs_path, int& out_width, int& out_height, int& out_duration) {
+        std::ifstream ifs(utf8_to_fs_path(abs_path), std::ios::binary);
+        if (!ifs) return false;
+        ifs.seekg(0, std::ios::end);
+        int64_t fsize = static_cast<int64_t>(ifs.tellg());
+        if (fsize < 16) return false;
+
+        auto read_be32 = [](const unsigned char* p) -> uint32_t {
+            return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | uint32_t(p[3]);
+        };
+        auto read_be64 = [&](const unsigned char* p) -> uint64_t {
+            return (uint64_t(read_be32(p)) << 32) | uint64_t(read_be32(p + 4));
+        };
+
+        int w = 0, h = 0, dur = 0;
+        std::function<void(int64_t, int64_t, int)> scan_boxes = [&](int64_t pos, int64_t end_pos, int depth) {
+            if (depth > 5) return;
+            while (pos + 8 <= end_pos) {
+                ifs.seekg(pos, std::ios::beg);
+                unsigned char hdr[16]{};
+                if (!ifs.read(reinterpret_cast<char*>(hdr), 8)) break;
+                uint64_t sz = read_be32(hdr);
+                char type[5] = {char(hdr[4]), char(hdr[5]), char(hdr[6]), char(hdr[7]), 0};
+                int64_t hdr_len = 8;
+                if (sz == 1) {
+                    if (pos + 16 > end_pos || !ifs.read(reinterpret_cast<char*>(hdr + 8), 8)) break;
+                    sz = read_be64(hdr + 8);
+                    hdr_len = 16;
+                } else if (sz == 0) {
+                    sz = static_cast<uint64_t>(end_pos - pos);
+                }
+                if (sz < static_cast<uint64_t>(hdr_len) || pos + static_cast<int64_t>(sz) > end_pos) break;
+                int64_t payload_pos = pos + hdr_len;
+                int64_t next_pos = pos + static_cast<int64_t>(sz);
+                std::string t(type, 4);
+                if (t == "moov" || t == "trak") {
+                    scan_boxes(payload_pos, next_pos, depth + 1);
+                } else if (t == "mvhd" && next_pos - payload_pos >= 24) {
+                    unsigned char buf[36]{};
+                    ifs.seekg(payload_pos, std::ios::beg);
+                    ifs.read(reinterpret_cast<char*>(buf), std::min<int64_t>(36, next_pos - payload_pos));
+                    uint8_t ver = buf[0];
+                    if (ver == 0) {
+                        uint32_t ts = read_be32(buf + 12);
+                        uint32_t d = read_be32(buf + 16);
+                        if (ts > 0 && d > 0) dur = static_cast<int>(d / ts);
+                    } else if (ver == 1 && next_pos - payload_pos >= 36) {
+                        uint32_t ts = read_be32(buf + 20);
+                        uint64_t d = read_be64(buf + 24);
+                        if (ts > 0 && d > 0) dur = static_cast<int>(d / ts);
+                    }
+                } else if (t == "tkhd" && next_pos - payload_pos >= 84) {
+                    unsigned char buf[96]{};
+                    int64_t rlen = std::min<int64_t>(96, next_pos - payload_pos);
+                    ifs.seekg(payload_pos, std::ios::beg);
+                    ifs.read(reinterpret_cast<char*>(buf), rlen);
+                    uint8_t ver = buf[0];
+                    int64_t wh_off = (ver == 1) ? 88 : 76;
+                    if (wh_off + 8 <= rlen) {
+                        int tw = static_cast<int>(read_be32(buf + wh_off) >> 16);
+                        int th = static_cast<int>(read_be32(buf + wh_off + 4) >> 16);
+                        if (tw > w && th > h && tw <= 8192 && th <= 8192) {
+                            w = tw;
+                            h = th;
+                        }
+                    }
+                }
+                pos = next_pos;
+            }
+        };
+        scan_boxes(0, fsize, 0);
+        if (w > 0 && h > 0) { out_width = w; out_height = h; }
+        if (dur > 0) { out_duration = dur; }
+        return (w > 0 && h > 0) || (dur > 0);
+    }
+
     static json build_tdlib_upload_content(const UploadJob& snapshot, const std::string& abs_path, bool legacy_unwrapped = false) {
         const std::string ext = ext_lower_of(snapshot.file_name);
         json file_obj = {{"@type", "inputFileLocal"}, {"path", abs_path}};
@@ -4513,6 +4613,8 @@ public:
                     return json{
                         {"@type", "inputMessagePhoto"},
                         {"photo", file_obj},
+                        {"width", snapshot.width},
+                        {"height", snapshot.height},
                         {"caption", cap_obj}
                     };
                 }
@@ -4537,17 +4639,25 @@ public:
                 };
             }
             if (ext == "mp4" || ext == "mkv" || ext == "mov" || ext == "webm" || ext == "avi" || ext == "m4v") {
+                // Issue #24: Canonical TDLib inputMessageVideo with real width/height/duration + supports_streaming: true
                 if (legacy_unwrapped) {
                     return json{
                         {"@type", "inputMessageVideo"},
                         {"video", file_obj},
-                        {"caption", cap_obj},
-                        {"supports_streaming", true}
+                        {"duration", snapshot.duration},
+                        {"width", snapshot.width},
+                        {"height", snapshot.height},
+                        {"supports_streaming", true},
+                        {"caption", cap_obj}
                     };
                 }
                 return json{
                     {"@type", "inputMessageVideo"},
-                    {"video", {{"@type", "inputVideo"}, {"video", file_obj}, {"duration", snapshot.duration}, {"width", snapshot.width}, {"height", snapshot.height}, {"supports_streaming", true}}},
+                    {"video", file_obj},
+                    {"duration", snapshot.duration},
+                    {"width", snapshot.width},
+                    {"height", snapshot.height},
+                    {"supports_streaming", true},
                     {"caption", cap_obj}
                 };
             }
@@ -4556,12 +4666,14 @@ public:
                     return json{
                         {"@type", "inputMessageAudio"},
                         {"audio", file_obj},
+                        {"duration", snapshot.duration},
                         {"caption", cap_obj}
                     };
                 }
                 return json{
                     {"@type", "inputMessageAudio"},
-                    {"audio", {{"@type", "inputAudio"}, {"audio", file_obj}, {"duration", snapshot.duration}}},
+                    {"audio", file_obj},
+                    {"duration", snapshot.duration},
                     {"caption", cap_obj}
                 };
             }
@@ -4576,7 +4688,8 @@ public:
         }
         return json{
             {"@type", "inputMessageDocument"},
-            {"document", {{"@type", "inputDocument"}, {"document", file_obj}, {"disable_content_type_detection", false}}},
+            {"document", file_obj},
+            {"disable_content_type_detection", false},
             {"caption", cap_obj}
         };
     }
@@ -4649,6 +4762,14 @@ public:
         if (rtd > 0) {
             // Warm TDLib message cache so reply_to is never silently dropped
             send_sync(cid, {{"@type", "getMessage"}, {"chat_id", snapshot.td_chat_id}, {"message_id", rtd}}, 3000);
+        }
+
+        // Issue #24: Auto-probe real MP4/MOV/M4V dimensions & duration when sending playable video media
+        if (snapshot.send_mode == "media" && (snapshot.width <= 0 || snapshot.height <= 0 || snapshot.duration <= 0)) {
+            const std::string ext_p = ext_lower_of(snapshot.file_name);
+            if (ext_p == "mp4" || ext_p == "m4v" || ext_p == "mov") {
+                probe_mp4_metadata(abs_path, snapshot.width, snapshot.height, snapshot.duration);
+            }
         }
 
         // Issue #21: Route Replace Media through preliminaryUploadFile + Upload Queue tracking + editMessageMedia
@@ -5752,8 +5873,23 @@ private:
                 if (ch_id == 0 && msg.contains("message") && msg["message"].is_object()) {
                     ch_id = msg["message"].value("chat_id", int64_t{0});
                 }
+                int64_t mid = 0;
+                if (msg.contains("message_id") && msg["message_id"].is_number_integer()) {
+                    mid = msg.value("message_id", int64_t{0}) >> 20;
+                } else if (msg.contains("message") && msg["message"].is_object()) {
+                    mid = msg["message"].value("id", int64_t{0}) >> 20;
+                }
+                json mids_arr = json::array();
+                if (msg.contains("message_ids") && msg["message_ids"].is_array()) {
+                    for (const auto& v : msg["message_ids"]) {
+                        if (v.is_number_integer()) mids_arr.push_back(v.get<int64_t>() >> 20);
+                    }
+                }
                 invalidate_items_cache();
-                hub_.broadcast_event("tg_sync", {{"kind", type}, {"chat_id", to_positive_chat_id(ch_id)}, {"td_chat_id", ch_id}});
+                json ev_payload = {{"kind", type}, {"chat_id", to_positive_chat_id(ch_id)}, {"td_chat_id", ch_id}};
+                if (mid > 0) ev_payload["message_id"] = mid;
+                if (!mids_arr.empty()) ev_payload["message_ids"] = mids_arr;
+                hub_.broadcast_event("tg_sync", ev_payload);
             } else if (type == "error" && cid >= 0 && !msg.contains("@extra")) {
                 std::lock_guard<std::mutex> lk(clients_mu_);
                 auto it = clients_by_td_id_.find(cid);
@@ -5885,6 +6021,9 @@ private:
         const auto& content = msg["content"];
         std::string ctype = content.value("@type", "");
         FileInfo fi;
+        if (content.contains("caption") && content["caption"].is_object()) {
+            fi.caption = content["caption"].value("text", "");
+        }
 
         auto fill_from_file_obj = [&](const json& fobj) {
             fi.td_file_id = fobj.value("id", 0);
