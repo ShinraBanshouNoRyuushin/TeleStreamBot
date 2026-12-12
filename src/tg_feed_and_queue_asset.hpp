@@ -3150,8 +3150,18 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ id: jid })
           });
-          if (r.ok) { const d = await r.json(); if (d.queue && typeof handleBackendUploadSync === 'function') handleBackendUploadSync(d.queue); else await pollUploadQueue(); }
-        } catch (_) {}
+          const d = await r.json().catch(() => ({}));
+          if (!r.ok || d.ok === false) {
+            rbtn.disabled = false;
+            const errMsg = d.error || 'Retry failed (check Telegram limits or server warning)';
+            if (typeof showTgToast === 'function') showTgToast('⚠ ' + errMsg, 7000);
+          }
+          if (d.queue && typeof handleBackendUploadSync === 'function') handleBackendUploadSync(d.queue);
+          else await pollUploadQueue();
+        } catch (err) {
+          rbtn.disabled = false;
+          if (typeof showTgToast === 'function') showTgToast('⚠ Retry error: ' + String(err), 6000);
+        }
       }
       return;
     }
@@ -3252,7 +3262,23 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     const jobs = Array.isArray(lastQueueSnap.jobs) ? lastQueueSnap.jobs : [];
     if (!jobs.length) {
       listEl.innerHTML = '<div class="tsb-uq-empty">No uploads in queue. Drag &amp; drop files into the Items List to start uploading.</div>';
+      const wb = document.getElementById('tsb-uq-warn-banner');
+      if (wb) wb.remove();
       return;
+    }
+    const failedJobs = jobs.filter(j => j.status === 'failed' && j.error);
+    let warnBanner = document.getElementById('tsb-uq-warn-banner');
+    if (failedJobs.length) {
+      if (!warnBanner) {
+        warnBanner = document.createElement('div');
+        warnBanner.id = 'tsb-uq-warn-banner';
+        warnBanner.style.cssText = 'margin:0 0 10px 0;padding:10px 12px;border-radius:10px;background:rgba(220,38,38,0.16);border:1px solid rgba(248,113,113,0.45);color:#fecaca;font-size:12.5px;line-height:1.45;';
+        listEl.parentElement && listEl.parentElement.insertBefore(warnBanner, listEl);
+      }
+      const firstErr = failedJobs[0];
+      warnBanner.innerHTML = `<strong style="color:#fca5a5;">⚠ Telegram Upload Warning (${failedJobs.length} failed):</strong> ${escHtml(firstErr.file_name || 'File')} — ${escHtml(firstErr.error)}`;
+    } else if (warnBanner) {
+      warnBanner.remove();
     }
     const buildActionsHtml = (j) => {
       const st = String(j.status || '');
@@ -3261,7 +3287,11 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       const canDismiss = (st === 'completed' || st === 'failed' || st === 'cancelled');
       const parts = [];
       if (canRetry) {
-        parts.push(`<button type="button" class="tsb-uq-retry-btn" data-retry-id="${escHtml(j.id)}" title="Retry upload now (preserves group order)">↻ Retry</button>`);
+        if (j.permanent_fail) {
+          parts.push(`<span class="tsb-uq-badge failed" style="font-size:10px;padding:2px 6px;" title="${escHtml(j.error || 'Permanent Telegram restriction')}">⚠ Unretriable</span>`);
+        } else {
+          parts.push(`<button type="button" class="tsb-uq-retry-btn" data-retry-id="${escHtml(j.id)}" title="Retry upload now (preserves group order)">↻ Retry</button>`);
+        }
       }
       if (canCancel) {
         parts.push(`<button type="button" class="tsb-uq-cancel" data-cancel-id="${escHtml(j.id)}" title="Cancel upload">${SVG_X}</button>`);
@@ -3358,10 +3388,11 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
 
     if (!window.__tsbGroupSpeedEma) window.__tsbGroupSpeedEma = Object.create(null);
     const calcGroupSummary = (items, grpKey) => {
-      let done = 0, uploadedWaiting = 0, activeSpeedSum = 0, remainingBytes = 0, totalGroupBytes = 0, activeCount = 0;
+      let done = 0, failed = 0, uploadedWaiting = 0, activeSpeedSum = 0, remainingBytes = 0, totalGroupBytes = 0, activeCount = 0;
       items.forEach(x => {
         if (x.status === 'completed') { done++; return; }
-        if (x.status === 'cancelled' || x.status === 'failed') return;
+        if (x.status === 'failed') { failed++; return; }
+        if (x.status === 'cancelled') return;
         const tot = Math.max(0, Number(x.total_bytes || 0));
         const up = Math.max(0, Number(x.uploaded_bytes || 0));
         totalGroupBytes += tot;
@@ -3412,10 +3443,11 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           metricsText = 'Avg: starting…';
         }
       }
-      const statText = (uploadedWaiting > 0)
+      let statText = (uploadedWaiting > 0)
         ? (done > 0 ? `${done}/${items.length} done • ${uploadedWaiting} uploaded` : `${uploadedWaiting}/${items.length} uploaded`)
         : `${done}/${items.length} done`;
-      return { done, uploadedWaiting, total: items.length, metricsText, statText };
+      if (failed > 0) statText += ` • ${failed} failed`;
+      return { done, failed, uploadedWaiting, total: items.length, metricsText, statText };
     };
 
     const existingIds = Array.from(listEl.querySelectorAll('.tsb-uq-item')).map(el => el.getAttribute('data-job-id')).join('|');
@@ -3764,7 +3796,6 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     mtu_auto_fix_enabled: false,
     mtu_target_value: 1280,
     download_interface: 'auto',
-    general_interface: 'auto',
     resolved: {}
   };
 
@@ -3786,7 +3817,6 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         netState.mtu_auto_fix_enabled = !!d.mtu_auto_fix_enabled;
         netState.mtu_target_value = Number(d.mtu_target_value || 1280);
         netState.download_interface = d.download_interface || 'auto';
-        netState.general_interface = d.general_interface || 'auto';
         netState.resolved = d.resolved || {};
         netState.proxy = d.proxy || null;
         netState.proxies = d.proxies || {};
@@ -3806,8 +3836,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           upload_interface: netState.upload_interface,
           mtu_auto_fix_enabled: !!netState.mtu_auto_fix_enabled,
           mtu_target_value: Number(netState.mtu_target_value || 1280),
-          download_interface: netState.download_interface,
-          general_interface: netState.general_interface
+          download_interface: netState.download_interface
         })
       });
       const d = await r.json();
@@ -3825,8 +3854,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     const listEl = document.getElementById('tsb-net-list');
     const upSel = document.getElementById('tsb-net-upload');
     const dlSel = document.getElementById('tsb-net-download');
-    const gnSel = document.getElementById('tsb-net-general');
-    if (!listEl || !upSel || !dlSel || !gnSel) return;
+    if (!listEl || !upSel || !dlSel) return;
 
     const fillSelect = (sel, val) => {
       sel.innerHTML = '<option value="auto">Auto (Follow Drag Priority #1)</option>';
@@ -3877,7 +3905,6 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       });
     }
     fillSelect(dlSel, netState.download_interface);
-    fillSelect(gnSel, netState.general_interface);
 
     listEl.innerHTML = '';
     if (!netState.interfaces.length) {
@@ -3889,7 +3916,6 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     netState.interfaces.forEach((iface, idx) => {
       const isUpRole = netState.upload_interface === iface.id;
       const isDlRole = netState.download_interface === iface.id;
-      const isGnRole = netState.general_interface === iface.id;
       const row = document.createElement('div');
       row.className = 'tsb-net-row';
       row.draggable = true;
@@ -3909,7 +3935,6 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         <div class="tsb-net-role-btns">
           <button type="button" class="tsb-role-chip ${isUpRole ? 'active-up' : ''}" data-role="upload">${isUpRole ? '✓ Uploads Only' : 'Uploads Only'}</button>
           <button type="button" class="tsb-role-chip ${isDlRole ? 'active-dl' : ''}" data-role="download">${isDlRole ? '✓ Downloads Only' : 'Downloads Only'}</button>
-          <button type="button" class="tsb-role-chip ${isGnRole ? 'active-gn' : ''}" data-role="general">${isGnRole ? '✓ General' : 'General'}</button>
           <button type="button" class="tsb-role-chip tsb-net-details-btn" data-role="details">Details</button>
         </div>
       `;
@@ -3920,10 +3945,6 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       });
       row.querySelector('[data-role="download"]').addEventListener('click', () => {
         netState.download_interface = (netState.download_interface === iface.id) ? 'auto' : iface.id;
-        renderNetworkInterfacesUI();
-      });
-      row.querySelector('[data-role="general"]').addEventListener('click', () => {
-        netState.general_interface = (netState.general_interface === iface.id) ? 'auto' : iface.id;
         renderNetworkInterfacesUI();
       });
       row.querySelector('[data-role="details"]').addEventListener('click', (e) => {
@@ -3988,6 +4009,17 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       setV('tsb-s-max-conc', rt.max_concurrent_uploads ?? 4);
       setC('tsb-s-cross-pipe', rt.upload_cross_group_pipeline !== false);
       setC('tsb-s-stagger-hybrid', !!rt.upload_staggered_hybrid);
+      setC('tsb-s-local-server', !!rt.local_server_enabled);
+      const secSt = document.getElementById('tsb-s-local-server-status');
+      if (secSt) {
+        if (rt.local_server_enabled) {
+          secSt.textContent = '🌐 Streaming Server ON (127.0.0.1 Read-Only • Zero Auth)';
+          secSt.style.color = '#93c5fd';
+        } else {
+          secSt.textContent = '🔒 Local Server OFF (0 Open Ports)';
+          secSt.style.color = '#6ee7b7';
+        }
+      }
       window.__tsbMaxConcurrentUploads = Number(rt.max_concurrent_uploads ?? 4) || 4;
       setV('tsb-s-send-mode', rt.default_send_mode || 'document');
       setV('tsb-s-view-mode', rt.default_view_mode || 'details-thumbs');
@@ -4030,10 +4062,6 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           <div class="tsb-net-role-box">
             <label for="tsb-net-download">Downloads / Stream ONLY Adapter</label>
             <select id="tsb-net-download"></select>
-          </div>
-          <div class="tsb-net-role-box">
-            <label for="tsb-net-general">General / Control Adapter</label>
-            <select id="tsb-net-general"></select>
           </div>
         </div>
 
@@ -4126,6 +4154,22 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           <label class="tsb-set-check"><input type="checkbox" id="tsb-s-stagger-hybrid"> Hybrid 4+4 Staggered Upload Mode (50% Wave)</label>
         </div>
       </div>
+
+      <div class="tsb-set-card" id="tsb-security-card">
+        <div class="tsb-set-hdr">
+          <div>
+            <h3>Security &amp; Optional Local Media Streaming Server</h3>
+            <div class="tsb-set-sub">Authentication, passwords, and Telegram session controls are hardcoded inside the native desktop app over an in-process CSPRNG IPC bridge (0 open TCP ports by default).</div>
+          </div>
+          <span id="tsb-s-local-server-status" class="tsb-net-pill" style="background:rgba(16,185,129,0.16);color:#6ee7b7;border:1px solid rgba(16,185,129,0.4);">🔒 Local Server OFF (0 Open Ports)</span>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:8px;">
+          <label class="tsb-set-check" style="margin:0;">
+            <input type="checkbox" id="tsb-s-local-server">
+            <span>Enable Optional Local Media Streaming Server (127.0.0.1 Read-Only — Zero Access to Auth, Tokens, Passwords, or Settings)</span>
+          </label>
+        </div>
+      </div>
     `;
     host.appendChild(wrap);
 
@@ -4133,7 +4177,32 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     document.getElementById('tsb-net-save-btn').addEventListener('click', saveNetworkRouting);
     document.getElementById('tsb-net-upload').addEventListener('change', (e) => { netState.upload_interface = e.target.value; renderNetworkInterfacesUI(); });
     document.getElementById('tsb-net-download').addEventListener('change', (e) => { netState.download_interface = e.target.value; renderNetworkInterfacesUI(); });
-    document.getElementById('tsb-net-general').addEventListener('change', (e) => { netState.general_interface = e.target.value; renderNetworkInterfacesUI(); });
+    const localSrvChk = document.getElementById('tsb-s-local-server');
+    if (localSrvChk) {
+      localSrvChk.addEventListener('change', async () => {
+        const enabled = !!localSrvChk.checked;
+        const secSt = document.getElementById('tsb-s-local-server-status');
+        try {
+          const r = await fetch('/api/local-server/toggle', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled })
+          });
+          const d = await r.json().catch(() => ({}));
+          if (secSt) {
+            if (d.local_server_enabled) {
+              secSt.textContent = '🌐 Streaming Server ON (127.0.0.1 Read-Only • Zero Auth)';
+              secSt.style.color = '#93c5fd';
+            } else {
+              secSt.textContent = '🔒 Local Server OFF (0 Open Ports)';
+              secSt.style.color = '#6ee7b7';
+            }
+          }
+          if (typeof showTgToast === 'function') {
+            showTgToast(enabled ? 'Optional Local Media Streaming Server enabled (127.0.0.1 read-only, zero auth access)' : 'Local Media Streaming Server stopped (0 open ports)');
+          }
+        } catch (_) {}
+      });
+    }
 
     document.getElementById('tsb-all-settings-save').addEventListener('click', async () => {
       const toast = document.getElementById('tsb-all-settings-toast');
@@ -4153,6 +4222,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
           max_concurrent_uploads: Math.max(1, Math.min(8, Number(document.getElementById('tsb-s-max-conc')?.value) || 4)),
           upload_cross_group_pipeline: !!document.getElementById('tsb-s-cross-pipe')?.checked,
           upload_staggered_hybrid: !!document.getElementById('tsb-s-stagger-hybrid')?.checked,
+          local_server_enabled: !!document.getElementById('tsb-s-local-server')?.checked,
           default_send_mode: document.getElementById('tsb-s-send-mode').value,
           default_view_mode: document.getElementById('tsb-s-view-mode').value,
           default_sort_by: document.getElementById('tsb-s-sort-by').value,
@@ -4623,7 +4693,6 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     const roles = [];
     if (netState.upload_interface === iface.id) roles.push('Uploads Only');
     if (netState.download_interface === iface.id) roles.push('Downloads / Stream Only');
-    if (netState.general_interface === iface.id) roles.push('General / Control');
 
     const relayText = isBoundAdapter
       ? matchedProxies.map(({ label, rp }) => `${label}: 127.0.0.1:${rp.port}`).join(' · ')
@@ -5565,9 +5634,12 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       }
       if (it.text || it.caption) {
         items.push({ icon: TG_ICONS.copy, label: 'Copy Text', fn: () => {
-          const plain = it.text || it.caption || '';
+          // Issue #10: Strip extraneous leading/trailing newlines from copied message caption/text
+          const rawPlain = String(it.text || it.caption || '');
+          const plain = rawPlain.replace(/^(?:\r?\n)+|(?:\r?\n)+$/g, '');
           const ents = (it.entities && it.entities.length) ? it.entities : ((it.caption_entities && it.caption_entities.length) ? it.caption_entities : []);
-          const html = (typeof formatTelegramText === 'function' && ents.length) ? formatTelegramText(plain, ents) : '';
+          let html = (typeof formatTelegramText === 'function' && ents.length) ? formatTelegramText(plain, ents) : '';
+          if (html) html = html.replace(/^(?:\s|<br\s*\/?>|\r|\n)+|(?:\s|<br\s*\/?>|\r|\n)+$/gi, '');
           if (html && navigator.clipboard && typeof navigator.clipboard.write === 'function' && typeof ClipboardItem === 'function') {
             const item = new ClipboardItem({
               'text/html': new Blob([html], { type: 'text/html' }),
@@ -5705,6 +5777,12 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
               }
             } else if (msg && msg.type === 'upload_sync' && msg.data) {
               if (typeof handleBackendUploadSync === 'function') handleBackendUploadSync(msg.data);
+            } else if (msg && msg.type === 'upload_error' && msg.data) {
+              const ed = msg.data;
+              const fname = ed.file_name ? (ed.file_name + ': ') : '';
+              const emsg = ed.error || 'Upload rejected by Telegram';
+              if (typeof showTgToast === 'function') showTgToast('⚠ Upload Warning — ' + fname + emsg, 7500);
+              if (typeof pollUploadQueue === 'function') pollUploadQueue();
             }
           } catch (_) {}
         };
@@ -6947,7 +7025,29 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       }
       const tmp = document.createElement('div');
       tmp.appendChild(out);
-      return tmp.innerHTML;
+      // Issue #10: Strip boundary <br> and leading/trailing newlines introduced by HTML clipboard wrappers
+      return tmp.innerHTML.replace(/^(?:<br\s*\/?>|\r|\n)+|(?:<br\s*\/?>|\r|\n)+$/gi, '');
+    }
+
+    // Issue #10: Scoped copy sanitizer for manual selection inside message bubbles (prevents top/bottom blank lines)
+    if (!window.__tsbCopySanitizerBound) {
+      window.__tsbCopySanitizerBound = true;
+      document.addEventListener('copy', (ev) => {
+        const sel = window.getSelection();
+        if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+        const anc = sel.anchorNode && (sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement);
+        if (!anc || !anc.closest || !anc.closest('.tg-msg-bubble, .tg-msg-text, .tg-album-caption, #channel-items-list')) return;
+        const plain = sel.toString().replace(/^(?:\r?\n)+|(?:\r?\n)+$/g, '');
+        if (ev.clipboardData) {
+          ev.preventDefault();
+          ev.clipboardData.setData('text/plain', plain);
+          const frag = sel.getRangeAt(0).cloneContents();
+          const wrap = document.createElement('div');
+          wrap.appendChild(frag);
+          const cleanH = wrap.innerHTML.replace(/^(?:<br\s*\/?>|\r|\n)+|(?:<br\s*\/?>|\r|\n)+$/gi, '');
+          if (cleanH) ev.clipboardData.setData('text/html', cleanH);
+        }
+      });
     }
 
     div.addEventListener('paste', (e) => {
@@ -8155,25 +8255,30 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
   // =========================================================================
   let __tsbSfbItems = []; // [{ id, name, size, file (File|null), nativePath (string), mode ('document'|'media'), thumbUrl }]
   let __tsbSfbSeq = 0;
-  let __tsbSfbReplyCtx = { chatId: 0, replyToId: 0, replyLabel: '' };
+  let __tsbSfbReplyCtx = { chatId: 0, replyToId: 0, replyLabel: '', editMessageId: 0, editLabel: '' };
 
   function captureSfbReplyContext() {
-    // Point 5: Capture active reply context from EITHER Comments/Discussion thread OR Main Chat reply bar
+    // Issue #11: If Main Composer is in Edit Mode, capture editMessageId so dropped/picked file replaces attachment!
     if (typeof __tsbActiveCommentItem !== 'undefined' && __tsbActiveCommentItem && typeof __tsbCommentThreadInfo !== 'undefined') {
       const tcid = Number(__tsbCommentThreadInfo.thread_chat_id || __tsbActiveCommentItem.chat_id || getActiveChatId() || 0);
       const rmid = Number(__tsbCommentThreadInfo.reply_to_id || __tsbCommentThreadInfo.thread_root_id || __tsbActiveCommentItem.message_id || 0);
       const lbl = __tsbCommentThreadInfo.reply_to_label || (__tsbActiveCommentItem.text || __tsbActiveCommentItem.caption || `Thread #${rmid}`);
-      __tsbSfbReplyCtx = { chatId: tcid, replyToId: rmid, replyLabel: lbl };
+      __tsbSfbReplyCtx = { chatId: tcid, replyToId: rmid, replyLabel: lbl, editMessageId: 0, editLabel: '' };
       return;
     }
     const cid = Number(getActiveChatId() || 0);
-    if (__tsbMainComposeMode && __tsbMainComposeMode.mode === 'reply' && __tsbMainComposeMode.item) {
+    if (__tsbMainComposeMode && __tsbMainComposeMode.mode === 'edit' && __tsbMainComposeMode.item) {
+      const it = __tsbMainComposeMode.item;
+      const emid = Number(it.message_id || 0);
+      const lbl = `Replace attachment on Message #${emid}: ${(it.file_name || it.text || it.caption || 'Message').slice(0, 64)}`;
+      __tsbSfbReplyCtx = { chatId: cid, replyToId: 0, replyLabel: '', editMessageId: emid, editLabel: lbl };
+    } else if (__tsbMainComposeMode && __tsbMainComposeMode.mode === 'reply' && __tsbMainComposeMode.item) {
       const it = __tsbMainComposeMode.item;
       const rmid = Number(it.message_id || 0);
       const lbl = `${it.sender_name || getActiveChannelTitle() || ('#' + rmid)}: ${(it.text || it.caption || it.file_name || '(Media)').slice(0, 80)}`;
-      __tsbSfbReplyCtx = { chatId: cid, replyToId: rmid, replyLabel: lbl };
+      __tsbSfbReplyCtx = { chatId: cid, replyToId: rmid, replyLabel: lbl, editMessageId: 0, editLabel: '' };
     } else {
-      __tsbSfbReplyCtx = { chatId: cid, replyToId: 0, replyLabel: '' };
+      __tsbSfbReplyCtx = { chatId: cid, replyToId: 0, replyLabel: '', editMessageId: 0, editLabel: '' };
     }
   }
 
@@ -8271,9 +8376,19 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
       closeSendFilesBox();
       return;
     }
-    title.textContent = n === 1 ? '1 file selected' : `${n} files selected`;
+    const sendBtn = bg.querySelector('#tsb-sfb-send');
+    if (__tsbSfbReplyCtx.editMessageId > 0) {
+      title.textContent = `Replace Attachment (#${__tsbSfbReplyCtx.editMessageId})`;
+      if (sendBtn) sendBtn.textContent = 'Replace Media';
+    } else {
+      title.textContent = n === 1 ? '1 file selected' : `${n} files selected`;
+      if (sendBtn) sendBtn.textContent = 'Send';
+    }
     if (rbar && rtxt) {
-      if (__tsbSfbReplyCtx.replyToId > 0) {
+      if (__tsbSfbReplyCtx.editMessageId > 0) {
+        rtxt.textContent = `✎ ${__tsbSfbReplyCtx.editLabel || ('Replace attachment on #' + __tsbSfbReplyCtx.editMessageId)}`;
+        rbar.classList.add('open');
+      } else if (__tsbSfbReplyCtx.replyToId > 0) {
         rtxt.textContent = `↩ Replying to #${__tsbSfbReplyCtx.replyToId} — ${__tsbSfbReplyCtx.replyLabel || ''}`;
         rbar.classList.add('open');
       } else {
@@ -8418,6 +8533,7 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
     const groupChecked = !!document.getElementById('tsb-sfb-group')?.checked;
     const chatId = Number(__tsbSfbReplyCtx.chatId || getActiveChatId() || 0);
     const replyTo = Number(__tsbSfbReplyCtx.replyToId || 0);
+    const editMsgId = Number(__tsbSfbReplyCtx.editMessageId || 0);
     let replyToCaption = '';
     if (replyTo > 0) {
       const rMsg = (tgMasterItems || []).find(m => Number(m.message_id) === replyTo);
@@ -8433,6 +8549,39 @@ inline constexpr char kTgFeedAndQueueJsBuf[] = R"TSBTG(
         __tsbCommentThreadInfo.reply_to_id = 0;
         __tsbCommentThreadInfo.reply_to_label = '';
       }
+    }
+
+    // Issue #11: In Edit Mode, replace the edited message's media in-place via /api/channel-browser/edit-media
+    if (editMsgId > 0 && items.length > 0) {
+      const first = items[0];
+      if (!first.nativePath) {
+        showTgToast('⚠ Drag & drop or pick a local file from disk to replace message media');
+        return;
+      }
+      if (__tsbMainComposeMode && __tsbMainComposeMode.mode === 'edit') clearMainComposeMode(true);
+      try {
+        const r = await _origFetch('/api/channel-browser/edit-media', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: chatId,
+            message_id: editMsgId,
+            file_path: first.nativePath,
+            caption: caption,
+            send_mode: first.mode || 'document'
+          })
+        });
+        const d = await r.json().catch(() => ({}));
+        if (r.ok && d.ok) {
+          showTgToast(`✓ Replaced attachment on Message #${editMsgId}`);
+          if (typeof triggerSilentFeedRefresh === 'function') triggerSilentFeedRefresh();
+        } else {
+          showTgToast('⚠ Replace attachment failed: ' + (d.error || 'Unknown error'), 7000);
+        }
+      } catch (err) {
+        showTgToast('⚠ Replace attachment error: ' + String(err), 7000);
+      }
+      return;
     }
 
     const nativeItems = items.filter(it => !!it.nativePath);

@@ -159,6 +159,17 @@ int main() {
     }
     std::cout << "[PASS] 11. Strict batch-of-8 partitioning (16 -> [0..7], [8..15])\n";
 
-    std::cout << "ALL 11 C++23 + TDLIB TESTS PASSED\n";
+    // 12. v4.48.0 Security & Settings Hardening (Issues #12 & #13)
+    {
+        tsb::RuntimeSettings rs;
+        assert(rs.local_server_enabled == false);
+        auto j = rs.to_json();
+        assert(j.value("local_server_enabled", true) == false);
+        assert(!j.contains("net_iface_general"));
+        assert(std::string(tsb::kVersionString) == "4.48.0-cpp23-tdlib");
+    }
+    std::cout << "[PASS] 12. v4.48.0 RuntimeSettings (local_server_enabled=false default, no general_interface, version 4.48.0)\n";
+
+    std::cout << "ALL 12 C++23 + TDLIB TESTS PASSED\n";
     return 0;
 }

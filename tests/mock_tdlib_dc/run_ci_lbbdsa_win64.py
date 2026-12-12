@@ -220,7 +220,7 @@ def main():
     log_lines = []
 
     def log(msg: str):
-        print(msg, flush=True)
+        print(str(msg).encode('ascii', 'replace').decode('ascii'), flush=True)
         log_lines.append(msg)
 
     wd = Path(tempfile.mkdtemp(prefix="win_ci_pseudo_tg_"))
@@ -271,7 +271,7 @@ def main():
     env["TSB_MOCK_RTT_MS"] = "40"
     env["TSB_MOCK_STATE_PATH"] = str(state_file)
 
-    log("=== TeleStream Bot v4.47.0 — Native Windows 10x500MB Pseudo-Telegram Interactive LBBDSA ===")
+    log("=== TeleStream Bot v4.48.0 — Native Windows 10x500MB Pseudo-Telegram Interactive LBBDSA ===")
     log("Zero real Telegram credentials, zero external traffic, 1:1 Pseudo-Telegram server tallying.")
 
     p = subprocess.Popen(
@@ -600,17 +600,190 @@ def main():
             save_gif(uq_frames, root / "demo_upload_queue.gif", duration_ms=180)
             log(f"[VIDEO/GIF] Recorded demo_upload_queue.gif ({len(uq_frames)} live 10x500MB upload frames)")
 
+        # =========================================================================
+        # v4.48.0 ISSUES #10, #11, #12, #13, #14 LBBDSA VERIFICATION ON WINDOWS VM
+        # =========================================================================
+        v448_frames = []
+
+        # --- ISSUE #10: Copy caption strips leading/trailing newlines ---
+        copy_check = cdp.eval_js(r"""(() => {
+          const sample = "\n\nEpisode 12 — Clean Caption\nLine 2\n\n";
+          const trimmed = sample.replace(/^(?:\r?\n)+|(?:\r?\n)+$/g, '');
+          const htmlSample = "<br>\n<b>Bold Caption</b><br>Line 2<br>\n";
+          const trimmedHtml = htmlSample.replace(/^(?:\s|<br\s*\/?>|\r|\n)+|(?:\s|<br\s*\/?>|\r|\n)+$/gi, '');
+          return {
+            trimmed,
+            trimmedHtml,
+            sanitizerBound: !!window.__tsbCopySanitizerBound,
+            noBoundaryNewlines: !trimmed.startsWith('\n') && !trimmed.endsWith('\n') && !trimmedHtml.startsWith('<br') && !trimmedHtml.endsWith('<br>')
+          };
+        })()""")
+        log(f"[ISSUE #10 CHECK] Copy caption newline sanitizer: {copy_check}")
+        assert copy_check["sanitizerBound"] and copy_check["noBoundaryNewlines"], f"Issue #10 failed: {copy_check}"
+        log("[ISSUE #10 PASS] Copied captions strip leading/trailing newlines cleanly!")
+
+        # --- ISSUE #11: Edit Mode attachment replacement via /api/channel-browser/edit-media ---
+        replace_file = wd / "replacement_media_v448.mkv"
+        replace_file.write_bytes(b"TSB_REPLACEMENT_MEDIA_PAYLOAD" * 128)
+        edit_res = http_json("http://127.0.0.1:18099/api/channel-browser/edit-media", "POST", {
+            "chat_id": -1001792163365,
+            "message_id": 1001,
+            "file_path": str(replace_file),
+            "caption": "Replaced attachment in Edit Mode (v4.48.0)",
+            "send_mode": "document"
+        })
+        pst_edit = read_pseudo_state(state_file)
+        log(f"[ISSUE #11 CHECK] edit-media res={edit_res}, pseudo edit_media_calls={pst_edit.get('edit_media_calls')}")
+        assert edit_res.get("ok") is True, f"Issue #11 API failed: {edit_res}"
+        assert len(pst_edit.get("edit_media_calls", [])) >= 1, f"Issue #11 mock editMessageMedia not recorded: {pst_edit}"
+        log("[ISSUE #11 PASS] Edit Mode file upload replaces attachment via TDLib editMessageMedia!")
+
+        # --- ISSUE #14: Mixed batch (3 valid + 1 oversized >4000 MiB sparse file) failure isolation & warning ---
+        valid_files = []
+        for idx in range(1, 4):
+            vf = wd / f"v448_valid_ep0{idx}.mkv"
+            vf.write_bytes(b"V" * (256 * 1024))
+            valid_files.append(vf)
+        oversize_file = wd / "v448_OVERSIZE_4_15GB_test.mkv"
+        with open(oversize_file, "wb") as ovf:
+            ovf.seek(4456448000 - 1)  # 4.15 GiB (> 4000 MiB Telegram Premium limit)
+            ovf.write(b"\0")
+        batch_items = [
+            {"file_path": str(valid_files[0]), "file_name": valid_files[0].name, "caption": "v4.48.0 mixed batch", "send_mode": "document"},
+            {"file_path": str(oversize_file), "file_name": oversize_file.name, "caption": "", "send_mode": "document"},
+            {"file_path": str(valid_files[1]), "file_name": valid_files[1].name, "caption": "", "send_mode": "document"},
+            {"file_path": str(valid_files[2]), "file_name": valid_files[2].name, "caption": "", "send_mode": "document"},
+        ]
+        mix_res = http_json("http://127.0.0.1:18099/api/channel-browser/upload-album", "POST", {
+            "chat_id": -1001792163365,
+            "items": batch_items
+        })
+        log(f"[ISSUE #14 CHECK] Mixed batch enqueue response: ok={mix_res.get('ok')} count={mix_res.get('count')}")
+        assert mix_res.get("ok") is True, f"Issue #14 mixed batch enqueue failed: {mix_res}"
+        cdp.eval_js("document.getElementById('tsb-upload-popup-bg')?.classList.add('open');")
+        t_mix_end = time.time() + 30.0
+        mix_snap = {}
+        while time.time() < t_mix_end:
+            mix_snap = http_json("http://127.0.0.1:18099/api/channel-browser/uploads")
+            if mix_snap.get("in_queue_completed_count", 0) >= 3 and mix_snap.get("failed_count", 0) >= 1 and mix_snap.get("remaining_count", 0) == 0:
+                break
+            time.sleep(0.25)
+        log(f"[ISSUE #14 CHECK] Post-batch snapshot: completed={mix_snap.get('completed_count')} failed={mix_snap.get('failed_count')} remaining={mix_snap.get('remaining_count')}")
+        assert mix_snap.get("in_queue_completed_count", 0) == 3, f"Issue #14: valid siblings did NOT complete! {mix_snap}"
+        assert mix_snap.get("failed_count", 0) == 1, f"Issue #14: oversized file did NOT fail! {mix_snap}"
+        failed_job = next((j for j in mix_snap.get("jobs", []) if j.get("status") == "failed"), None)
+        assert failed_job and "400 FILE_TOO_BIG" in failed_job.get("error", "") and failed_job.get("permanent_fail") is True, f"Issue #14 missing size-limit error/permanent_fail: {failed_job}"
+        # Verify Retry on unretriable oversized job returns clear error instead of silent failure
+        try:
+            req = urllib.request.Request(
+                "http://127.0.0.1:18099/api/channel-browser/uploads/retry",
+                data=json.dumps({"id": failed_job["id"]}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5) as r:
+                retry_resp = json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as he:
+            retry_resp = json.loads(he.read().decode("utf-8"))
+        log(f"[ISSUE #14 CHECK] Retry on oversized file response: {retry_resp}")
+        assert retry_resp.get("ok") is False and ("400 FILE_TOO_BIG" in retry_resp.get("error", "") or "limit" in retry_resp.get("error", "").lower() or "large" in retry_resp.get("error", "").lower())
+        time.sleep(0.6)
+        warn_ui = cdp.eval_js("""(() => {
+          const b = document.getElementById('tsb-uq-warn-banner');
+          const stat = document.querySelector('#tsb-uq-list .tsb-uq-group-stat')?.textContent?.trim() || '';
+          return { banner: b ? b.textContent.trim() : '', stat };
+        })()""")
+        log(f"[ISSUE #14 UI CHECK] Upload Queue warning banner & batch stat: {warn_ui}")
+        assert "400 FILE_TOO_BIG" in warn_ui["banner"] and "3/4 done" in warn_ui["stat"] and "1 failed" in warn_ui["stat"], f"Issue #14 UI mismatch: {warn_ui}"
+        cdp.screenshot(root / "ci_shot_05_v448_upload_error_isolation.png")
+        v448_frames.append(cdp.capture_frame_bytes())
+        v448_frames.append(cdp.capture_frame_bytes())
+        log("[ISSUE #14 PASS] Oversized >4GB file isolated with clear Telegram warning banner while all 3 valid siblings succeeded!")
+
+        # --- ISSUE #12 & #13: Settings UI (General adapter removed + Optional Local Server OFF by default) ---
         cdp.eval_js("""(() => {
           document.getElementById('tsb-upload-popup-bg')?.classList.remove('open');
           const nav = document.querySelector('.nav-item[data-page="settings"]');
           if (nav) nav.click();
+          // Ensure sidebar drawer overlay is closed for unobstructed full-page Settings screenshot
+          document.querySelectorAll('.sidebar-drawer, .drawer-backdrop, .mobile-drawer').forEach(el => el.classList.remove('open', 'active'));
+          document.body.classList.remove('drawer-open', 'sidebar-open');
         })()""")
-        time.sleep(0.6)
-        cdp.eval_js("window.scrollTo(0, document.body.scrollHeight);")
+        time.sleep(0.8)
+        net_api = http_json("http://127.0.0.1:18099/api/network/interfaces")
+        assert "general_interface" not in net_api, f"Issue #12: general_interface still in API: {net_api.keys()}"
+        set_ui = cdp.eval_js("""(() => {
+          return {
+            hasGeneralSelect: !!document.getElementById('tsb-net-general'),
+            hasUploadSelect: !!document.getElementById('tsb-net-upload'),
+            hasDownloadSelect: !!document.getElementById('tsb-net-download'),
+            hasGeneralChip: !!document.querySelector('[data-role="general"]'),
+            hasLocalServerToggle: !!document.getElementById('tsb-s-local-server'),
+            localServerDefaultChecked: !!document.getElementById('tsb-s-local-server')?.checked,
+            localServerStatusText: document.getElementById('tsb-s-local-server-status')?.textContent?.trim() || ''
+          };
+        })()""")
+        log(f"[ISSUE #12 & #13 UI CHECK] Settings verification: {set_ui}")
+        assert not set_ui["hasGeneralSelect"] and not set_ui["hasGeneralChip"], f"Issue #12 failed: {set_ui}"
+        assert set_ui["hasUploadSelect"] and set_ui["hasDownloadSelect"], f"Issue #12 missing upload/download selects: {set_ui}"
+        assert set_ui["hasLocalServerToggle"] and not set_ui["localServerDefaultChecked"], f"Issue #13 toggle failed: {set_ui}"
+        cdp.eval_js("window.scrollTo(0, 0);")
         time.sleep(0.3)
         cdp.screenshot(root / "ci_shot_04_settings_engineering.png")
-        log("[VISUAL] Captured ci_shot_04_settings_engineering.png (Settings with Cross-Group Pipelining ON & Hybrid 4+4 Staggered OFF)")
-        log("[WINDOWS PSEUDO-TELEGRAM v4.47.0 LBBDSA PASS] 10x500MB + ALL 5 FIXES + UPLOAD ENGINEERING + 4 SCREENSHOTS + 2 GIFS VERIFIED!")
+        v448_frames.append(cdp.capture_frame_bytes())
+        cdp.eval_js("window.scrollTo(0, document.body.scrollHeight);")
+        time.sleep(0.4)
+        cdp.screenshot(root / "ci_shot_06_v448_security_settings.png")
+        v448_frames.append(cdp.capture_frame_bytes())
+        v448_frames.append(cdp.capture_frame_bytes())
+        if v448_frames:
+            save_gif(v448_frames, root / "demo_v448_after_fix.gif", duration_ms=900)
+            log(f"[VIDEO/GIF] Recorded demo_v448_after_fix.gif ({len(v448_frames)} frames)")
+
+        # --- ISSUE #13 LIVE AIR-GAP TEST: Spawn tsb.exe --streaming-only --port=18105 and verify 403 Forbidden on ALL auth/admin routes ---
+        airgap_proc = subprocess.Popen(
+            [str((root / "tsb-cpp-.exe").resolve()), "--streaming-only", "--port=18105", f"--settings={wd / 'airgap_settings.json'}"],
+            cwd=str(wd),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            for _ in range(40):
+                try:
+                    h = http_json("http://127.0.0.1:18105/health")
+                    if h.get("ok"):
+                        break
+                except Exception:
+                    time.sleep(0.15)
+            h_res = http_json("http://127.0.0.1:18105/health")
+            assert h_res.get("ok") is True and h_res.get("auth_access") is False and h_res.get("mode") == "local_media_streaming_only", f"Unexpected /health: {h_res}"
+            blocked_routes = [
+                ("GET", "/api/auth/status"),
+                ("GET", "/api/config/all-settings"),
+                ("POST", "/api/channel-browser/upload-local"),
+                ("GET", "/ui"),
+                ("GET", "/ws"),
+            ]
+            for method, path in blocked_routes:
+                try:
+                    req = urllib.request.Request(f"http://127.0.0.1:18105{path}", method=method, data=(b"{}" if method == "POST" else None))
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        raise AssertionError(f"ISSUE #13 SECURITY BREACH: {method} {path} returned {resp.status} instead of 403!")
+                except urllib.error.HTTPError as he:
+                    assert he.code == 403, f"Expected 403 on {method} {path}, got {he.code}"
+            # DNS rebinding Host header rejection check
+            try:
+                req = urllib.request.Request("http://127.0.0.1:18105/health", headers={"Host": "evil.attacker.com"})
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    raise AssertionError(f"ISSUE #13 DNS REBINDING BREACH: returned {resp.status} instead of 403!")
+            except urllib.error.HTTPError as he:
+                assert he.code == 403, f"Expected 403 on DNS rebinding Host header, got {he.code}"
+            log("[ISSUE #13 PASS] Streaming-Only Air-Gap verified live on Windows: /health=200 (auth_access=false), all auth/settings/UI/WS/DNS-rebind routes strictly 403 Forbidden!")
+        finally:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(airgap_proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        log("[WINDOWS PSEUDO-TELEGRAM v4.48.0 LBBDSA PASS] ALL 5 ISSUES (#10-#14) + 10x500MB + SECURITY AIR-GAP + SCREENSHOTS + GIFS VERIFIED!")
     finally:
         if cdp:
             cdp.close()

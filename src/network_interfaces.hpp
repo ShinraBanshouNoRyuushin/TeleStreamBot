@@ -63,7 +63,6 @@ struct NetworkRoutingConfig {
     std::vector<std::string> priority_order; // Ordered list of interface names/IDs
     std::string upload_interface;            // "auto" or specific interface name/ID (ONLY UPLOADS)
     std::string download_interface;          // "auto" or specific interface name/ID (ONLY DOWNLOADS)
-    std::string general_interface;           // "auto" or specific interface name/ID (General/Control)
 };
 
 inline std::vector<std::string> split_csv_list(const std::string& csv) {
