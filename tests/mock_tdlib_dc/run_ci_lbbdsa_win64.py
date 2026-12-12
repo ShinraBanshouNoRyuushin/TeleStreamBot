@@ -1076,7 +1076,7 @@ def main():
                     if (typeof window.__tsbOpenInAppMediaPlayer === 'function') {
                         window.__tsbOpenInAppMediaPlayer({
                             message_id: 101,
-                            text: 'A Returner\'s Magic Should be Special Season 2 - Episode 21. https://t.me/test',
+                            text: "A Returner Magic Should be Special Season 2 - Episode 21. https://t.me/test",
                             file_name: 'Episode_21.mp4',
                             file_size: 1840078622,
                             stream_url: '/api/channel-browser/stream/1001001001/101/Episode_21.mp4'
