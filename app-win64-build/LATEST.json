@@ -1,16 +1,16 @@
 {
-  "split_parts": [
-    "tsb_app_win64_v4.48.2_run43.zip"
-  ],
-  "patch_hash": "cdf8cc1f06cf",
-  "archive_sha256": "5991736b794c193970bd7bf0e77f4828ead1d61f37449a9754b7e40d00173ae9",
-  "version": "4.48.2-cpp23-tdlib",
   "tag": "v4.48.2",
+  "created_utc": "2026-12-12T04:46:26.4244861Z",
+  "archive_size_bytes": 17682092,
+  "commit_sha": "c0293126099bc729ab25c410f4eb8dc7e5412a23972ce9c289832406f6dddf56",
   "category": "app-win64-build",
-  "archive_name": "tsb_app_win64_v4.48.2_run43.zip",
-  "commit_sha": "7220085801738baed0f024cab448c3a27acb5f9b4e52e77621159588400d42d3",
-  "archive_size_bytes": 17625501,
-  "run_number": 43,
-  "created_utc": "2026-12-12T04:39:08.0480152Z",
-  "version_id": "20261212_043857_app_v4.48.2_run43_patch-cdf8cc1f06cf"
+  "run_number": 44,
+  "patch_hash": "cdf8cc1f06cf",
+  "archive_sha256": "137d31177db2f37ea3e7d398eb2ab50dde5feaf3256bfa4724c23e80352e9247",
+  "version_id": "20261212_044613_app_v4.48.2_run44_patch-cdf8cc1f06cf",
+  "version": "4.48.2-cpp23-tdlib",
+  "archive_name": "tsb_app_win64_v4.48.2_run44.zip",
+  "split_parts": [
+    "tsb_app_win64_v4.48.2_run44.zip"
+  ]
 }
