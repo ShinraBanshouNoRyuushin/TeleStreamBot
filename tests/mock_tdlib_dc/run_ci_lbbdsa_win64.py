@@ -1033,7 +1033,7 @@ def main():
         # v4.48.3 LBBDSA GATES (Issues #24, #25, #26, #27, #28, #29, #30)
         # =====================================================================
         # Gate A (Issue #29): Verify playlist API uses sanitized caption (strips t.me links) + RFC-3986 URL encoding
-        pl_resp = http_json(f"http://127.0.0.1:{port}/api/channel-browser/playlist", method="POST", body={
+        pl_resp = http_json("http://127.0.0.1:18099/api/channel-browser/playlist", method="POST", payload={
             "entries": [{
                 "caption": "A Returner's Magic Should be Special Season 2 - Episode 21. https://t.me/AnimeAbode/999 #F2026AL_02",
                 "file_name": "A_Returners_Magic_S02E21 [1080p].mp4",
