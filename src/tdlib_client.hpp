@@ -266,6 +266,7 @@ struct UploadJob {
     int td_file_id = 0;
     int64_t td_message_id = 0;
     int64_t reply_to_message_id = 0;
+    int64_t edit_message_id = 0;
     bool is_staged_temp = true;
     json caption_entities = json::array();
     int64_t created_at = 0;
@@ -292,6 +293,7 @@ struct UploadJob {
             {"seq", seq},
             {"chat_id", chat_id},
             {"reply_to_message_id", reply_to_message_id},
+            {"edit_message_id", edit_message_id},
             {"reply_to_caption", reply_to_caption},
             {"file_name", file_name},
             {"caption", caption},
@@ -1814,6 +1816,8 @@ public:
                     if (media_h > 0) item["media_height"] = media_h;
                     if (thumb_w > 0) item["thumbnail_width"] = thumb_w;
                     if (thumb_h > 0) item["thumbnail_height"] = thumb_h;
+                item["has_thumbnail"] = (thumb_w > 0 && thumb_h > 0) || (ctype == "messagePhoto");
+                    item["has_thumbnail"] = (thumb_w > 0 && thumb_h > 0) || (ctype == "messagePhoto");
                     item["stream_url"] = "/api/channel-browser/stream/" + std::to_string(pos_id) + "/" + std::to_string(msg_id) + "/" + fi->file_name;
                     item["download_url"] = "/api/channel-browser/download/" + std::to_string(pos_id) + "/" + std::to_string(msg_id) + "/" + fi->file_name;
                     item["thumbnail_url"] = "/api/channel-browser/thumbnail/" + std::to_string(pos_id) + "/" + std::to_string(msg_id);
@@ -3072,6 +3076,13 @@ public:
         std::ifstream ifs(lpath, std::ios::binary);
         if (!ifs) { err = "cannot read thumbnail file"; return false; }
         out_bytes.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        if (out_bytes.size() >= 4 && static_cast<unsigned char>(out_bytes[0]) == 0x89 &&
+            out_bytes[1] == 'P' && out_bytes[2] == 'N' && out_bytes[3] == 'G') {
+            out_mime = "image/png";
+        } else if (out_bytes.size() >= 12 && out_bytes.compare(0, 4, "RIFF") == 0 &&
+                   out_bytes.compare(8, 4, "WEBP") == 0) {
+            out_mime = "image/webp";
+        }
         return !out_bytes.empty();
     }
 
@@ -3595,7 +3606,8 @@ public:
                         int width = 0, int height = 0, int duration = 0,
                         bool is_staged_temp = true, const json& caption_entities = json::array(),
                         const std::string& group_id = "", int group_index = 0, int group_total = 0,
-                        bool group_media = false, const std::string& reply_to_caption = "") {
+                        bool group_media = false, const std::string& reply_to_caption = "",
+                        int64_t edit_message_id = 0) {
         if (!cfg_.userbot_mutate) {
             err = "Uploads require USERBOT_ENABLE_MUTATIONS=true";
             return false;
@@ -3607,9 +3619,23 @@ public:
             return false;
         }
 
+        if (edit_message_id > 0) {
+            std::string sz_err = check_upload_file_size_error(total_bytes);
+            if (!sz_err.empty()) { err = sz_err; return false; }
+        }
         UploadJob job;
         {
             std::lock_guard<std::mutex> lk(uploads_mu_);
+            if (edit_message_id > 0) {
+                for (const auto& existing : upload_jobs_) {
+                    if (existing.chat_id == pos_id && existing.edit_message_id == edit_message_id &&
+                        (existing.status == "queued" || existing.status == "uploading")) {
+                        err = "A media replacement for Message #" + std::to_string(edit_message_id) +
+                              " is already in progress in the Upload Queue.";
+                        return false;
+                    }
+                }
+            }
             uint64_t seq = ++upload_seq_;
             job.seq = seq;
             job.id = "up_" + std::to_string(seq);
@@ -3624,6 +3650,7 @@ public:
             job.height = height;
             job.duration = duration;
             job.reply_to_message_id = reply_to_message_id;
+            job.edit_message_id = edit_message_id;
             job.is_staged_temp = is_staged_temp;
             job.caption_entities = caption_entities.is_array() ? caption_entities : json::array();
             job.uploaded_bytes = 0;
@@ -3634,7 +3661,7 @@ public:
             job.group_index = group_index;
             job.group_total = group_total > 0 ? group_total : 1;
             job.group_media = group_media;
-            job.reply_to_caption = reply_to_caption;
+            job.reply_to_caption = (!reply_to_caption.empty()) ? reply_to_caption : (edit_message_id > 0 ? ("Replacing Message #" + std::to_string(edit_message_id)) : "");
             job.created_at = std::chrono::duration_cast<std::chrono::seconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
             upload_jobs_.push_back(job);
@@ -4623,6 +4650,143 @@ public:
         if (rtd > 0) {
             // Warm TDLib message cache so reply_to is never silently dropped
             send_sync(cid, {{"@type", "getMessage"}, {"chat_id", snapshot.td_chat_id}, {"message_id", rtd}}, 3000);
+        }
+
+        // Issue #21: Route Replace Media through preliminaryUploadFile + Upload Queue tracking + editMessageMedia
+        if (snapshot.edit_message_id > 0) {
+            std::string ftype = "fileTypeDocument";
+            if (snapshot.send_mode == "media") {
+                std::string ext = ext_lower_of(snapshot.file_name);
+                if (ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "webp" || ext == "bmp")
+                    ftype = "fileTypePhoto";
+                else
+                    ftype = "fileTypeVideo";
+            }
+            json pre_req = {
+                {"@type", "preliminaryUploadFile"},
+                {"file", {{"@type", "inputFileLocal"}, {"path", abs_path}}},
+                {"file_type", {{"@type", ftype}}},
+                {"priority", 32}
+            };
+            auto pre_res = send_sync(cid, pre_req, 15000);
+            const int pfid = (pre_res && pre_res->value("@type", "") == "file") ? pre_res->value("id", 0) : 0;
+            if (!pre_res || pre_res->value("@type", "") != "file" || pfid <= 0) {
+                int ecode = (pre_res && pre_res->value("@type", "") == "error") ? pre_res->value("code", 0) : 0;
+                std::string em = (pre_res && pre_res->value("@type", "") == "error")
+                    ? pre_res->value("message", "preliminaryUploadFile failed")
+                    : "preliminaryUploadFile timed out";
+                std::string full_err = (ecode > 0 ? ("[Telegram " + std::to_string(ecode) + "] ") : "") + em;
+                schedule_retry_or_fail(full_err);
+                return;
+            }
+            const bool has_remote = pre_res->contains("remote") && (*pre_res)["remote"].is_object();
+            const bool pre_is_active = has_remote && (*pre_res)["remote"].value("is_uploading_active", false);
+            const std::string rem_id = has_remote ? (*pre_res)["remote"].value("id", "") : "";
+            const bool already_up = has_remote && (*pre_res)["remote"].value("is_uploading_completed", false)
+                                    && !pre_is_active && rem_id.size() >= 48;
+            {
+                std::lock_guard<std::mutex> lk(uploads_mu_);
+                for (auto& j : upload_jobs_) {
+                    if (j.id == cur_id) {
+                        j.td_file_id = pfid;
+                        if (already_up) {
+                            j.uploaded_bytes = j.total_bytes;
+                            j.progress_pct = 99.0;
+                        }
+                        break;
+                    }
+                }
+            }
+            broadcast_upload_sync(true);
+
+            // Wait for preliminaryUploadFile bytes to finish uploading (tracked live by handle_update_file -> 0 tdlib_file_unmatched!)
+            bool upload_ok = already_up;
+            for (int ticks = 0; ticks < 36000 && !upload_ok; ++ticks) {
+                if (stop_requested_.load() || upload_cancel_gen_.load() != my_cancel_gen) {
+                    if (pfid > 0 && cid >= 0 && lib_.is_loaded()) {
+                        lib_.send(cid, json{{"@type", "cancelPreliminaryUploadFile"}, {"file_id", pfid}}.dump());
+                        lib_.send(cid, json{{"@type", "deleteFile"}, {"file_id", pfid}}.dump());
+                    }
+                    return;
+                }
+                std::string cur_st;
+                double cur_pct = 0.0;
+                int64_t cur_up = 0, cur_tot = 0;
+                {
+                    std::lock_guard<std::mutex> lk(uploads_mu_);
+                    for (const auto& j : upload_jobs_) {
+                        if (j.id == cur_id) {
+                            cur_st = j.status;
+                            cur_pct = j.progress_pct;
+                            cur_up = j.uploaded_bytes;
+                            cur_tot = j.total_bytes;
+                            break;
+                        }
+                    }
+                }
+                if (cur_st != "uploading") {
+                    if (pfid > 0 && cid >= 0 && lib_.is_loaded()) {
+                        lib_.send(cid, json{{"@type", "cancelPreliminaryUploadFile"}, {"file_id", pfid}}.dump());
+                    }
+                    return;
+                }
+                if (cur_tot > 0 && cur_up >= cur_tot && cur_pct >= 99.0) {
+                    upload_ok = true;
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+            if (!upload_ok) {
+                schedule_retry_or_fail("Replacement file upload timed out");
+                return;
+            }
+
+            // Now commit editMessageMedia (file bytes are already on Telegram DC -> completes instantaneously!)
+            int64_t td_msg_id = snapshot.edit_message_id << 20;
+            auto make_edit_req = [&](bool legacy_unwrapped) {
+                return json{
+                    {"@type", "editMessageMedia"},
+                    {"chat_id", snapshot.td_chat_id},
+                    {"message_id", td_msg_id},
+                    {"input_message_content", build_tdlib_upload_content(snapshot, abs_path, legacy_unwrapped)}
+                };
+            };
+            auto eres = send_sync(cid, make_edit_req(false), 60000);
+            if (eres && eres->value("@type", "") == "error") {
+                std::string em = eres->value("message", "");
+                if (em.find("InputFile is not specified") != std::string::npos ||
+                    em.find("Unexpected type") != std::string::npos ||
+                    em.find("Failed to parse") != std::string::npos) {
+                    eres = send_sync(cid, make_edit_req(true), 60000);
+                }
+            }
+            if (!eres || eres->value("@type", "") == "error") {
+                int ecode = eres ? eres->value("code", 0) : 0;
+                std::string em = eres ? eres->value("message", "editMessageMedia failed") : "editMessageMedia timed out";
+                std::string full_err = (ecode > 0 ? ("[Telegram " + std::to_string(ecode) + "] ") : "") + em;
+                hub_.log("ERROR", "editMessageMedia failed (msg_id=" + std::to_string(snapshot.edit_message_id) + "): " + full_err);
+                schedule_retry_or_fail(full_err);
+                return;
+            }
+            {
+                std::lock_guard<std::mutex> lk(uploads_mu_);
+                for (auto& j : upload_jobs_) {
+                    if (j.id == cur_id) {
+                        j.uploaded_bytes = j.total_bytes;
+                        j.progress_pct = 100.0;
+                        j.speed_bps = 0.0;
+                        j.eta_sec = 0.0;
+                        j.status = "completed";
+                        j.error.clear();
+                        break;
+                    }
+                }
+            }
+            invalidate_items_cache();
+            hub_.log("INFO", "Replaced attachment on message #" + std::to_string(snapshot.edit_message_id) + " with " + snapshot.file_name);
+            hub_.broadcast_event("tg_sync", {{"kind", "edit_media"}, {"chat_id", snapshot.chat_id}, {"message_id", snapshot.edit_message_id}});
+            broadcast_upload_sync(true);
+            return;
         }
 
         auto make_send_req = [&](bool legacy_unwrapped) {

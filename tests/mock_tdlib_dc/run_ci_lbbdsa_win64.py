@@ -622,21 +622,80 @@ def main():
         assert copy_check["sanitizerBound"] and copy_check["noBoundaryNewlines"], f"Issue #10 failed: {copy_check}"
         log("[ISSUE #10 PASS] Copied captions strip leading/trailing newlines cleanly!")
 
-        # --- ISSUE #11: Edit Mode attachment replacement via /api/channel-browser/edit-media ---
-        replace_file = wd / "replacement_media_v448.mkv"
-        replace_file.write_bytes(b"TSB_REPLACEMENT_MEDIA_PAYLOAD" * 128)
+        # --- ISSUE #11 & #21 (LBBDSA v1.5 Interactive User-Journey & Queue-Visibility Gate): ---
+        # Route multi-MB Replace Media through Upload Queue + preliminaryUploadFile + editMessageMedia + duplicate guard
+        replace_file = wd / "replacement_media_v4482.mkv"
+        with open(replace_file, "wb") as rf:
+            rf.seek((40 * 1024 * 1024) - 1)  # 40 MiB sparse payload so mock TDLib streams real multi-tick progress
+            rf.write(b"\0")
         edit_res = http_json("http://127.0.0.1:18099/api/channel-browser/edit-media", "POST", {
             "chat_id": -1001792163365,
-            "message_id": 1001,
+            "message_id": 101,
             "file_path": str(replace_file),
-            "caption": "Replaced attachment in Edit Mode (v4.48.0)",
+            "caption": "Replaced attachment via Upload Queue (v4.48.2)",
             "send_mode": "document"
         })
+        log(f"[ISSUE #21 CHECK] queued edit-media res={edit_res}")
+        assert edit_res.get("ok") is True and edit_res.get("queued") is True, f"Issue #21 edit-media did not queue: {edit_res}"
+        edit_job = edit_res.get("job", {})
+        edit_job_id = edit_job.get("id", "")
+        assert edit_job_id and edit_job.get("edit_message_id") == 101, f"Issue #21 job missing edit_message_id: {edit_job}"
+
+        # Verify duplicate-edit guard rejects concurrent replacement for the same message_id while in-flight
+        dup_status = 0
+        dup_body = {}
+        try:
+            dreq = urllib.request.Request(
+                "http://127.0.0.1:18099/api/channel-browser/edit-media",
+                data=json.dumps({
+                    "chat_id": -1001792163365,
+                    "message_id": 101,
+                    "file_path": str(replace_file),
+                    "caption": "Duplicate attempt",
+                    "send_mode": "document"
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(dreq, timeout=5) as dr:
+                dup_status = dr.status
+                dup_body = json.loads(dr.read().decode("utf-8"))
+        except urllib.error.HTTPError as dhe:
+            dup_status = dhe.code
+            dup_body = json.loads(dhe.read().decode("utf-8"))
+        log(f"[ISSUE #21 DUP GUARD] status={dup_status} body={dup_body}")
+        assert dup_status == 400 and "already in progress" in dup_body.get("error", "").lower(), f"Issue #21 duplicate guard failed: {dup_status} {dup_body}"
+
+        # Poll Upload Queue until Replace Media job completes and verify queue visibility
+        saw_edit_in_queue = False
+        edit_done = False
+        t_edit_end = time.time() + 30.0
+        while time.time() < t_edit_end:
+            uq_snap = http_json("http://127.0.0.1:18099/api/channel-browser/uploads")
+            j_match = next((j for j in uq_snap.get("jobs", []) if j.get("id") == edit_job_id), None)
+            if j_match:
+                saw_edit_in_queue = True
+                if j_match.get("status") == "completed":
+                    edit_done = True
+                    break
+                assert j_match.get("status") != "failed", f"Issue #21 replace-media job failed: {j_match}"
+            time.sleep(0.15)
+        assert saw_edit_in_queue and edit_done, f"Issue #21 job not visible or did not complete in Upload Queue (saw={saw_edit_in_queue}, done={edit_done})"
         pst_edit = read_pseudo_state(state_file)
-        log(f"[ISSUE #11 CHECK] edit-media res={edit_res}, pseudo edit_media_calls={pst_edit.get('edit_media_calls')}")
-        assert edit_res.get("ok") is True, f"Issue #11 API failed: {edit_res}"
-        assert len(pst_edit.get("edit_media_calls", [])) >= 1, f"Issue #11 mock editMessageMedia not recorded: {pst_edit}"
-        log("[ISSUE #11 PASS] Edit Mode file upload replaces attachment via TDLib editMessageMedia!")
+        em_calls = pst_edit.get("edit_media_calls", [])
+        log(f"[ISSUE #21 TALLY] pseudo edit_media_calls={em_calls}")
+        assert any(c.get("message_id") == (101 << 20) and c.get("file_name") == "replacement_media_v4482.mkv" for c in em_calls), f"Issue #21 editMessageMedia not committed: {em_calls}"
+        # Verify ZERO tdlib_file_unmatched events in trace logs
+        trace_files = list((wd / "logs").glob("tsb_trace_*.log"))
+        unmatched_hits = []
+        for tf in trace_files:
+            for ln in tf.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if "tdlib_file_unmatched" in ln:
+                    unmatched_hits.append(ln)
+        log(f"[ISSUE #21 TRACE CHECK] trace_files={len(trace_files)}, tdlib_file_unmatched={len(unmatched_hits)}")
+        assert len(unmatched_hits) == 0, f"Issue #21 regression: tdlib_file_unmatched detected: {unmatched_hits[:3]}"
+        log("[ISSUE #21 PASS] Multi-MB Replace Media streamed via Upload Queue, guarded duplicates, committed editMessageMedia, with 0 unmatched TDLib transfers!")
+        http_json("http://127.0.0.1:18099/api/channel-browser/uploads/clear", "POST", {})
 
         # --- ISSUE #14: Mixed batch (3 valid + 1 oversized >4000 MiB sparse file) failure isolation & warning ---
         valid_files = []
@@ -699,6 +758,42 @@ def main():
         v448_frames.append(cdp.capture_frame_bytes())
         v448_frames.append(cdp.capture_frame_bytes())
         log("[ISSUE #14 PASS] Oversized >4GB file isolated with clear Telegram warning banner while all 3 valid siblings succeeded!")
+
+        # --- ISSUE #22: Search Result Mini Thumbnails beside message captions ---
+        cdp.eval_js("""(() => {
+          document.getElementById('tsb-upload-popup-bg')?.classList.remove('open');
+          if (typeof window.__tsbTriggerTelegramSearch === 'function') {
+            window.__tsbTriggerTelegramSearch('Dated');
+          }
+        })()""")
+        srch_check = {}
+        t_srch_end = time.time() + 12.0
+        while time.time() < t_srch_end:
+            srch_check = cdp.eval_js("""(() => {
+              const panel = document.getElementById('tsb-box8-search-panel');
+              const rows = Array.from(document.querySelectorAll('#tsb-box8-search-results .tsb-srch-row'));
+              const imgs = rows.map(r => r.querySelector('.tsb-srch-row-thumb')).filter(Boolean);
+              const loaded = imgs.filter(img => img.complete && img.naturalWidth > 0).length;
+              const noThumbRows = rows.filter(r => !r.querySelector('.tsb-srch-row-thumb')).length;
+              return {
+                panelVisible: !!(panel && getComputedStyle(panel).display !== 'none'),
+                rowCount: rows.length,
+                thumbCount: imgs.length,
+                loadedCount: loaded,
+                noThumbRows: noThumbRows,
+                sampleSrcs: imgs.slice(0, 3).map(i => i.getAttribute('src'))
+              };
+            })()""")
+            if srch_check.get("rowCount", 0) >= 3 and srch_check.get("loadedCount", 0) >= 2 and srch_check.get("noThumbRows", 0) >= 1:
+                break
+            time.sleep(0.25)
+        log(f"[ISSUE #22 CHECK] Search result mini thumbnails: {srch_check}")
+        assert srch_check.get("panelVisible") is True, f"Issue #22 search panel not visible: {srch_check}"
+        assert srch_check.get("loadedCount", 0) >= 2, f"Issue #22 mini thumbnails failed to load: {srch_check}"
+        assert srch_check.get("noThumbRows", 0) >= 1, f"Issue #22 text-only row unexpectedly rendered a thumbnail: {srch_check}"
+        cdp.screenshot(root / "ci_shot_08_search_mini_thumb.png")
+        log("[ISSUE #22 PASS] Search results display real mini thumbnails beside captions ONLY for thumbnailed messages!")
+        cdp.eval_js("document.getElementById('tsb-box8-search-close')?.click();")
 
         # --- ISSUE #12 & #13: Settings UI (General adapter removed + Optional Local Server OFF by default) ---
         cdp.eval_js("""(() => {

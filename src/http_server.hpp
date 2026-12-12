@@ -1809,13 +1809,28 @@ private:
                 std::string err;
                 if (ech_id == 0 || em_id == 0 || file_path.empty()) {
                     send_json(fd, 400, {{"ok", false}, {"error", "chat_id, message_id, and file_path are required"}});
-                } else if (!td_.userbot_edit_message_media(ech_id, em_id, file_path, file_name, caption, ents, send_mode, err)) {
-                    hub_.log("ERROR", "edit-media failed for msg #" + std::to_string(em_id) + ": " + err);
-                    send_json(fd, 400, {{"ok", false}, {"error", err}});
                 } else {
-                    td_.invalidate_items_cache();
-                    hub_.broadcast_event("tg_sync", {{"kind", "edit_media"}, {"chat_id", ech_id}, {"message_id", em_id}});
-                    send_json(fd, 200, {{"ok", true}, {"chat_id", ech_id}, {"message_id", em_id}});
+                    std::error_code ec;
+                    std::filesystem::path fp = utf8_to_fs_path(file_path);
+                    if (!fp.is_absolute()) fp = std::filesystem::absolute(fp, ec);
+                    if (!std::filesystem::is_regular_file(fp, ec)) {
+                        send_json(fd, 400, {{"ok", false}, {"error", "Replacement file not found on disk: " + file_path}});
+                    } else {
+                        int64_t fsz = static_cast<int64_t>(std::filesystem::file_size(fp, ec));
+                        std::string fname = file_name.empty() ? fs_path_to_utf8(fp.filename()) : file_name;
+                        json out_job;
+                        if (fsz <= 0) {
+                            send_json(fd, 400, {{"ok", false}, {"error", "Replacement file is empty (0 bytes)"}});
+                        } else if (!td_.enqueue_upload(ech_id, fname, fs_path_to_utf8(fp), caption, send_mode, fsz,
+                                                       out_job, err, 0, 0, 0, 0, /*is_staged_temp=*/false, ents,
+                                                       "", 0, 1, false, "Replacing Message #" + std::to_string(em_id),
+                                                       /*edit_message_id=*/em_id)) {
+                            hub_.log("ERROR", "edit-media enqueue failed for msg #" + std::to_string(em_id) + ": " + err);
+                            send_json(fd, 400, {{"ok", false}, {"error", err}});
+                        } else {
+                            send_json(fd, 200, {{"ok", true}, {"queued", true}, {"chat_id", ech_id}, {"message_id", em_id}, {"job", out_job}});
+                        }
+                    }
                 }
             } catch (const std::exception& e) {
                 send_json(fd, 400, {{"ok", false}, {"error", e.what()}});
