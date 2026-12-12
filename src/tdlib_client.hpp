@@ -1816,8 +1816,7 @@ public:
                     if (media_h > 0) item["media_height"] = media_h;
                     if (thumb_w > 0) item["thumbnail_width"] = thumb_w;
                     if (thumb_h > 0) item["thumbnail_height"] = thumb_h;
-                item["has_thumbnail"] = (thumb_w > 0 && thumb_h > 0) || (ctype == "messagePhoto");
-                    item["has_thumbnail"] = (thumb_w > 0 && thumb_h > 0) || (ctype == "messagePhoto");
+                    item["has_thumbnail"] = (thumb_w > 0 && thumb_h > 0) || (m.contains("content") && m["content"].is_object() && m["content"].value("@type", "") == "messagePhoto");
                     item["stream_url"] = "/api/channel-browser/stream/" + std::to_string(pos_id) + "/" + std::to_string(msg_id) + "/" + fi->file_name;
                     item["download_url"] = "/api/channel-browser/download/" + std::to_string(pos_id) + "/" + std::to_string(msg_id) + "/" + fi->file_name;
                     item["thumbnail_url"] = "/api/channel-browser/thumbnail/" + std::to_string(pos_id) + "/" + std::to_string(msg_id);
@@ -4700,9 +4699,10 @@ public:
             broadcast_upload_sync(true);
 
             // Wait for preliminaryUploadFile bytes to finish uploading (tracked live by handle_update_file -> 0 tdlib_file_unmatched!)
+            const uint64_t my_cancel_gen = upload_cancel_gen_.load();
             bool upload_ok = already_up;
             for (int ticks = 0; ticks < 36000 && !upload_ok; ++ticks) {
-                if (stop_requested_.load() || upload_cancel_gen_.load() != my_cancel_gen) {
+                if (!running_.load() || upload_cancel_gen_.load() != my_cancel_gen) {
                     if (pfid > 0 && cid >= 0 && lib_.is_loaded()) {
                         lib_.send(cid, json{{"@type", "cancelPreliminaryUploadFile"}, {"file_id", pfid}}.dump());
                         lib_.send(cid, json{{"@type", "deleteFile"}, {"file_id", pfid}}.dump());
